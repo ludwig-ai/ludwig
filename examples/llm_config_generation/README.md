@@ -43,7 +43,7 @@ from ludwig.config_generation import generate_config  # requires PR #4092 / ludw
 config = generate_config(
     "I have customer data with age, income, and purchase history. "
     "I want to predict churn (binary) and lifetime value (number).",
-    model="claude-sonnet-4-20250514",
+    model="claude-sonnet-4-6",
     # api_key is read from ANTHROPIC_API_KEY by default
     validate=True,
 )

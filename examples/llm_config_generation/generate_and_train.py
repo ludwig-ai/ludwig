@@ -17,7 +17,7 @@ python generate_and_train.py "predict house price from bedrooms, sqft, location"
 
 # Use a specific LLM backend
 python generate_and_train.py --model gpt-4o "predict house price from bedrooms, sqft"
-python generate_and_train.py --model claude-sonnet-4-20250514 "predict house price"
+python generate_and_train.py --model claude-sonnet-4-6 "predict house price"
 
 # Colab: !pip install ludwig anthropic --quiet
 """
@@ -48,7 +48,7 @@ DEFAULT_DESCRIPTION = (
     "I want to predict churn (binary: 0 or 1)."
 )
 
-DEFAULT_MODEL = "claude-sonnet-4-20250514"
+DEFAULT_MODEL = "claude-sonnet-4-6"
 
 
 # ---------------------------------------------------------------------------
