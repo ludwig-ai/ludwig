@@ -43,7 +43,7 @@ class TestGenerateConfig:
     def _mock_anthropic(self, response_text):
         """Create a mock anthropic module with the given response text."""
         mock_response = MagicMock()
-        mock_response.content = [MagicMock(text=response_text)]
+        mock_response.content = [MagicMock(type="thinking"), MagicMock(type="text", text=response_text)]
 
         mock_client = MagicMock()
         mock_client.messages.create.return_value = mock_response
@@ -64,6 +64,9 @@ class TestGenerateConfig:
         assert "input_features" in config
         assert config["output_features"][0]["name"] == "churn"
         mock_client.messages.create.assert_called_once()
+        request = mock_client.messages.create.call_args.kwargs
+        assert request["model"] == "claude-sonnet-5-5"
+        assert request["thinking"] == {"type": "between_tools"}
 
     def test_generate_config_strips_markdown_code_blocks(self):
         wrapped = f"```json\n{self.VALID_CONFIG_JSON}\n```"
@@ -80,8 +83,9 @@ class TestGenerateConfig:
             with pytest.raises(ValueError, match="Raw response"):
                 generate_config("some task", validate=False)
 
-    def test_generate_config_openai_fallback(self):
-        """When anthropic is not installed, should fall back to openai."""
+    @pytest.mark.parametrize("model", [None, "gpt-6.2-sol", "gpt-6-luna"])
+    def test_generate_config_openai(self, model):
+        """An explicit GPT model selects OpenAI even when Anthropic is installed."""
         mock_oai_response = MagicMock()
         mock_oai_response.choices = [MagicMock()]
         mock_oai_response.choices[0].message.content = self.VALID_CONFIG_JSON
@@ -92,11 +96,20 @@ class TestGenerateConfig:
         mock_oai = MagicMock()
         mock_oai.OpenAI.return_value = mock_oai_client
 
-        # Simulate anthropic not installed by raising ImportError, openai available
-        with patch.dict(sys.modules, {"anthropic": None, "openai": mock_oai}):
-            config = generate_config("Predict churn", validate=False)
+        mock_anthropic = MagicMock() if model is not None else None
+        model_kwargs = {"model": model} if model is not None else {}
+        with patch.dict(sys.modules, {"anthropic": mock_anthropic, "openai": mock_oai}):
+            config = generate_config("Predict churn", validate=False, **model_kwargs)
 
         assert "input_features" in config
+        if mock_anthropic is not None:
+            mock_anthropic.Anthropic.assert_not_called()
+        mock_oai_client.chat.completions.create.assert_called_once()
+        request = mock_oai_client.chat.completions.create.call_args.kwargs
+        assert request["model"] == (model or "gpt-6.2-sol")
+        assert request["max_completion_tokens"] == 4096
+        assert "max_tokens" not in request
+        assert request.get("reasoning_effort") == (None if model == "gpt-6-luna" else "low")
 
     def test_schema_context_import_error_logs_warning(self, caplog):
         """ImportError in get_ludwig_schema_context should log a warning, not silently fail."""

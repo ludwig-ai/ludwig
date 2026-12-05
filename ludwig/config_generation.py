@@ -18,6 +18,9 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
+DEFAULT_OPENAI_MODEL = "gpt-6.2-sol"
+
 
 def get_ludwig_schema_context() -> str:
     """Get a compact JSON Schema description of Ludwig's config for LLM context."""
@@ -105,7 +108,7 @@ def get_ludwig_schema_context() -> str:
 
 def generate_config(
     task_description: str,
-    model: str = "claude-sonnet-4-6",
+    model: str = DEFAULT_ANTHROPIC_MODEL,
     api_key: str | None = None,
     validate: bool = True,
 ) -> dict:
@@ -118,7 +121,8 @@ def generate_config(
         task_description: Natural language description of the ML task.
             Example: "I have customer data with age, income, and purchase history.
             I want to predict churn (binary) and lifetime value (number)."
-        model: LLM model to use for generation.
+        model: LLM model to use for generation. GPT model IDs select OpenAI directly.
+            If the Anthropic SDK is unavailable, use the default OpenAI model.
         api_key: API key for the LLM provider. If None, reads from environment.
         validate: If True, validate the generated config against Ludwig's schema.
 
@@ -146,32 +150,49 @@ Generate ONLY a valid JSON config (no markdown, no explanation). The config must
 
 Choose appropriate feature types, encoders, and combiner based on the task."""
 
-    try:
-        import anthropic
+    use_openai = "gpt" in model
+    anthropic = None
+    if not use_openai:
+        try:
+            import anthropic
+        except ImportError:
+            pass
 
+    messages = [{"role": "user", "content": prompt}]
+    if anthropic is not None:
         client = anthropic.Anthropic(api_key=api_key)
+        # Sonnet 5.5 enables thinking by default. This request uses no tools.
+        thinking = {"thinking": {"type": "between_tools"}} if model == DEFAULT_ANTHROPIC_MODEL else {}
         response = client.messages.create(
             model=model,
             max_tokens=2048,
-            messages=[{"role": "user", "content": prompt}],
+            messages=messages,
+            **thinking,
         )
-        config_str = response.content[0].text
-    except ImportError:
+        config_str = "".join(block.text for block in response.content if block.type == "text")
+    else:
         try:
             from openai import OpenAI
-
-            client = OpenAI(api_key=api_key)
-            response = client.chat.completions.create(
-                model=model if "gpt" in model else "gpt-4",
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=2048,
-            )
-            config_str = response.choices[0].message.content
-        except ImportError:
+        except ImportError as exc:
+            if use_openai:
+                raise ImportError(
+                    "The 'openai' package is required for GPT models. Install with: pip install openai"
+                ) from exc
             raise ImportError(
                 "Either 'anthropic' or 'openai' package is required for config generation. "
                 "Install with: pip install anthropic  OR  pip install openai"
-            )
+            ) from exc
+
+        client = OpenAI(api_key=api_key)
+        openai_model = model if use_openai else DEFAULT_OPENAI_MODEL
+        reasoning = {"reasoning_effort": "low"} if openai_model == DEFAULT_OPENAI_MODEL else {}
+        response = client.chat.completions.create(
+            model=openai_model,
+            messages=messages,
+            max_completion_tokens=4096,
+            **reasoning,
+        )
+        config_str = response.choices[0].message.content or ""
 
     # Parse JSON from response (handle markdown code blocks)
     config_str = config_str.strip()
@@ -216,8 +237,8 @@ def cli_generate_config(sys_argv):
     )
     parser.add_argument(
         "--model",
-        default="claude-sonnet-4-6",
-        help="LLM model to use (default: claude-sonnet-4-6)",
+        default=DEFAULT_ANTHROPIC_MODEL,
+        help=f"LLM model to use (default: {DEFAULT_ANTHROPIC_MODEL}; OpenAI fallback: {DEFAULT_OPENAI_MODEL})",
     )
     parser.add_argument(
         "--api_key",

@@ -16,8 +16,8 @@ python generate_and_train.py
 python generate_and_train.py "predict house price from bedrooms, sqft, location"
 
 # Use a specific LLM backend
-python generate_and_train.py --model gpt-4o "predict house price from bedrooms, sqft"
-python generate_and_train.py --model claude-sonnet-4-6 "predict house price"
+python generate_and_train.py --model gpt-6.2-sol "predict house price from bedrooms, sqft"
+python generate_and_train.py --model claude-sonnet-5-5 "predict house price"
 
 # Colab: !pip install ludwig anthropic --quiet
 """
@@ -33,7 +33,7 @@ import yaml
 # NOTE: `ludwig.config_generation` is provided by PR #4092 (ludwig>=0.14).
 # If you see an ImportError here, that PR has not yet been merged.
 try:
-    from ludwig.config_generation import generate_config
+    from ludwig.config_generation import DEFAULT_ANTHROPIC_MODEL, DEFAULT_OPENAI_MODEL, generate_config
 except ImportError as exc:
     print(
         "ImportError: ludwig.config_generation not found.\n"
@@ -47,9 +47,6 @@ DEFAULT_DESCRIPTION = (
     "num_purchases (integer), and days_since_last_purchase (integer). "
     "I want to predict churn (binary: 0 or 1)."
 )
-
-DEFAULT_MODEL = "claude-sonnet-4-6"
-
 
 # ---------------------------------------------------------------------------
 # Synthetic data helpers
@@ -118,7 +115,7 @@ def parse_args():
             Examples:
               python generate_and_train.py
               python generate_and_train.py "predict house price from bedrooms, sqft, location"
-              python generate_and_train.py --model gpt-4o "classify email sentiment"
+              python generate_and_train.py --model gpt-6.2-sol "classify email sentiment"
         """),
     )
     parser.add_argument(
@@ -129,8 +126,8 @@ def parse_args():
     )
     parser.add_argument(
         "--model",
-        default=DEFAULT_MODEL,
-        help=f"LLM model name (default: {DEFAULT_MODEL}). Claude models start with 'claude', OpenAI with 'gpt'.",
+        default=DEFAULT_ANTHROPIC_MODEL,
+        help=f"LLM model name (default: {DEFAULT_ANTHROPIC_MODEL}; OpenAI fallback: {DEFAULT_OPENAI_MODEL}).",
     )
     parser.add_argument(
         "--no-train",
