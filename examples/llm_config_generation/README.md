@@ -43,7 +43,7 @@ from ludwig.config_generation import generate_config  # requires PR #4092 / ludw
 config = generate_config(
     "I have customer data with age, income, and purchase history. "
     "I want to predict churn (binary) and lifetime value (number).",
-    model="claude-sonnet-4-6",
+    model="claude-sonnet-5-5",
     # api_key is read from ANTHROPIC_API_KEY by default
     validate=True,
 )
@@ -56,12 +56,13 @@ You can also use an OpenAI model by passing its name:
 ```python
 config = generate_config(
     "Predict apartment rent price from sqft, bedrooms, and neighborhood.",
-    model="gpt-4o",
+    model="gpt-6.2-sol",
     validate=True,
 )
 ```
 
-The backend is chosen automatically based on whether the model name starts with `"claude"` or `"gpt"`.
+An explicit GPT model selects OpenAI even if both SDKs are installed. If you omit the model, Ludwig uses
+Claude Sonnet 5.5 when the Anthropic SDK is installed and GPT-6.2 Sol when only the OpenAI SDK is installed.
 
 ## Files
 
@@ -81,7 +82,7 @@ python generate_and_train.py
 python generate_and_train.py "predict house price from bedrooms, sqft, and location"
 
 # Use a specific model
-python generate_and_train.py --model gpt-4o "classify email sentiment as positive, neutral, or negative"
+python generate_and_train.py --model gpt-6.2-sol "classify email sentiment as positive, neutral, or negative"
 ```
 
 ## Tips for writing good task descriptions
