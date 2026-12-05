@@ -105,7 +105,7 @@ def get_ludwig_schema_context() -> str:
 
 def generate_config(
     task_description: str,
-    model: str = "claude-sonnet-4-20250514",
+    model: str = "claude-sonnet-4-6",
     api_key: str | None = None,
     validate: bool = True,
 ) -> dict:
@@ -216,8 +216,8 @@ def cli_generate_config(sys_argv):
     )
     parser.add_argument(
         "--model",
-        default="claude-sonnet-4-20250514",
-        help="LLM model to use (default: claude-sonnet-4-20250514)",
+        default="claude-sonnet-4-6",
+        help="LLM model to use (default: claude-sonnet-4-6)",
     )
     parser.add_argument(
         "--api_key",
