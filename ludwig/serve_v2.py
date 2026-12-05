@@ -23,6 +23,7 @@ from pydantic import create_model, Field
 
 from ludwig.constants import COLUMN
 from ludwig.utils.data_utils import numpy_to_python
+from ludwig.utils.server_utils import json_media_error
 
 logger = logging.getLogger(__name__)
 
@@ -298,6 +299,10 @@ def create_app(
         # Convert Pydantic model to dict, drop unset/None fields
         entry = {k: v for k, v in body.model_dump().items() if v is not None}
 
+        if error := json_media_error(model.config, entry):
+            _record_error("predict")
+            raise HTTPException(status_code=400, detail=error)
+
         # Validate all required input features are present
         missing = model_manager._input_features_set - set(entry.keys())
         if missing:
@@ -344,6 +349,10 @@ def create_app(
         except Exception as exc:
             _record_error("batch_predict")
             raise HTTPException(status_code=400, detail=f"Invalid request body: {exc}")
+
+        if error := json_media_error(model.config, df.columns):
+            _record_error("batch_predict")
+            raise HTTPException(status_code=400, detail=error)
 
         missing = model_manager._input_features_set - set(df.columns)
         if missing:

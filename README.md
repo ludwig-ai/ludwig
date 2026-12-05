@@ -190,6 +190,9 @@ ludwig serve --model_path results/experiment_run/model
 # POST http://localhost:8000/predict
 ```
 
+Send image and audio inputs as multipart file uploads. For `/batch_predict`, reference each uploaded file by name in
+the `dataset` form field.
+
 ______________________________________________________________________
 
 ## Capabilities

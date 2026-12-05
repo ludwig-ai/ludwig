@@ -16,8 +16,11 @@ import json
 import logging
 import os
 import sys
+from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from ludwig.api import LudwigModel
@@ -150,7 +153,13 @@ def test_server_integration_with_images(tmpdir):
         image_feature(
             folder=image_dest_folder,
             encoder={"output_size": 16, "num_filters": 8},
-            preprocessing={"in_memory": True, "height": 32, "width": 32, "num_channels": 3},
+            preprocessing={
+                "in_memory": True,
+                "height": 32,
+                "width": 32,
+                "num_channels": 3,
+                "lazy_cache_dir": str(tmpdir / "lazy_media"),
+            },
         ),
         text_feature(encoder={"type": "embed", "min_len": 1}),
         number_feature(normalization="zscore"),
@@ -320,3 +329,60 @@ def test_server_integration_with_audio(single_record, tmpdir):
         model_output, _ = model.predict(dataset=data_df)
         model_output = model_output.to_dict("split")
         assert model_output == server_response
+
+
+def _media_model(feature_type, *, name="media"):
+    return Mock(
+        config={
+            "input_features": [{"name": name, "column": "media", "type": feature_type}],
+            "output_features": [],
+        }
+    )
+
+
+@pytest.mark.parametrize("feature_type", ["image", "audio"])
+@pytest.mark.parametrize("endpoint", ["/predict", "/batch_predict"])
+def test_multipart_media_requires_upload(feature_type, endpoint):
+    model = _media_model(feature_type, name="model_feature")
+    data = {"media": "attachment"}
+    if endpoint == "/batch_predict":
+        data = {"dataset": json.dumps({"columns": ["media"], "data": [["attachment"]]})}
+
+    response = TestClient(server(model)).post(endpoint, data=data)
+
+    assert response.status_code == 400
+    assert response.json() == {"error": "Upload a file for media input 'media'."}
+    model.predict.assert_not_called()
+
+
+def test_batch_resolves_uploads_only_in_media_columns():
+    model = _media_model("audio")
+    model.config["input_features"].extend(
+        [
+            {"name": "caption", "column": "caption", "type": "text"},
+            {"name": "embedding", "column": "embedding", "type": "vector"},
+        ]
+    )
+    paths = []
+
+    def predict(dataset):
+        paths.extend(Path(value) for value in dataset["media"])
+        assert [path.read_bytes() for path in paths] == [b"audio bytes", b"audio bytes"]
+        assert dataset["caption"].tolist() == ["upload.wav", "ordinary text"]
+        assert dataset["embedding"].tolist() == [[1], [2]]
+        return pd.DataFrame({"result": [1, 2]}), None
+
+    model.predict.side_effect = predict
+    dataset = {
+        "columns": ["media", "caption", "embedding"],
+        "data": [["upload.wav", "upload.wav", [1]], ["upload.wav", "ordinary text", [2]]],
+    }
+    response = TestClient(server(model)).post(
+        "/batch_predict",
+        data={"dataset": json.dumps(dataset)},
+        files={"file": ("upload.wav", b"audio bytes", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert len(paths) == 2 and paths[0] == paths[1]
+    assert not paths[0].exists()

@@ -65,22 +65,27 @@ def make_ludwig_deployment_class(num_replicas: int = 1, ray_actor_options: dict 
             self._model = LudwigModel.load(model_path)
             logger.info("Ray Serve replica loaded Ludwig model from %s", model_path)
 
-        async def __call__(self, request: Any) -> dict | list:
+        async def __call__(self, request: Any) -> Any:
             # Accept either a single dict record or a list of dict records.
-            payload = await request.json() if hasattr(request, "json") else request
+            import pandas as pd
+
+            is_http_request = hasattr(request, "json")
+            payload = await request.json() if is_http_request else request
+            records = payload if isinstance(payload, list) else [payload]
+            frame = pd.DataFrame(records)
+            if is_http_request:
+                from starlette.responses import JSONResponse
+
+                from ludwig.utils.server_utils import json_media_error
+
+                if error := json_media_error(self._model.config, frame.columns):
+                    return JSONResponse({"error": error}, status_code=400)
+
+            preds, _ = self._model.predict(dataset=frame)
             if isinstance(payload, list):
-                import pandas as pd
-
-                preds, _ = self._model.predict(dataset=pd.DataFrame(payload))
                 return {"predictions": preds.to_dict(orient="records")}
-            else:
-                import pandas as pd
-
-                preds, _ = self._model.predict(dataset=pd.DataFrame([payload]))
-                records = preds.to_dict(orient="records")
-                if not records:
-                    return {}
-                return records[0]
+            records = preds.to_dict(orient="records")
+            return records[0] if records else {}
 
         async def predict(self, payload: dict | list[dict]) -> dict | list[dict]:
             """Programmatic entry point for Ray Serve ``handle.predict.remote(...)`` calls."""

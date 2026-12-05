@@ -15,13 +15,14 @@
 # ==============================================================================
 import argparse
 import asyncio
-import io
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from typing import Any
 
 import pandas as pd
@@ -30,7 +31,7 @@ from pydantic import BaseModel, create_model, Field
 from torchvision.io import decode_image
 
 from ludwig.api import LudwigModel
-from ludwig.constants import AUDIO, COLUMN
+from ludwig.constants import AUDIO, COLUMN, IMAGE, TYPE
 from ludwig.contrib import add_contrib_callback_args
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.utils.data_utils import numpy_to_python
@@ -40,9 +41,9 @@ logger = logging.getLogger(__name__)
 
 try:
     import uvicorn
-    from fastapi import FastAPI
+    from fastapi import Depends, FastAPI
     from fastapi.responses import JSONResponse
-    from starlette.datastructures import UploadFile
+    from starlette.datastructures import FormData, UploadFile
     from starlette.middleware import Middleware
     from starlette.middleware.cors import CORSMiddleware
     from starlette.requests import Request
@@ -102,8 +103,8 @@ _FEATURE_TYPE_TO_PYTHON: dict[str, type] = {
     "date": str,
     "h3": str,
     "vector": list,
-    "image": str | bytes | list,
-    "audio": str | bytes | list,
+    "image": bytes,
+    "audio": bytes,
     "timeseries": list,
 }
 
@@ -120,7 +121,7 @@ def build_request_schema(config: dict) -> type[BaseModel]:
     """
     fields: dict[str, Any] = {}
     for feat in config.get("input_features", []):
-        name = feat.get("name") or feat.get(COLUMN) or feat.get("column")
+        name = feat.get(COLUMN) or feat.get("name")
         ftype = feat.get("type", "")
         py_type = _feature_python_type(ftype)
         # Make every field Optional so callers get a descriptive error, not a 422
@@ -219,7 +220,7 @@ def server(
     )
 
     config = model.config
-    input_features = {f[COLUMN] for f in config["input_features"]}
+    input_types = {feature[COLUMN]: feature[TYPE] for feature in config["input_features"]}
     output_feature_names = [f.get("name", f.get(COLUMN, "")) for f in config.get("output_features", [])]
 
     # Build typed Pydantic schemas for OpenAPI docs.
@@ -255,20 +256,21 @@ def server(
         response_model=PredictResponse,
         openapi_extra={"requestBody": {"content": {"multipart/form-data": {"schema": predict_request_schema}}}},
     )
-    async def predict(request: Request):
+    async def predict(request: Request, files: ExitStack = Depends(_temporary_uploads)):
         start = time.monotonic()
-        files: list = []
         try:
-            form = await request.form()
-            entry, files = convert_input(form, model.model.input_features)
+            async with request.form() as form:
+                entry = convert_input(form, input_types, files)
+        except InvalidMediaInput as exc:
+            _record_error("predict")
+            return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception:
             logger.exception("Failed to parse predict form")
             _record_error("predict")
             return JSONResponse(COULD_NOT_RUN_INFERENCE_ERROR, status_code=500)
 
         try:
-            if (entry.keys() & input_features) != input_features:
-                missing_features = input_features - set(entry.keys())
+            if missing_features := input_types.keys() - entry.keys():
                 _record_error("predict")
                 return JSONResponse(
                     {
@@ -309,32 +311,30 @@ def server(
             logger.exception("Failed to run predict: %s", exc)
             _record_error("predict")
             return JSONResponse(COULD_NOT_RUN_INFERENCE_ERROR, status_code=500)
-        finally:
-            for f in files:
-                os.remove(f.name)
 
     # ------------------------------------------------------------------ #
     # Batch prediction                                                     #
     # ------------------------------------------------------------------ #
     @app.post("/batch_predict")
-    async def batch_predict(request: Request):
+    async def batch_predict(request: Request, files: ExitStack = Depends(_temporary_uploads)):
         start = time.monotonic()
-        files: list = []
         try:
-            form = await request.form()
-            data, files = convert_batch_input(form, model.model.input_features)
+            async with request.form() as form:
+                data = convert_batch_input(form, input_types, files)
             data_df = pd.DataFrame.from_records(
                 data["data"],
                 index=data.get("index"),
                 columns=data["columns"],
             )
+        except InvalidMediaInput as exc:
+            _record_error("batch_predict")
+            return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception:
             logger.exception("Failed to parse batch_predict form")
             _record_error("batch_predict")
             return JSONResponse(COULD_NOT_RUN_INFERENCE_ERROR, status_code=500)
 
-        if (set(data_df.columns) & input_features) != input_features:
-            missing_features = input_features - set(data_df.columns)
+        if missing_features := input_types.keys() - set(data_df.columns):
             _record_error("batch_predict")
             return JSONResponse(
                 {"error": f"Data received does not contain all input features. Missing features: {missing_features}."},
@@ -373,70 +373,68 @@ def server(
             logger.exception("Failed to run batch_predict")
             _record_error("batch_predict")
             return JSONResponse(COULD_NOT_RUN_INFERENCE_ERROR, status_code=500)
-        finally:
-            for f in files:
-                os.remove(f.name)
 
     return app
 
 
 # ---------------------------------------------------------------------------
-# Form / file helpers (unchanged from original)
+# Form / file helpers
 # ---------------------------------------------------------------------------
-def _write_file(v: "UploadFile", files: list) -> str:
-    # Convert UploadFile to a NamedTemporaryFile to ensure it's on the disk
-    suffix = os.path.splitext(v.filename)[1]
-    named_file = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
-    files.append(named_file)
-    named_file.write(v.file.read())
-    named_file.close()
-    return named_file.name
+class InvalidMediaInput(ValueError):
+    """A media feature needs an upload in the current request."""
 
 
-def _read_image_buffer(v: "UploadFile") -> torch.Tensor:
-    # read bytes sent via REST API and convert to image tensor
-    # in [channels, height, width] format
-    byte_string = io.BytesIO(v.file.read()).read()
-    image = decode_image(torch.frombuffer(byte_string, dtype=torch.uint8))
-    return image  # channels, height, width
+def _temporary_uploads():
+    with ExitStack() as files:
+        yield files
 
 
-def convert_input(form: "Request", input_features: dict):
-    """Returns a new input and a list of files to be cleaned up."""
-    new_input = {}
-    files = []
-    for k, v in form.multi_items():
-        if isinstance(v, UploadFile):
-            # check if audio or image file
-            if input_features.get(k).type() == AUDIO:
-                new_input[k] = _write_file(v, files)
-            else:
-                new_input[k] = _read_image_buffer(v)
+def _read_media_upload(upload: "UploadFile", feature_type: str, files: ExitStack) -> str | torch.Tensor:
+    upload.file.seek(0)
+    if feature_type == AUDIO:
+        suffix = os.path.splitext(upload.filename or "")[1]
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as audio_file:
+            files.callback(os.unlink, audio_file.name)
+            shutil.copyfileobj(upload.file, audio_file)
+        return audio_file.name
+
+    return decode_image(torch.frombuffer(bytearray(upload.file.read()), dtype=torch.uint8))
+
+
+def convert_input(form: "FormData", input_types: dict[str, str], files: ExitStack) -> dict:
+    """Read media only from uploaded files and keep scalar form fields unchanged."""
+    entry = {}
+    for column, value in form.multi_items():
+        feature_type = input_types.get(column)
+        if feature_type in (AUDIO, IMAGE):
+            if not isinstance(value, UploadFile):
+                raise InvalidMediaInput(f"Upload a file for media input '{column}'.")
+            entry[column] = _read_media_upload(value, feature_type, files)
+        elif isinstance(value, UploadFile):
+            raise InvalidMediaInput(f"Unexpected file upload for input '{column}'.")
         else:
-            new_input[k] = v
+            entry[column] = value
+    return entry
 
-    return new_input, files
 
-
-def convert_batch_input(form: "Request", input_features: dict):
-    """Returns a new input and a list of files to be cleaned up."""
-    file_index = {}
-    files = []
-    for _k, v in form.multi_items():
-        if isinstance(v, UploadFile):
-            file_index[v.filename] = v
-
+def convert_batch_input(form: "FormData", input_types: dict[str, str], files: ExitStack) -> dict:
+    """Resolve media file names against uploads from the same multipart request."""
+    file_index = {value.filename: value for _, value in form.multi_items() if isinstance(value, UploadFile)}
     data = json.loads(form["dataset"])
-    for row in data["data"]:
-        for i, value in enumerate(row):
-            if value in file_index:
-                feature_name = data["columns"][i]
-                if input_features.get(feature_name).type() == AUDIO:
-                    row[i] = _write_file(file_index[value], files)
-                else:
-                    row[i] = _read_image_buffer(file_index[value])
-
-    return data, files
+    converted = {}
+    for i, column in enumerate(data["columns"]):
+        feature_type = input_types.get(column)
+        if feature_type not in (AUDIO, IMAGE):
+            continue
+        for row in data["data"]:
+            filename = row[i] if i < len(row) else None
+            if not isinstance(filename, str) or filename not in file_index:
+                raise InvalidMediaInput(f"Upload a file for media input '{column}'.")
+            key = (feature_type, filename)
+            if key not in converted:
+                converted[key] = _read_media_upload(file_index[filename], feature_type, files)
+            row[i] = converted[key]
+    return data
 
 
 # ---------------------------------------------------------------------------

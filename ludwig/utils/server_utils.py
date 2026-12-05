@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -8,7 +9,20 @@ import pandas as pd
 from starlette.datastructures import UploadFile
 from starlette.responses import JSONResponse
 
+from ludwig.constants import AUDIO, COLUMN, IMAGE, NAME, TYPE
 from ludwig.utils.data_utils import NumpyEncoder
+
+
+def json_media_error(config: dict, columns: Iterable[str]) -> str | None:
+    """JSON serving cannot supply trusted image or audio uploads."""
+    media_columns = {
+        feature.get(COLUMN) or feature.get(NAME)
+        for feature in config.get("input_features", [])
+        if feature.get(TYPE) in (AUDIO, IMAGE)
+    }
+    if supplied := media_columns.intersection(columns):
+        return f"JSON requests do not support image or audio inputs: {', '.join(sorted(supplied))}."
+    return None
 
 
 def serialize_payload(data_source: pd.DataFrame | pd.Series) -> tuple:
