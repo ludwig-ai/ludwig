@@ -1,6 +1,9 @@
-import numpy as np
+import json
 
-from ludwig.utils.server_utils import NumpyJSONResponse
+import numpy as np
+import pytest
+
+from ludwig.utils.server_utils import deserialize_payload, NumpyJSONResponse, serialize_payload
 
 
 def test_numpy_json_response():
@@ -29,3 +32,14 @@ def test_numpy_json_response():
         assert response.render(x) == b"[0.0,1.0,2.0,3.0,4.0]"
         for i in x:
             assert response.render(i) == f"{i}".encode()
+
+
+def test_serialize_payload_rejects_unsupported_data_source():
+    with pytest.raises(ValueError, match="must be either a pandas DataFrame or Series"):
+        serialize_payload([{"a": 1}])
+
+
+def test_deserialize_payload_rejects_unknown_source_type():
+    payload = json.dumps({"raw_data": json.dumps({"a": 1}), "source_type": "list", "ndarray_dtype": {}})
+    with pytest.raises(ValueError, match='Unknown "source_type" found'):
+        deserialize_payload(payload)
