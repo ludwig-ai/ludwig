@@ -114,7 +114,7 @@ def set_default_values(dictionary: dict, default_value_dictionary: dict):
             dictionary[key] = value
         elif value == {}:  # Event where dict is empty
             set_default_value(dictionary, key, value)
-        elif isinstance(value, dict) and value:  # Event where dictionary is nested - recursive call
+        elif isinstance(value, dict) and value and isinstance(dictionary[key], dict):  # Event where dictionary is nested - recursive call
             set_default_values(dictionary[key], value)
         else:
             set_default_value(dictionary, key, value)
