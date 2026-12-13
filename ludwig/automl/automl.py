@@ -63,6 +63,7 @@ from ludwig.utils.fs_utils import open_file
 from ludwig.utils.heuristics import get_auto_learning_rate
 from ludwig.utils.misc_utils import merge_dict
 from ludwig.utils.print_utils import print_ludwig
+from ludwig.utils.strings_utils import str2bool
 
 try:
     import dask.dataframe as dd
@@ -477,14 +478,14 @@ def cli_init_config(sys_argv):
     )
     parser.add_argument(
         "--suggested",
-        type=bool,
+        type=str2bool,
         help="use suggested config from automl, otherwise only use inferred types and return a minimal config",
         default=False,
         required=False,
     )
     parser.add_argument(
         "--hyperopt",
-        type=bool,
+        type=str2bool,
         help="include automl hyperopt config",
         default=False,
         required=False,
@@ -497,7 +498,7 @@ def cli_init_config(sys_argv):
     )
     parser.add_argument(
         "--use_reference_config",
-        type=bool,
+        type=str2bool,
         help="refine hyperopt search space by setting first search point from stored reference model config",
         default=False,
         required=False,
