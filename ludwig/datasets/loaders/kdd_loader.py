@@ -72,14 +72,15 @@ class KDDCup2009Loader(DatasetLoader):
 
 def process_categorical_features(df, categorical_features):
     for i in categorical_features:
-        df.iloc[:, i].fillna("", inplace=True)
+        column = df.columns[i]
+        df[column] = df[column].astype(object).fillna("")
     return df
 
 
 def process_number_features(df, categorical_features):
     for i, column in enumerate(df.columns):
         if i not in categorical_features:
-            df[column].astype(float, copy=False)
+            df[column] = df[column].astype(float)
     return df
 
 
