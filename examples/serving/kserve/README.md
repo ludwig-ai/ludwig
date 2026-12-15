@@ -87,6 +87,10 @@ serve_ludwig_model(
 | `inputs[].datatype` | `BYTES` for text/category, `FP32`/`FP64` for numbers, `INT64` for integers |
 | `inputs[].data`     | Flat list of values, length == batch_size                                  |
 
+Requests may contain up to 256 rows. Each model replica runs up to two predictions at a time and returns
+a timeout after 30 seconds. JSON requests support tabular inputs. Use Ludwig's multipart serving endpoint
+for image or audio uploads.
+
 Response `outputs` follow the same shape. All output values are currently serialised
 as `BYTES` (string representation); numeric output feature types will be exposed as
 `FP32`/`INT64` in a future release.
