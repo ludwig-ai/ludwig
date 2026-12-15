@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+import io
 import json
 import logging
 import os
@@ -22,7 +23,9 @@ from unittest.mock import Mock
 import numpy as np
 import pandas as pd
 import pytest
+from PIL import Image
 
+from ludwig import serve
 from ludwig.api import LudwigModel
 from ludwig.constants import BATCH_SIZE, DECODER, TRAINER
 from ludwig.serve import server
@@ -386,3 +389,42 @@ def test_batch_resolves_uploads_only_in_media_columns():
     assert response.status_code == 200
     assert len(paths) == 2 and paths[0] == paths[1]
     assert not paths[0].exists()
+
+
+@pytest.mark.parametrize("endpoint", ["/predict", "/batch_predict"])
+@pytest.mark.parametrize("limit", ["request", "upload", "pixels"])
+def test_serving_enforces_media_limits(endpoint, limit, monkeypatch):
+    if limit == "request":
+        monkeypatch.setattr(serve, "MAX_REQUEST_BYTES", 64)
+    elif limit == "upload":
+        monkeypatch.setattr(serve, "MAX_UPLOAD_BYTES", 32)
+    else:
+        monkeypatch.setattr(serve, "MAX_IMAGE_PIXELS", 8)
+
+    image = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(image, format="PNG")
+    model = _media_model("image")
+    data = {}
+    field = "media"
+    if endpoint == "/batch_predict":
+        field = "file"
+        data = {"dataset": json.dumps({"columns": ["media"], "data": [["upload.png"]]})}
+    response = TestClient(server(model)).post(
+        endpoint, data=data, files={field: ("upload.png", image.getvalue(), "image/png")}
+    )
+
+    assert response.status_code == 413
+    model.predict.assert_not_called()
+
+
+def test_serving_limits_streamed_form_without_content_length(monkeypatch):
+    monkeypatch.setattr(serve, "MAX_REQUEST_BYTES", 12)
+    model = _media_model("image")
+    response = TestClient(server(model)).post(
+        "/predict",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+        content=iter([b"media=", b"placeholder"]),
+    )
+
+    assert response.status_code == 413
+    model.predict.assert_not_called()

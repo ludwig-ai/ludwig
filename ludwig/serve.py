@@ -15,6 +15,7 @@
 # ==============================================================================
 import argparse
 import asyncio
+import io
 import json
 import logging
 import os
@@ -23,10 +24,12 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
 import torch
+from PIL import Image
 from pydantic import BaseModel, create_model, Field
 from torchvision.io import decode_image
 
@@ -36,14 +39,17 @@ from ludwig.contrib import add_contrib_callback_args
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.utils.data_utils import numpy_to_python
 from ludwig.utils.print_utils import get_logging_level_registry, print_ludwig
+from ludwig.utils.serving_limits import run_bounded, WorkersBusy
 
 logger = logging.getLogger(__name__)
 
 try:
     import uvicorn
-    from fastapi import Depends, FastAPI
+    from fastapi import FastAPI
     from fastapi.responses import JSONResponse
     from starlette.datastructures import FormData, UploadFile
+    from starlette.exceptions import HTTPException
+    from starlette.formparsers import MultiPartException
     from starlette.middleware import Middleware
     from starlette.middleware.cors import CORSMiddleware
     from starlette.requests import Request
@@ -87,6 +93,10 @@ except ImportError:
 # ---------------------------------------------------------------------------
 ALL_FEATURES_PRESENT_ERROR = {"error": "entry must contain all input features"}
 COULD_NOT_RUN_INFERENCE_ERROR = {"error": "Unexpected Error: could not run inference on model"}
+MAX_REQUEST_BYTES = 64 * 1024 * 1024
+MAX_UPLOAD_BYTES = 16 * 1024 * 1024
+MAX_IMAGE_PIXELS = 16_000_000
+MAX_BATCH_PIXELS = 32_000_000
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +229,7 @@ def server(
         middleware=middleware,
     )
 
+    slots = asyncio.Semaphore(2)
     config = model.config
     input_types = {feature[COLUMN]: feature[TYPE] for feature in config["input_features"]}
     output_feature_names = [f.get("name", f.get(COLUMN, "")) for f in config.get("output_features", [])]
@@ -248,131 +259,80 @@ def server(
 
             return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
-    # ------------------------------------------------------------------ #
-    # Single-row prediction                                                #
-    # ------------------------------------------------------------------ #
+    def predict_form(form: FormData, endpoint: str) -> dict:
+        with ExitStack() as files:
+            if endpoint == "batch_predict":
+                data = convert_batch_input(form, input_types, files)
+                dataset = pd.DataFrame.from_records(data["data"], index=data.get("index"), columns=data["columns"])
+                feature_names = set(dataset.columns)
+                options = {}
+                batch_size = len(dataset)
+            else:
+                entry = convert_input(form, input_types, files)
+                dataset = [entry]
+                feature_names = set(entry)
+                options = {"data_format": dict}
+                batch_size = 1
+
+            if missing_features := input_types.keys() - feature_names:
+                raise InvalidMediaInput(
+                    f"Data received does not contain all input features. Missing features: {missing_features}."
+                )
+            _log_request(endpoint, sorted(feature_names), batch_size=batch_size)
+            response, _ = model.predict(dataset=dataset, **options)
+            if endpoint == "batch_predict":
+                return numpy_to_python(response.to_dict("split"))
+            return numpy_to_python(response.to_dict("records")[0])
+
+    async def predict_request(request: Request, endpoint: str):
+        start = time.monotonic()
+
+        async def work():
+            limited = _LimitedRequest(request.scope, request.receive)
+            async with asyncio.timeout(prediction_timeout):
+                form = await limited.form(max_files=128)
+            try:
+                return await asyncio.to_thread(predict_form, form, endpoint)
+            finally:
+                await form.close()
+
+        try:
+            response = await run_bounded(slots, work, prediction_timeout)
+        except WorkersBusy:
+            status, error = 503, "Prediction workers are busy."
+        except TimeoutError:
+            status, error = 504, f"Prediction timed out after {prediction_timeout}s"
+        except PayloadTooLarge as exc:
+            status, error = 413, exc.message
+        except InvalidMediaInput as exc:
+            status, error = 400, str(exc)
+        except HTTPException as exc:
+            status = 413 if isinstance(exc.__cause__ or exc.__context__, PayloadTooLarge) else exc.status_code
+            error = exc.detail
+        except Exception:
+            logger.exception("Failed to run %s", endpoint)
+            _record_error(endpoint)
+            return JSONResponse(COULD_NOT_RUN_INFERENCE_ERROR, status_code=500)
+        else:
+            latency = time.monotonic() - start
+            _log_response(endpoint, output_feature_names, latency)
+            _record_success(endpoint, latency)
+            return JSONResponse(response)
+
+        _record_error(endpoint)
+        return JSONResponse({"error": error}, status_code=status)
+
     @app.post(
         "/predict",
         response_model=PredictResponse,
         openapi_extra={"requestBody": {"content": {"multipart/form-data": {"schema": predict_request_schema}}}},
     )
-    async def predict(request: Request, files: ExitStack = Depends(_temporary_uploads)):
-        start = time.monotonic()
-        try:
-            async with request.form() as form:
-                entry = convert_input(form, input_types, files)
-        except InvalidMediaInput as exc:
-            _record_error("predict")
-            return JSONResponse({"error": str(exc)}, status_code=400)
-        except Exception:
-            logger.exception("Failed to parse predict form")
-            _record_error("predict")
-            return JSONResponse(COULD_NOT_RUN_INFERENCE_ERROR, status_code=500)
+    async def predict(request: Request):
+        return await predict_request(request, "predict")
 
-        try:
-            if missing_features := input_types.keys() - entry.keys():
-                _record_error("predict")
-                return JSONResponse(
-                    {
-                        "error": "Data received does not contain all input features. "
-                        f"Missing features: {missing_features}."
-                    },
-                    status_code=400,
-                )
-
-            _log_request("predict", sorted(entry.keys()), batch_size=1)
-
-            try:
-                resp_df, _ = await asyncio.wait_for(
-                    asyncio.get_event_loop().run_in_executor(
-                        None,
-                        lambda: model.predict(dataset=[entry], data_format=dict),
-                    ),
-                    timeout=prediction_timeout,
-                )
-            except TimeoutError:
-                _record_error("predict")
-                logger.error(
-                    "prediction_timeout endpoint=predict timeout_seconds=%.1f",
-                    prediction_timeout,
-                )
-                return JSONResponse(
-                    {"error": f"Prediction timed out after {prediction_timeout}s"},
-                    status_code=504,
-                )
-
-            resp = numpy_to_python(resp_df.to_dict("records")[0])
-            latency = time.monotonic() - start
-            _log_response("predict", output_feature_names, latency)
-            _record_success("predict", latency)
-            return JSONResponse(resp)
-
-        except Exception as exc:
-            logger.exception("Failed to run predict: %s", exc)
-            _record_error("predict")
-            return JSONResponse(COULD_NOT_RUN_INFERENCE_ERROR, status_code=500)
-
-    # ------------------------------------------------------------------ #
-    # Batch prediction                                                     #
-    # ------------------------------------------------------------------ #
     @app.post("/batch_predict")
-    async def batch_predict(request: Request, files: ExitStack = Depends(_temporary_uploads)):
-        start = time.monotonic()
-        try:
-            async with request.form() as form:
-                data = convert_batch_input(form, input_types, files)
-            data_df = pd.DataFrame.from_records(
-                data["data"],
-                index=data.get("index"),
-                columns=data["columns"],
-            )
-        except InvalidMediaInput as exc:
-            _record_error("batch_predict")
-            return JSONResponse({"error": str(exc)}, status_code=400)
-        except Exception:
-            logger.exception("Failed to parse batch_predict form")
-            _record_error("batch_predict")
-            return JSONResponse(COULD_NOT_RUN_INFERENCE_ERROR, status_code=500)
-
-        if missing_features := input_types.keys() - set(data_df.columns):
-            _record_error("batch_predict")
-            return JSONResponse(
-                {"error": f"Data received does not contain all input features. Missing features: {missing_features}."},
-                status_code=400,
-            )
-
-        _log_request("batch_predict", sorted(data_df.columns.tolist()), batch_size=len(data_df))
-
-        try:
-            try:
-                resp_df, _ = await asyncio.wait_for(
-                    asyncio.get_event_loop().run_in_executor(
-                        None,
-                        lambda: model.predict(dataset=data_df),
-                    ),
-                    timeout=prediction_timeout,
-                )
-            except TimeoutError:
-                _record_error("batch_predict")
-                logger.error(
-                    "prediction_timeout endpoint=batch_predict timeout_seconds=%.1f",
-                    prediction_timeout,
-                )
-                return JSONResponse(
-                    {"error": f"Prediction timed out after {prediction_timeout}s"},
-                    status_code=504,
-                )
-
-            resp = numpy_to_python(resp_df.to_dict("split"))
-            latency = time.monotonic() - start
-            _log_response("batch_predict", output_feature_names, latency)
-            _record_success("batch_predict", latency)
-            return JSONResponse(resp)
-
-        except Exception:
-            logger.exception("Failed to run batch_predict")
-            _record_error("batch_predict")
-            return JSONResponse(COULD_NOT_RUN_INFERENCE_ERROR, status_code=500)
+    async def batch_predict(request: Request):
+        return await predict_request(request, "batch_predict")
 
     return app
 
@@ -384,12 +344,29 @@ class InvalidMediaInput(ValueError):
     """A media feature needs an upload in the current request."""
 
 
-def _temporary_uploads():
-    with ExitStack() as files:
-        yield files
+class PayloadTooLarge(MultiPartException):
+    """The request or an uploaded item exceeds a serving limit."""
 
 
-def _read_media_upload(upload: "UploadFile", feature_type: str, files: ExitStack) -> str | torch.Tensor:
+@dataclass
+class _ImageBudget:
+    remaining: int = MAX_BATCH_PIXELS
+
+
+class _LimitedRequest(Request):
+    async def stream(self):
+        size = 0
+        async for chunk in super().stream():
+            size += len(chunk)
+            if size > MAX_REQUEST_BYTES:
+                raise PayloadTooLarge("Prediction request exceeds the byte limit.")
+            yield chunk
+
+
+def _read_media_upload(upload: "UploadFile", feature_type: str, files: ExitStack, budget: _ImageBudget):
+    upload.file.seek(0, os.SEEK_END)
+    if upload.file.tell() > MAX_UPLOAD_BYTES:
+        raise PayloadTooLarge("Uploaded file exceeds the byte limit.")
     upload.file.seek(0)
     if feature_type == AUDIO:
         suffix = os.path.splitext(upload.filename or "")[1]
@@ -398,18 +375,37 @@ def _read_media_upload(upload: "UploadFile", feature_type: str, files: ExitStack
             shutil.copyfileobj(upload.file, audio_file)
         return audio_file.name
 
-    return decode_image(torch.frombuffer(bytearray(upload.file.read()), dtype=torch.uint8))
+    image_bytes = bytearray(upload.file.read(MAX_UPLOAD_BYTES + 1))
+    try:
+        # Restrict the header reader to formats supported by the upload decoder.
+        with Image.open(io.BytesIO(image_bytes), formats=["JPEG", "PNG", "GIF", "WEBP"]) as header:
+            pixels = header.width * header.height
+            if pixels > min(MAX_IMAGE_PIXELS, budget.remaining):
+                raise PayloadTooLarge("Uploaded images exceed the pixel limit.")
+            if getattr(header, "is_animated", False):
+                raise InvalidMediaInput("Upload a single-frame image.")
+    except Image.DecompressionBombError as exc:
+        raise PayloadTooLarge("Uploaded image exceeds the pixel limit.") from exc
+    except (OSError, ValueError) as exc:
+        raise InvalidMediaInput("Upload a supported image file.") from exc
+
+    budget.remaining -= pixels
+    try:
+        return decode_image(torch.frombuffer(image_bytes, dtype=torch.uint8))
+    except RuntimeError as exc:
+        raise InvalidMediaInput("Upload a supported image file.") from exc
 
 
 def convert_input(form: "FormData", input_types: dict[str, str], files: ExitStack) -> dict:
     """Read media only from uploaded files and keep scalar form fields unchanged."""
     entry = {}
+    pixel_budget = _ImageBudget()
     for column, value in form.multi_items():
         feature_type = input_types.get(column)
         if feature_type in (AUDIO, IMAGE):
             if not isinstance(value, UploadFile):
                 raise InvalidMediaInput(f"Upload a file for media input '{column}'.")
-            entry[column] = _read_media_upload(value, feature_type, files)
+            entry[column] = _read_media_upload(value, feature_type, files, pixel_budget)
         elif isinstance(value, UploadFile):
             raise InvalidMediaInput(f"Unexpected file upload for input '{column}'.")
         else:
@@ -422,6 +418,7 @@ def convert_batch_input(form: "FormData", input_types: dict[str, str], files: Ex
     file_index = {value.filename: value for _, value in form.multi_items() if isinstance(value, UploadFile)}
     data = json.loads(form["dataset"])
     converted = {}
+    pixel_budget = _ImageBudget()
     for i, column in enumerate(data["columns"]):
         feature_type = input_types.get(column)
         if feature_type not in (AUDIO, IMAGE):
@@ -432,7 +429,7 @@ def convert_batch_input(form: "FormData", input_types: dict[str, str], files: Ex
                 raise InvalidMediaInput(f"Upload a file for media input '{column}'.")
             key = (feature_type, filename)
             if key not in converted:
-                converted[key] = _read_media_upload(file_index[filename], feature_type, files)
+                converted[key] = _read_media_upload(file_index[filename], feature_type, files, pixel_budget)
             row[i] = converted[key]
     return data
 
