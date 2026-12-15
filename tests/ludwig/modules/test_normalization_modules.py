@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from ludwig.modules.normalization_modules import GhostBatchNormalization
+from ludwig.modules.normalization_modules import create_norm_layer, GhostBatchNormalization
 
 BATCH_SIZE = 16
 OUTPUT_SIZE = 8
@@ -53,3 +53,9 @@ def test_ghostbatchnormalization_chunk_size_2() -> None:
 
     # run tensor through
     ghost_batch_norm(inputs)
+
+
+@pytest.mark.parametrize("input_rank", [1, 4])
+def test_create_norm_layer_batch_rejects_unsupported_input_rank(input_rank: int) -> None:
+    with pytest.raises(ValueError, match="`input_rank` parameter expected to be either 2 or 3"):
+        create_norm_layer("batch", input_rank, OUTPUT_SIZE)

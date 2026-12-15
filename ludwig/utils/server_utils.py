@@ -81,7 +81,9 @@ def serialize_payload(data_source: pd.DataFrame | pd.Series) -> tuple:
                 v = data_source[col]
                 payload_files[v] = (v, open(v, "rb"), "application/octet-stream")
     else:
-        ValueError(f'"data_source" must be either a pandas DataFrame or Series, format found to be {type(data_source)}')
+        raise ValueError(
+            f'"data_source" must be either a pandas DataFrame or Series, format found to be {type(data_source)}'
+        )
 
     return payload_dict, payload_files
 
@@ -117,7 +119,7 @@ def deserialize_payload(json_string: str) -> pd.DataFrame:
         # reconstitute series into single row dataframe
         df = pd.DataFrame(pd.Series(raw_data_dict)).T
     else:
-        ValueError(
+        raise ValueError(
             'Unknown "source_type" found.  Valid values are "dataframe" or "series".  Instead found {}'.format(
                 payload_dict["source_type"]
             )

@@ -113,7 +113,7 @@ def create_norm_layer(norm: str, input_rank: int, num_features: int, **norm_para
         # We use a different batch norm depending on the input_rank.
         # TODO(travis): consider moving this behind a general BatchNorm interface to avoid this kludge.
         if input_rank not in {2, 3}:
-            ValueError(f"`input_rank` parameter expected to be either 2 or 3, but found {input_rank}.")
+            raise ValueError(f"`input_rank` parameter expected to be either 2 or 3, but found {input_rank}.")
         norm = f"{norm}_{input_rank - 1}d"
 
     norm_cls = norm_registry.get(norm)
