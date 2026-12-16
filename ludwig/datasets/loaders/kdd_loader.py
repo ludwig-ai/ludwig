@@ -61,6 +61,8 @@ class KDDCup2009Loader(DatasetLoader):
 
         if self.include_test_download:
             test_df = self.load_file_to_dataframe(os.path.join(self.raw_dataset_dir, "orange_small_test.data"))
+            test_df = process_categorical_features(test_df, categorical_features)
+            test_df = process_number_features(test_df, categorical_features)
             test_df["target"] = ""  # no ground truth labels for test download
             test_df["split"] = 2
             df = pd.concat([processed_train_df, processed_val_df, test_df])
