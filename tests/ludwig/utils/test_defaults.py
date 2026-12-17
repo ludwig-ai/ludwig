@@ -184,6 +184,25 @@ def test_set_default_values():
     assert config[OUTPUT_FEATURES][0][REDUCE_DEPENDENCIES] == SUM
 
 
+def test_set_default_values_non_dict_existing_value():
+    dictionary = {
+        "scalar": "explicit",
+        "none_val": None,
+        "nested": {"existing": 1},
+    }
+    defaults = {
+        "scalar": {"a": 1},
+        "none_val": {"b": 2},
+        "nested": {"existing": 99, "missing": 2},
+    }
+
+    set_default_values(dictionary, defaults)
+
+    assert dictionary["scalar"] == "explicit"
+    assert dictionary["none_val"] is None
+    assert dictionary["nested"] == {"existing": 1, "missing": 2}
+
+
 def test_merge_with_defaults():
     # configuration with legacy parameters
     legacy_config_format = {
