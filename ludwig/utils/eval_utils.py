@@ -240,8 +240,8 @@ class ConfusionMatrix:
             "avg_precision_micro": self.avg_precision(average="micro"),
             "avg_recall_micro": self.avg_recall(average="micro"),
             "avg_f1_score_micro": self.avg_f1_score(average="micro"),
-            "avg_precision_weighted": self.avg_precision(average="micro"),
-            "avg_recall_weighted": self.avg_recall(average="micro"),
+            "avg_precision_weighted": self.avg_precision(average="weighted"),
+            "avg_recall_weighted": self.avg_recall(average="weighted"),
             "avg_f1_score_weighted": self.avg_f1_score(average="weighted"),
             "kappa_score": self.kappa_score(),
         }
