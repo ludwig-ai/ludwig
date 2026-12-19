@@ -417,9 +417,11 @@ def remove_left_padding(input_ids_sample: torch.Tensor, tokenizer: PreTrainedTok
         >>> input_ids_no_padding
         tensor([[1, 2, 3]])
     """
-    # Remove all PAD tokens
-    pad_idxs = torch.where(input_ids_sample == tokenizer.pad_token_id)[0]  # all PAD token locations
+    # Remove all PAD tokens. A tokenizer without a pad token cannot have produced padding.
     input_ids_no_padding = input_ids_sample
+    pad_idxs = []
+    if tokenizer.pad_token_id is not None:
+        pad_idxs = torch.where(input_ids_sample == tokenizer.pad_token_id)[0]  # all PAD token locations
     if len(pad_idxs) != 0:
         pad_idx = pad_idxs[-1]  # get last PAD token location
         input_ids_no_padding = input_ids_sample[pad_idx + 1 :]
@@ -478,6 +480,9 @@ def create_attention_mask(input_ids: torch.Tensor, tokenizer: PreTrainedTokenize
         >>> attention_mask
         tensor([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])
     """
+    if tokenizer.pad_token_id is None:
+        # Without a pad token nothing can be identified as padding, so every position is attended to.
+        return torch.ones_like(input_ids, dtype=torch.int64)
     attention_mask = input_ids != tokenizer.pad_token_id
     # Last token may not be padding if we've already hit the max sequence length
     if not attention_mask[-1]:
@@ -632,9 +637,11 @@ def generate_merged_ids(
     # may not have the same lengths. We need to align them to the same length by adding left padding
     # and generate an attention mask for just the part of the input that is not padding.
     max_length = max(lengths)
+    # Same fallback as generate_merged_ids_packed, for tokenizers that have neither a pad nor an EOS token.
+    pad_token_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
     attention_masks = []
     for i, merged_sample_ids in enumerate(merged_input_and_targets):
-        merged_input_and_targets[i] = add_left_padding(merged_sample_ids, max_length, pad_value=tokenizer.pad_token_id)
+        merged_input_and_targets[i] = add_left_padding(merged_sample_ids, max_length, pad_value=pad_token_id)
         attention_masks.append(create_attention_mask(merged_input_and_targets[i], tokenizer))
 
     return torch.stack(merged_input_and_targets), torch.stack(attention_masks)

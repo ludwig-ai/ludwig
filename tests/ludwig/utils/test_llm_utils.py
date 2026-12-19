@@ -174,6 +174,17 @@ def test_generate_merged_ids_masks_nonzero_padding_in_mixed_batch():
     assert torch.equal(attention_masks, torch.tensor([[0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]]))
 
 
+def test_generate_merged_ids_without_pad_token_falls_back_to_zero():
+    tokenizer = SimpleNamespace(pad_token_id=None, bos_token_id=2, eos_token_id=2)
+    # Everything before the first BOS is dropped, so the first row merges one token shorter than the second.
+    input_ids = torch.tensor([[3, 2], [5, 6]])
+    target_ids = torch.tensor([[7, 8], [7, 8]])
+
+    merged_ids, _ = generate_merged_ids(input_ids, target_ids, tokenizer)
+
+    assert torch.equal(merged_ids, torch.tensor([[0, 2, 7, 8, 2], [5, 6, 7, 8, 2]]))
+
+
 def test_generate_merged_ids_with_max_sequence_length(tokenizer, input_ids, target_ids):
     # Test case when max_sequence_length is provided
     max_sequence_length = 5
