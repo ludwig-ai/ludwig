@@ -185,6 +185,28 @@ def test_generate_merged_ids_without_pad_token_falls_back_to_zero():
     assert torch.equal(merged_ids, torch.tensor([[0, 2, 7, 8, 2], [5, 6, 7, 8, 2]]))
 
 
+# A tokenizer that reuses EOS as PAD, like Llama and Mistral once Ludwig fills in their missing pad token.
+PAD_IS_EOS_TOKENIZER = SimpleNamespace(pad_token_id=2, bos_token_id=1, eos_token_id=2)
+
+
+def test_remove_left_padding_keeps_eos_when_pad_is_eos():
+    # Two-turn prompt: BOS 5 EOS BOS 6, left padded with the same id as EOS.
+    input_ids = torch.tensor([2, 2, 1, 5, 2, 1, 6])
+
+    assert torch.equal(remove_left_padding(input_ids, PAD_IS_EOS_TOKENIZER)[0], torch.tensor([1, 5, 2, 1, 6]))
+
+
+def test_generate_merged_ids_attends_to_eos_when_pad_is_eos():
+    input_ids = torch.tensor([[2, 2, 1, 5, 2, 1, 6], [1, 7, 8, 9, 10, 11, 12]])
+    target_ids = torch.tensor([[2, 1, 9], [1, 3, 4]])
+
+    merged_ids, attention_masks = generate_merged_ids(input_ids, target_ids, PAD_IS_EOS_TOKENIZER)
+
+    assert torch.equal(merged_ids[0, 3:], torch.tensor([1, 5, 2, 1, 6, 1, 9, 2]))
+    assert torch.equal(attention_masks[0], torch.tensor([0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]))
+    assert torch.equal(attention_masks[1], torch.ones(11, dtype=torch.int64))
+
+
 def test_generate_merged_ids_with_max_sequence_length(tokenizer, input_ids, target_ids):
     # Test case when max_sequence_length is provided
     max_sequence_length = 5
