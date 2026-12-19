@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM
@@ -159,6 +161,28 @@ def test_generate_merged_ids_with_target(tokenizer, input_ids, target_ids):
     assert torch.equal(merged_ids, torch.tensor([[3, 4, 5, 9, 10, 11, 2], [6, 7, 8, 12, 13, 14, 2]]))
     assert merged_ids.shape == (2, 7)  # Check the shape of merged_ids
     assert attention_masks.shape == (2, 7)  # Check the shape of attention_masks
+
+
+def test_generate_merged_ids_masks_nonzero_padding_in_mixed_batch():
+    tokenizer = SimpleNamespace(pad_token_id=1, bos_token_id=2, eos_token_id=2)
+    input_ids = torch.tensor([[1, 3, 0], [4, 5, 6]])
+    target_ids = torch.tensor([[1, 7], [8, 9]])
+
+    merged_ids, attention_masks = generate_merged_ids(input_ids, target_ids, tokenizer)
+
+    assert torch.equal(merged_ids, torch.tensor([[1, 1, 3, 0, 7, 2], [4, 5, 6, 8, 9, 2]]))
+    assert torch.equal(attention_masks, torch.tensor([[0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]]))
+
+
+def test_generate_merged_ids_without_pad_token_falls_back_to_zero():
+    tokenizer = SimpleNamespace(pad_token_id=None, bos_token_id=2, eos_token_id=2)
+    # Everything before the first BOS is dropped, so the first row merges one token shorter than the second.
+    input_ids = torch.tensor([[3, 2], [5, 6]])
+    target_ids = torch.tensor([[7, 8], [7, 8]])
+
+    merged_ids, _ = generate_merged_ids(input_ids, target_ids, tokenizer)
+
+    assert torch.equal(merged_ids, torch.tensor([[0, 2, 7, 8, 2], [5, 6, 7, 8, 2]]))
 
 
 def test_generate_merged_ids_with_max_sequence_length(tokenizer, input_ids, target_ids):
