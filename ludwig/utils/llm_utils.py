@@ -634,7 +634,7 @@ def generate_merged_ids(
     max_length = max(lengths)
     attention_masks = []
     for i, merged_sample_ids in enumerate(merged_input_and_targets):
-        merged_input_and_targets[i] = add_left_padding(merged_sample_ids, max_length)
+        merged_input_and_targets[i] = add_left_padding(merged_sample_ids, max_length, pad_value=tokenizer.pad_token_id)
         attention_masks.append(create_attention_mask(merged_input_and_targets[i], tokenizer))
 
     return torch.stack(merged_input_and_targets), torch.stack(attention_masks)
