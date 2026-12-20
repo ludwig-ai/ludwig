@@ -819,6 +819,16 @@ class GRPOTrainerConfig(FineTuneTrainerConfig):
     grpo_num_generations: int = schema_utils.PositiveInteger(
         default=4, description="Completions to generate per prompt."
     )
+    grpo_reward_function: str | None = schema_utils.String(
+        default=None,
+        allow_none=True,
+        description=(
+            "Import path of the reward function, as `package.module:function` (`__main__:function` works for a "
+            "function defined in the script that starts training). It is called once per generated completion as "
+            "`function(prompt, completion, reference) -> float`, where `reference` is the row's output feature "
+            "value, e.g. the expected answer. Required for GRPO."
+        ),
+    )
 
 
 @DeveloperAPI

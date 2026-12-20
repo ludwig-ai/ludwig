@@ -10,8 +10,8 @@ Usage (standalone):
     python train_grpo.py
     python train_grpo.py --epochs 2 --lr 3e-7 --output_dir my_run
 
-Usage (CLI with pre-scored dataset):
-    ludwig train --config config_grpo.yaml --dataset grpo_train.csv
+Usage (CLI, with this directory on PYTHONPATH so train_grpo:reward_fn is importable):
+    PYTHONPATH=. ludwig train --config config_grpo.yaml --dataset grpo_train.csv
 
 Prerequisites:
     # Colab: !pip install "ludwig[llm]"
@@ -21,18 +21,16 @@ Prerequisites:
 
 How reward functions work with the Ludwig GRPO trainer
 -------------------------------------------------------
-The GRPO trainer expects a dataset where each row has:
+Each training row has:
   - prompt   : the input question
-  - response : the correct / reference answer (used as a training target)
+  - response : the reference answer
 
-The reward function is applied *before* training, in a data preparation step that
-scores each (prompt, response) pair and stores a "reward" column. During the GRPO
-update the trainer uses those scores — together with the group-normalised advantages
-computed across grpo_num_generations rollouts — to weight the policy gradient.
-
-NOTE: If a future Ludwig version adds a reward_fn parameter directly on LudwigModel
-or the GRPO trainer config, you can pass the callable there instead of pre-scoring.
-Check the Ludwig changelog for that API addition.
+During training Ludwig samples grpo_num_generations completions for every prompt and calls the
+function named by trainer.grpo_reward_function as reward_fn(prompt, completion, reference),
+where reference is the row's response. The rewards are normalised within each prompt's group
+and used as advantages. Here the function lives in this script, so the config points at
+"__main__:reward_fn"; with the CLI, use an importable module, e.g. "train_grpo:reward_fn"
+with this directory on PYTHONPATH.
 """
 
 import argparse
@@ -215,58 +213,30 @@ MATH_PROBLEMS = [
 # ---------------------------------------------------------------------------
 
 
-def reward_fn(prompt: str, response: str) -> float:
-    """Score a model response by checking if it contains the correct numerical answer.
+def reward_fn(prompt: str, completion: str, reference: str) -> float:
+    """Score a generated completion: 1.0 if it contains the reference answer, 0.0 otherwise.
 
-    Returns 1.0 if the response contains the expected answer, 0.0 otherwise. The correct answer is looked up from the
-    global ANSWER_LOOKUP dict which is built from MATH_PROBLEMS at startup.
+    Ludwig calls this for every sampled completion. This is a simple exact-match reward. Real applications might use
+    an LLM judge, a code execution sandbox, or a symbolic verifier.
 
-    This is a simple exact-match reward. Real applications might use an LLM judge, a code execution sandbox, or a
-    symbolic verifier.
+    Example:
+        >>> reward_fn("Tom has 15 apples. He gives 7 away. How many are left?", "He has 8 left.", "8")
+        1.0
     """
-    expected = ANSWER_LOOKUP.get(prompt.strip())
-    if expected is None:
-        return 0.0
-    # Accept the answer if it appears as a standalone number/fraction in the response
-    pattern = r"(?<![.\d])" + re.escape(expected) + r"(?![.\d])"
-    return 1.0 if re.search(pattern, response) else 0.0
-
-
-# Map from prompt text → expected answer string, built once at module load time.
-ANSWER_LOOKUP: dict[str, str] = {p["prompt"]: p["answer"] for p in MATH_PROBLEMS}
+    # Accept the answer if it appears as a standalone number/fraction in the completion
+    pattern = r"(?<![.\d])" + re.escape(reference.strip()) + r"(?![.\d])"
+    return 1.0 if re.search(pattern, completion) else 0.0
 
 
 # ---------------------------------------------------------------------------
-# Dataset preparation — apply reward_fn to produce a scored DataFrame
+# Dataset preparation
 # ---------------------------------------------------------------------------
 
 
-def build_dataset(reward_function) -> pd.DataFrame:
-    """Build a training DataFrame by applying the reward function to each example.
-
-    For GRPO the dataset needs at minimum:
-      - prompt   : the input text
-      - response : the reference / target text
-      - reward   : a float score for each (prompt, response) pair
-
-    NOTE: The Ludwig GRPO trainer does not yet accept a reward_fn callable at
-    train-time (as of v0.11.dev). Instead, rewards are pre-computed here and
-    stored in a 'reward' column that the trainer reads from the dataset. If a
-    future version exposes a reward_fn parameter on LudwigModel or the GRPO
-    config, you can pass `reward_fn=reward_function` there directly.
-    """
-    rows = []
-    for item in MATH_PROBLEMS:
-        prompt = item["prompt"]
-        response = item["answer"]
-        reward = reward_function(prompt, response)
-        rows.append({"prompt": prompt, "response": response, "reward": reward})
-    df = pd.DataFrame(rows)
-    logger.info(
-        "Dataset built: %d examples, mean reward=%.3f",
-        len(df),
-        df["reward"].mean(),
-    )
+def build_dataset() -> pd.DataFrame:
+    """Build the training DataFrame: one row per prompt, with the reference answer as response."""
+    df = pd.DataFrame([{"prompt": item["prompt"], "response": item["answer"]} for item in MATH_PROBLEMS])
+    logger.info("Dataset built: %d examples", len(df))
     return df
 
 
@@ -294,6 +264,11 @@ trainer:
   grpo_beta: 0.04
   grpo_epsilon: 0.2
   grpo_num_generations: 4
+  grpo_reward_function: "__main__:reward_fn"
+
+generation:
+  temperature: 1.0
+  max_new_tokens: 64
 
 input_features:
   - name: prompt
@@ -364,8 +339,8 @@ def main():
 
     check_gpu()
 
-    # --- Build dataset with pre-computed rewards ---
-    df = build_dataset(reward_fn)
+    # --- Build dataset (rewards are computed during training by reward_fn) ---
+    df = build_dataset()
 
     # --- Build Ludwig config ---
     config = build_config(

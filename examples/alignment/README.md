@@ -69,12 +69,12 @@ Run KTO training:
 ludwig train --config config_kto.yaml --dataset train_kto.csv
 ```
 
-Run GRPO training (reuses the DPO preference-pair format):
+Run GRPO training (a `prompt` column, a reference `response` column, and a reward function):
 
 ```bash
 python train_grpo.py
-# or with the CLI:
-ludwig train --config config_grpo.yaml --dataset preference_data.parquet
+# or with the CLI, so that train_grpo:reward_fn is importable:
+PYTHONPATH=. ludwig train --config config_grpo.yaml --dataset grpo_train.csv
 ```
 
 ## GRPO specifics
@@ -84,12 +84,21 @@ DeepSeek-R1. For each prompt it samples a group of `grpo_num_generations` comple
 them, normalises rewards within the group, and applies a PPO-style clipped objective —
 without a separate critic model.
 
-Ludwig's GRPO trainer consumes the same `prompt` / `chosen` / `rejected` columns as DPO, so
-a programmatic reward function is implemented as a pre-processing step: score each candidate
-completion in your dataset preparation pipeline, then emit the top-scoring completion as
-`chosen` and the lowest as `rejected`. See `config_grpo.yaml` for the full list of knobs
-(`grpo_beta` for the KL penalty, `grpo_epsilon` for PPO clipping,
-`grpo_num_generations` for the group size).
+Point `trainer.grpo_reward_function` at a function as `package.module:function`. During training
+Ludwig samples `grpo_num_generations` completions per prompt (using the `generation` config, always
+sampling; set `generation.temperature` around 1.0, since the inference default of 0.1 makes the
+completions of a group nearly identical) and calls it once per completion:
+
+```python
+def reward_fn(prompt: str, completion: str, reference: str) -> float:
+    return 1.0 if reference in completion else 0.0
+```
+
+`reference` is the row's output column, e.g. the expected answer; it is only passed to the reward
+function, never trained on directly. With a LoRA adapter, the KL reference is the base model with the
+adapter disabled; for full fine-tuning Ludwig keeps a frozen copy of the starting model when
+`grpo_beta > 0`. See `config_grpo.yaml` for the other knobs (`grpo_beta` for the KL penalty,
+`grpo_epsilon` for PPO clipping, `grpo_num_generations` for the group size).
 
 ## Files
 

@@ -476,8 +476,8 @@ def check_llm_finetuning_trainer_config(config: "ModelConfig"):
         # If performing zero-shot, we must specify pretrained adapter weights
         return
 
-    if config.adapter is not None and config.trainer.type != "finetune":
-        raise ConfigValidationError("LLM finetuning requires trainer type to be finetune.")
+    if config.adapter is not None and config.trainer.type not in {"finetune", "grpo"}:
+        raise ConfigValidationError("LLM finetuning with an adapter requires trainer type `finetune` or `grpo`.")
 
 
 @register_config_check
@@ -735,4 +735,24 @@ def check_grpo_requires_text_output(config: "ModelConfig") -> None:
         raise ConfigValidationError(
             "The GRPO trainer requires a text output feature. "
             "Set your output feature type to 'text' or use a different trainer type."
+        )
+
+
+@register_config_check
+def check_grpo_requires_reward_function(config: "ModelConfig") -> None:
+    """GRPO trainer needs a reward function to score the completions it samples."""
+    if config.model_type != MODEL_LLM:
+        return
+    if config.trainer.type != "grpo":
+        return
+    reward_function = config.trainer.grpo_reward_function
+    if not reward_function:
+        raise ConfigValidationError(
+            "The GRPO trainer requires `trainer.grpo_reward_function`, the import path of a function that scores "
+            "each generated completion, e.g. `my_rewards:exact_match`."
+        )
+    module_name, separator, function_name = reward_function.partition(":")
+    if not separator or not module_name or not function_name:
+        raise ConfigValidationError(
+            f"`trainer.grpo_reward_function` must look like `package.module:function`, got `{reward_function}`."
         )
