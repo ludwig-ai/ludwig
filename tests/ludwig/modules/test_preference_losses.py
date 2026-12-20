@@ -145,3 +145,18 @@ class TestGRPOLoss:
         logits.grad = None
         loss_above, _ = grpo_loss(logits, labels, rewards, reference_log_probs=base_lp - 1.0, beta=0.1)
         assert loss_above.item() > 0.0
+
+    def test_kl_penalty_keeps_pulling_when_policy_far_above_reference(self):
+        # policy_lp is a sum over tokens, so gaps of tens of nats are common for long completions.
+        torch.manual_seed(2)
+        logits = torch.randn(BATCH, SEQ_LEN, VOCAB, requires_grad=True)
+        labels = torch.randint(0, VOCAB, (BATCH, SEQ_LEN))
+        rewards = torch.ones(BATCH)
+        base_lp = compute_token_log_probs(logits.detach(), labels)
+
+        loss, _ = grpo_loss(logits, labels, rewards, reference_log_probs=base_lp - 30.0, beta=0.1)
+        assert torch.isfinite(loss)
+        loss.backward()
+
+        updated_lp = compute_token_log_probs(logits.detach() - 0.01 * logits.grad, labels)
+        assert (updated_lp < base_lp).all()
