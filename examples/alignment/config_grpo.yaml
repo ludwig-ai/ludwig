@@ -15,6 +15,13 @@ trainer:
   grpo_beta: 0.04        # KL penalty — keep the policy close to the reference model
   grpo_epsilon: 0.2      # PPO clipping — bounds how much the policy can shift per step
   grpo_num_generations: 4  # completions sampled per prompt; higher = better reward estimates
+  # Called as reward_fn(prompt, completion, reference) for every sampled completion.
+  # Run from this directory with PYTHONPATH=. so the module is importable.
+  grpo_reward_function: "train_grpo:reward_fn"
+
+generation:
+  temperature: 1.0     # GRPO needs diverse samples per prompt; Ludwig's inference default is 0.1
+  max_new_tokens: 64
 
 input_features:
   - name: prompt

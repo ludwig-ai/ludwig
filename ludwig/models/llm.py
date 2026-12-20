@@ -180,15 +180,16 @@ class LLM(BaseModel):
         has_adapters = getattr(self.config_obj, "adapters", None) is not None
 
         if (has_adapter or has_adapters) and not self._adapter_initialized:
-            # Finetune is required for any adapter path unless we're loading pretrained
-            # adapter weights on the single-adapter fast path.
-            if self.config_obj.trainer.type != "finetune":
+            # A training trainer is required for any adapter path unless we're loading pretrained
+            # adapter weights on the single-adapter fast path. GRPO trains the adapter and uses the
+            # adapter-free base model as its reference.
+            if self.config_obj.trainer.type not in {"finetune", "grpo"}:
                 if has_adapter and self.config_obj.adapter.pretrained_adapter_weights:
                     pass  # allowed: pretrained adapter inference
                 else:
                     raise ValueError(
-                        "Adapter config was provided, but trainer type is not set to `finetune`. "
-                        "Either set the trainer to `finetune` or remove the adapter config."
+                        "Adapter config was provided, but trainer type is not `finetune` or `grpo`. "
+                        "Either set the trainer to one of those or remove the adapter config."
                     )
 
             self.model = initialize_adapter(self.model, self.config_obj)

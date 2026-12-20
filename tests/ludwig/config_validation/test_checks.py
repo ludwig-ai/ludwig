@@ -510,6 +510,32 @@ def test_check_llm_text_encoder_is_not_used_with_ecd():
     assert "Please use the `model_type: llm` for text-to-text models." in str(excinfo.value)
 
 
+def _grpo_config(**trainer_overrides) -> dict:
+    return {
+        "model_type": "llm",
+        "base_model": "facebook/opt-350m",
+        "input_features": [{"name": "prompt", "type": "text"}],
+        "output_features": [{"name": "answer", "type": "text"}],
+        "trainer": {"type": "grpo", **trainer_overrides},
+    }
+
+
+def test_check_grpo_requires_reward_function():
+    with pytest.raises(ConfigValidationError, match="requires `trainer.grpo_reward_function`"):
+        ModelConfig.from_dict(_grpo_config())
+
+
+def test_check_grpo_rejects_malformed_reward_function():
+    with pytest.raises(ConfigValidationError, match="must look like `package.module:function`"):
+        ModelConfig.from_dict(_grpo_config(grpo_reward_function="my_rewards.exact_match"))
+
+
+def test_check_grpo_accepts_reward_function_and_adapter():
+    config = _grpo_config(grpo_reward_function="my_rewards:exact_match")
+    config["adapter"] = {"type": "lora"}
+    assert ModelConfig.from_dict(config).trainer.grpo_reward_function == "my_rewards:exact_match"
+
+
 def test_check_grpo_requires_text_output():
     """GRPO trainer with a non-text output feature should raise."""
     config = {

@@ -4,11 +4,19 @@ These tests verify trainer construction and attribute initialization without a G
 or a real LLM model. We bypass Trainer.__init__ via patch and inject a mock config.
 """
 
+import math
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+import torch
+
+from ludwig.constants import IGNORE_INDEX_TOKEN_ID
 from ludwig.trainers.registry import get_llm_trainers_registry
 from ludwig.trainers.trainer import Trainer
-from ludwig.trainers.trainer_dpo import DPOTrainer, GRPOTrainer, KTOTrainer, ORPOTrainer
+from ludwig.trainers.trainer_dpo import DPOTrainer, GRPOTrainer, KTOTrainer, load_reward_function, ORPOTrainer
+from ludwig.trainers.trainer_llm import FineTuneTrainer
+from ludwig.utils.llm_utils import generate_merged_ids
 
 
 def _noop_trainer_init(self, *args, **kwargs):
@@ -25,7 +33,10 @@ def _make_dpo(cls, extra_config_attrs: dict | None = None):
     trainer.config.dpo_label_smoothing = 0.0
     for attr, val in (extra_config_attrs or {}).items():
         setattr(trainer.config, attr, val)
-    with patch.object(Trainer, "__init__", _noop_trainer_init):
+    with (
+        patch.object(Trainer, "__init__", _noop_trainer_init),
+        patch.object(FineTuneTrainer, "__init__", _noop_trainer_init),
+    ):
         cls.__init__(trainer)
     return trainer
 
@@ -125,3 +136,68 @@ class TestTrainerRegistration:
 
     def test_grpo_maps_to_grpo_trainer(self):
         assert get_llm_trainers_registry()["grpo"] is GRPOTrainer
+
+
+def constant_reward(prompt: str, completion: str, reference: str) -> float:
+    return 1.0
+
+
+NOT_CALLABLE = 3
+
+
+class TestLoadRewardFunction:
+    def test_loads_function_by_import_path(self):
+        assert load_reward_function(f"{__name__}:constant_reward") is constant_reward
+
+    def test_loads_builtin_module_function(self):
+        assert load_reward_function("math:sqrt") is math.sqrt
+
+    @pytest.mark.parametrize("import_path", ["no_separator", ":function", "module:"])
+    def test_rejects_malformed_path(self, import_path):
+        with pytest.raises(ValueError, match="must look like"):
+            load_reward_function(import_path)
+
+    def test_rejects_missing_module(self):
+        with pytest.raises(ValueError, match="Could not import module `not_a_real_module_xyz`"):
+            load_reward_function("not_a_real_module_xyz:reward")
+
+    def test_rejects_missing_attribute(self):
+        with pytest.raises(ValueError, match="has no attribute `missing`"):
+            load_reward_function(f"{__name__}:missing")
+
+    def test_rejects_non_callable(self):
+        with pytest.raises(ValueError, match="not callable"):
+            load_reward_function(f"{__name__}:NOT_CALLABLE")
+
+
+class TestGRPOCompletionHandling:
+    def test_strip_after_eos_drops_eos_and_everything_after(self):
+        assert torch.equal(GRPOTrainer._strip_after_eos(torch.tensor([5, 6, 2, 7, 2]), 2), torch.tensor([5, 6]))
+
+    def test_strip_after_eos_keeps_truncated_completion(self):
+        assert torch.equal(GRPOTrainer._strip_after_eos(torch.tensor([5, 6, 7]), 2), torch.tensor([5, 6, 7]))
+
+    def test_left_pad_handles_empty_completions(self):
+        padded = GRPOTrainer._left_pad([torch.tensor([5, 6]), torch.tensor([], dtype=torch.int64)], pad_token_id=1)
+        assert torch.equal(padded, torch.tensor([[5, 6], [1, 1]]))
+
+    @pytest.mark.parametrize("max_sequence_length", [None, 6])
+    def test_completion_labels_cover_exactly_the_merged_completion_tokens(self, max_sequence_length):
+        tokenizer = SimpleNamespace(pad_token_id=1, bos_token_id=0, eos_token_id=2)
+        trainer = GRPOTrainer.__new__(GRPOTrainer)
+        trainer.model = SimpleNamespace(tokenizer=tokenizer, global_max_sequence_length=max_sequence_length)
+        prompt_ids = torch.tensor([[1, 1, 0, 10], [0, 11, 12, 13]])
+        completions = [[torch.tensor([20, 21]), torch.tensor([22])], [torch.tensor([23, 24, 25]), torch.tensor([])]]
+        completion_ids = GRPOTrainer._left_pad([c for group in completions for c in group], tokenizer.pad_token_id)
+        merged_ids, _ = generate_merged_ids(
+            prompt_ids.repeat_interleave(2, dim=0), completion_ids, tokenizer, max_sequence_length
+        )
+
+        labels = trainer._completion_labels(merged_ids, prompt_ids, completions)
+
+        prompt_lengths = [2, 2, 4, 4]
+        for row, completion in enumerate(c for group in completions for c in group):
+            expected = torch.cat([completion.to(torch.int64), torch.tensor([2])])
+            if max_sequence_length:
+                expected = expected[: max(0, max_sequence_length - prompt_lengths[row])]
+            assert torch.equal(labels[row][labels[row] != IGNORE_INDEX_TOKEN_ID], expected)
