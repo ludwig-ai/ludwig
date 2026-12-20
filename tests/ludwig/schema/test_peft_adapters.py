@@ -422,6 +422,23 @@ class TestNamedAdapters:
         assert model_cfg.adapter is not None
         assert model_cfg.adapters is None
 
+    @pytest.mark.parametrize(
+        "adapter_fields",
+        [
+            pytest.param({}, id="no-adapter"),
+            pytest.param({"adapter": {"type": "lora", "r": 8}}, id="singular"),
+            pytest.param({"adapters": {"adapters": {"a": {"type": "lora"}}}}, id="plural-without-merge"),
+        ],
+    )
+    def test_saved_config_loads_back(self, adapter_fields):
+        """A saved config writes unset `adapters` / `merge` as null, and loading the model reads it back."""
+        from ludwig.schema.model_types.base import ModelConfig
+
+        saved = ModelConfig.from_dict({**self._llm_base(), **adapter_fields}).to_dict()
+        reloaded = ModelConfig.from_dict(saved).to_dict()
+        assert reloaded["adapter"] == saved["adapter"]
+        assert reloaded["adapters"] == saved["adapters"]
+
     def test_both_adapter_and_adapters_rejected(self):
         from ludwig.error import ConfigValidationError
         from ludwig.schema.model_types.base import ModelConfig
