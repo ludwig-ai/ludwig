@@ -137,6 +137,11 @@ def grpo_loss(
     where ratio = exp(log_prob_new - log_prob_old)
     and advantage = (reward - mean(reward)) / std(reward)
 
+    Without old_log_probs the call is on-policy: the ratio is 1 in the forward pass, but gradients still flow
+    through the policy log probs. A group of one completion gets zero advantage, since its std is undefined.
+    The KL term uses the non-negative k3 estimator, exp(r) - r - 1 with r = log_ref - log_policy, computed on
+    sequence-level log probs, with r capped at 20 to avoid overflow.
+
     Args:
         policy_logits: [group_size, seq_len, vocab_size] current policy logits
         labels: [group_size, seq_len] token IDs with -100 for masked positions
@@ -151,24 +156,31 @@ def grpo_loss(
     """
     policy_lp = compute_token_log_probs(policy_logits, labels)
 
-    # Group-relative advantage normalization
-    advantages = (rewards - rewards.mean()) / (rewards.std() + 1e-8)
-
-    # Importance sampling ratio
-    if old_log_probs is not None:
-        ratio = torch.exp(policy_lp - old_log_probs)
+    # Group-relative advantage normalization (avoid NaN std on singleton groups)
+    if rewards.numel() > 1:
+        advantages = (rewards - rewards.mean()) / (rewards.std() + 1e-8)
     else:
-        ratio = torch.ones_like(policy_lp)
+        advantages = torch.zeros_like(rewards)
+
+    # Importance sampling ratio: use stop-grad policy_lp in on-policy mode so
+    # forward ratio is 1.0 while gradients still flow through policy_lp.
+    old_lp = old_log_probs.detach() if old_log_probs is not None else policy_lp.detach()
+    ratio = torch.exp(policy_lp - old_lp)
 
     # PPO-style clipped objective
     surr1 = ratio * advantages
     surr2 = torch.clamp(ratio, 1 - epsilon, 1 + epsilon) * advantages
     policy_loss = -torch.min(surr1, surr2).mean()
 
-    # KL penalty against reference model
-    kl_penalty = torch.tensor(0.0, device=policy_logits.device)
+    # Non-negative Schulman (k3) KL estimator from Shao et al. (2024):
+    # KL(pi || pi_ref) ~= exp(log_pi_ref - log_pi) - (log_pi_ref - log_pi) - 1 >= 0
+    kl_penalty = torch.tensor(0.0, device=policy_logits.device, dtype=policy_lp.dtype)
     if reference_log_probs is not None:
-        kl_penalty = (policy_lp - reference_log_probs).mean()
+        # Only the upper side can overflow exp. Clamping the lower side too would zero the gradient
+        # whenever the policy is far above the reference, and policy_lp is a sum over tokens, so gaps of
+        # tens of nats are common. Past the upper bound the penalty saturates and stops pulling.
+        log_ratio = (reference_log_probs.detach() - policy_lp).clamp(max=20.0)
+        kl_penalty = (torch.exp(log_ratio) - log_ratio - 1.0).mean()
 
     loss = policy_loss + beta * kl_penalty
 
