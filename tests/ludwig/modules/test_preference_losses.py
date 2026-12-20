@@ -84,3 +84,64 @@ class TestGRPOLoss:
         loss, _ = grpo_loss(logits, labels, rewards, old_log_probs=old_lp.detach())
         loss.backward()
         assert logits.grad is not None
+
+    def test_gradient_flow_without_old_log_probs(self):
+        torch.manual_seed(0)
+        logits = torch.randn(2, SEQ_LEN, VOCAB, requires_grad=True)
+        labels = torch.randint(0, VOCAB, (2, SEQ_LEN))
+        rewards = torch.tensor([1.0, -1.0])
+
+        lp_before = compute_token_log_probs(logits.detach(), labels)
+        loss, _ = grpo_loss(logits, labels, rewards)
+        assert loss.requires_grad
+        loss.backward()
+
+        assert logits.grad is not None
+        assert torch.isfinite(logits.grad).all()
+        assert logits.grad.abs().sum() > 0
+
+        # A gradient descent step should raise log-prob of the higher-reward completion
+        # and lower log-prob of the lower-reward completion.
+        updated_logits = logits.detach() - 0.01 * logits.grad
+        lp_after = compute_token_log_probs(updated_logits, labels)
+        assert lp_after[0] > lp_before[0]
+        assert lp_after[1] < lp_before[1]
+
+    def test_singleton_group_no_nan(self):
+        logits = torch.randn(1, SEQ_LEN, VOCAB, requires_grad=True)
+        labels = torch.randint(0, VOCAB, (1, SEQ_LEN))
+        rewards = torch.tensor([1.0])
+
+        loss, adv = grpo_loss(logits, labels, rewards)
+        assert torch.isfinite(loss)
+        assert torch.isfinite(adv)
+        assert adv.item() == 0.0
+        loss.backward()
+        assert logits.grad is not None
+        assert torch.isfinite(logits.grad).all()
+
+    def test_kl_penalty_non_negative_and_pulls_toward_reference(self):
+        torch.manual_seed(1)
+        logits = torch.randn(BATCH, SEQ_LEN, VOCAB, requires_grad=True)
+        labels = torch.randint(0, VOCAB, (BATCH, SEQ_LEN))
+        # Equal rewards zero out policy_loss so the loss equals beta * kl_penalty.
+        rewards = torch.ones(BATCH)
+        base_lp = compute_token_log_probs(logits.detach(), labels)
+
+        # Matching policy and reference yields zero KL.
+        loss_same, _ = grpo_loss(logits, labels, rewards, reference_log_probs=base_lp, beta=0.1)
+        assert torch.isclose(loss_same, torch.tensor(0.0), atol=1e-6)
+
+        # Policy below reference must still incur a strictly positive KL penalty
+        # and pull policy log-probs upward toward reference (not downward toward -inf).
+        loss_below, _ = grpo_loss(logits, labels, rewards, reference_log_probs=base_lp + 1.0, beta=0.1)
+        assert loss_below.item() > 0.0
+        loss_below.backward()
+        assert logits.grad is not None
+        updated_lp = compute_token_log_probs(logits.detach() - 0.01 * logits.grad, labels)
+        assert (updated_lp > base_lp).all()
+
+        # Policy above reference must also incur a strictly positive KL penalty.
+        logits.grad = None
+        loss_above, _ = grpo_loss(logits, labels, rewards, reference_log_probs=base_lp - 1.0, beta=0.1)
+        assert loss_above.item() > 0.0
