@@ -955,6 +955,13 @@ Output: false
 Input:"""
 
 
+# The tiny OPT model used below accepts at most 100 tokens, so a longer prompt is truncated and the end of the sample
+# goes missing. Three generated words of at most 10 letters are at most 32 bytes, and BPE never yields more tokens than
+# bytes, so the templated prompt always fits: the task template is 58 tokens and the multi-column one is 20 plus two
+# short field values.
+SHORT_TEXT_ENCODER = {"min_len": 3, "max_len": 3}
+
+
 @pytest.mark.llm
 @pytest.mark.parametrize("backend", ["local", "ray"])
 @pytest.mark.parametrize("model_type", [MODEL_ECD, MODEL_LLM])
@@ -964,17 +971,18 @@ Input:"""
         (
             [
                 text_feature(
+                    encoder=SHORT_TEXT_ENCODER,
                     preprocessing={
                         PROMPT: {"task": task, "template": template_task_sample},
                         "max_sequence_length": 512,
-                    }
+                    },
                 )
             ],
             expected_task_sample,
         ),
         (
             [
-                text_feature(preprocessing={PROMPT: {"template": template_multi_col}}),
+                text_feature(encoder=SHORT_TEXT_ENCODER, preprocessing={PROMPT: {"template": template_multi_col}}),
                 category_feature(name="country"),
                 number_feature(name="year"),
             ],

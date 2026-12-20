@@ -27,6 +27,8 @@ Usage in Ludwig config (Quantization-aware training / QAT):
 
 import logging
 
+import torch
+
 logger = logging.getLogger(__name__)
 
 
@@ -35,13 +37,17 @@ _VALID_MODES = ("int4_weight_only", "int8_weight_only", "int8_dynamic", "float8"
 
 
 def _import_torchao_ptq():
-    """Import torchao's PTQ API or raise a clear error if torchao is missing."""
+    """Import torchao's PTQ API or raise a clear error if torchao is missing.
+
+    Uses the ``*Config`` classes, which torchao has offered since 0.9 and which replaced the
+    lowercase helpers (``int4_weight_only`` etc.) that later releases removed.
+    """
     try:
         from torchao.quantization import (
-            float8_weight_only,
-            int4_weight_only,
-            int8_dynamic_activation_int8_weight,
-            int8_weight_only,
+            Float8WeightOnlyConfig,
+            Int4WeightOnlyConfig,
+            Int8DynamicActivationInt8WeightConfig,
+            Int8WeightOnlyConfig,
             quantize_,
         )
     except ImportError as exc:
@@ -51,39 +57,64 @@ def _import_torchao_ptq():
         ) from exc
 
     return quantize_, {
-        "int4_weight_only": int4_weight_only,
-        "int8_weight_only": int8_weight_only,
-        "int8_dynamic": int8_dynamic_activation_int8_weight,
-        "float8": float8_weight_only,
+        "int4_weight_only": Int4WeightOnlyConfig,
+        "int8_weight_only": Int8WeightOnlyConfig,
+        "int8_dynamic": Int8DynamicActivationInt8WeightConfig,
+        "float8": Float8WeightOnlyConfig,
     }
 
 
 def _import_torchao_qat():
-    """Import torchao's QAT API or raise a clear error if torchao is missing.
-
-    The QAT submodule has moved between torchao releases, so we try the modern namespace first and fall back to the
-    pre-0.9 location.
-    """
+    """Import torchao's QAT API or raise a clear error if torchao is missing."""
     try:
-        from torchao.quantization.qat import (
-            FakeQuantizeConfig,
-            from_intx_quantization_aware_training,
-            intx_quantization_aware_training,
-        )
-    except ImportError:
-        try:
-            from torchao.quantization.prototype.qat import (  # type: ignore[no-redef]
-                FakeQuantizeConfig,
-                from_intx_quantization_aware_training,
-                intx_quantization_aware_training,
-            )
-        except ImportError as exc:
-            raise ImportError(
-                "torchao QAT is required for `quantization.qat: true`. "
-                "Install torchao >= 0.9 with: pip install 'ludwig[llm]'."
-            ) from exc
+        from torchao.quantization.qat import IntxFakeQuantizeConfig, QATConfig
+    except ImportError as exc:
+        raise ImportError(
+            "torchao QAT is required for `quantization.qat: true`. "
+            "Install torchao >= 0.17 with: pip install 'ludwig[llm]'."
+        ) from exc
 
-    return intx_quantization_aware_training, from_intx_quantization_aware_training, FakeQuantizeConfig
+    return QATConfig, IntxFakeQuantizeConfig
+
+
+def _base_model_linear_filter(model: torch.nn.Module):
+    """Build a torchao ``filter_fn`` that quantizes the base model's Linear layers but not PEFT adapter layers.
+
+    torchao's default filter picks every ``nn.Linear``, which includes the adapter's own projections
+    (``lora_A``, ``lora_B``, ...). Quantizing those turns the trainable adapter weights into quantized
+    tensor subclasses that PEFT cannot save. The base layer a PEFT tuner layer wraps is still quantized.
+
+    Args:
+        model: The model about to be quantized, with or without PEFT adapters.
+
+    Returns:
+        A ``filter_fn(module, fully_qualified_name) -> bool`` for ``torchao.quantization.quantize_``.
+
+    Example:
+        >>> model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+        >>> _base_model_linear_filter(model)(model[0], "0")
+        True
+    """
+    adapter_module_ids = set()
+    try:
+        from peft.tuners.tuners_utils import BaseTunerLayer
+    except ImportError:
+        # Without peft installed the model cannot contain PEFT adapter layers, so there is nothing to skip.
+        BaseTunerLayer = None
+    if BaseTunerLayer is not None:
+        for module in model.modules():
+            if isinstance(module, BaseTunerLayer):
+                base_layer = module.get_base_layer()
+                adapter_module_ids.update(
+                    id(submodule)
+                    for submodule in module.modules()
+                    if submodule is not module and submodule is not base_layer
+                )
+
+    def filter_fn(module: torch.nn.Module, fully_qualified_name: str) -> bool:
+        return isinstance(module, torch.nn.Linear) and id(module) not in adapter_module_ids
+
+    return filter_fn
 
 
 def _validate_mode(mode: str) -> None:
@@ -104,7 +135,7 @@ def quantize_model(model, quantization_type: str):
     _validate_mode(quantization_type)
     quantize_, config_map = _import_torchao_ptq()
     logger.info("Applying %s quantization via torchao (PTQ)", quantization_type)
-    quantize_(model, config_map[quantization_type]())
+    quantize_(model, config_map[quantization_type](), filter_fn=_base_model_linear_filter(model))
     logger.info("Quantization complete")
     return model
 
@@ -142,19 +173,22 @@ def prepare_qat_model(model, quantization_type: str, group_size: int = 32):
         The model modified in-place with fake-quant observers inserted.
     """
     _validate_mode(quantization_type)
-    intx_qat, _, FakeQuantizeConfig = _import_torchao_qat()
+    QATConfig, IntxFakeQuantizeConfig = _import_torchao_qat()
+    quantize_, _ = _import_torchao_ptq()
 
     bit_width = _qat_bit_width(quantization_type)
-    weight_cfg = FakeQuantizeConfig(dtype=f"int{bit_width}", group_size=group_size)
-    activation_cfg = None
+    weight_config = IntxFakeQuantizeConfig(getattr(torch, f"int{bit_width}"), group_size=group_size)
+    activation_config = None
     if quantization_type == "int8_dynamic":
-        activation_cfg = FakeQuantizeConfig(dtype="int8", is_dynamic=True)
+        # Dynamic activation quantization computes a scale per token at runtime, matching the int8_dynamic PTQ mode.
+        activation_config = IntxFakeQuantizeConfig(torch.int8, "per_token", is_symmetric=False)
 
     logger.info("Preparing model for QAT via torchao (%s, group_size=%d)", quantization_type, group_size)
-    # intx_quantization_aware_training returns a transform that quantize_ applies.
-    from torchao.quantization import quantize_
-
-    quantize_(model, intx_qat(activation_cfg, weight_cfg))
+    quantize_(
+        model,
+        QATConfig(activation_config=activation_config, weight_config=weight_config, step="prepare"),
+        filter_fn=_base_model_linear_filter(model),
+    )
     return model
 
 
@@ -173,12 +207,12 @@ def convert_qat_model(model, quantization_type: str):
         The model modified in-place.
     """
     _validate_mode(quantization_type)
-    _, from_intx_qat, _ = _import_torchao_qat()
+    QATConfig, _ = _import_torchao_qat()
     quantize_, config_map = _import_torchao_ptq()
 
     logger.info("Converting QAT-prepared model to %s quantized weights", quantization_type)
     # First strip the fake-quant observers back to plain Linear...
-    quantize_(model, from_intx_qat())
-    # ...then apply real PTQ to get the final quantized tensors.
-    quantize_(model, config_map[quantization_type]())
+    quantize_(model, QATConfig(step="convert"))
+    # ...then apply real PTQ to get the final quantized tensors, leaving any PEFT adapter layers trainable and saveable.
+    quantize_(model, config_map[quantization_type](), filter_fn=_base_model_linear_filter(model))
     return model

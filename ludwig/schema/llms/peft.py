@@ -1428,6 +1428,25 @@ def AdapterDataclassField(default: str | None = None):
 # Back-compat: existing configs that set `adapter:` continue to work unchanged.
 
 
+def _nullable_object_schema(object_schema: dict) -> dict:
+    """Let an optional nested-config field also accept ``null`` in the JSON schema.
+
+    These fields default to None, and a saved config writes them out as ``null``. Without this the
+    saved config fails JSON-schema validation when the model is loaded back.
+
+    Args:
+        object_schema: JSON schema of the nested config, with ``"type": "object"``.
+
+    Returns:
+        A copy of ``object_schema`` whose type is ``["object", "null"]``.
+
+    Example:
+        >>> _nullable_object_schema({"type": "object", "properties": {}})["type"]
+        ['object', 'null']
+    """
+    return {**object_schema, "type": ["object", "null"]}
+
+
 @DeveloperAPI
 class MergeAdaptersConfig(schema_utils.LudwigBaseConfig):
     """Optional weighted merge over a subset of the named adapters.
@@ -1486,7 +1505,9 @@ class MergeAdaptersConfigField(schema_utils.NestedConfigField):
         super().__init__(MergeAdaptersConfig, allow_none=True, default_missing=True)
 
     def _jsonschema_type_mapping(self):
-        return schema_utils.unload_jsonschema_from_config_class(MergeAdaptersConfig, title="MergeAdapters")
+        return _nullable_object_schema(
+            schema_utils.unload_jsonschema_from_config_class(MergeAdaptersConfig, title="MergeAdapters")
+        )
 
 
 @DeveloperAPI
@@ -1524,7 +1545,9 @@ class NamedAdaptersConfigField(schema_utils.NestedConfigField):
         super().__init__(NamedAdaptersConfig, allow_none=True, default_missing=True)
 
     def _jsonschema_type_mapping(self):
-        return schema_utils.unload_jsonschema_from_config_class(NamedAdaptersConfig, title="NamedAdapters")
+        return _nullable_object_schema(
+            schema_utils.unload_jsonschema_from_config_class(NamedAdaptersConfig, title="NamedAdapters")
+        )
 
 
 @DeveloperAPI

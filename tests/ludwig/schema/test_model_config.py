@@ -868,6 +868,22 @@ def test_llm_finetuning_output_feature_config():
     ModelConfig.from_dict(config)
 
 
+def test_config_check_error_is_not_wrapped_by_pydantic():
+    """A ConfigValidationError raised by a config check reaches the user with its own message."""
+    config = {
+        MODEL_TYPE: MODEL_LLM,
+        BASE_MODEL: "HuggingFaceH4/tiny-random-LlamaForCausalLM",
+        INPUT_FEATURES: [{NAME: "text_input", TYPE: "text"}],
+        OUTPUT_FEATURES: [{NAME: "text_output", TYPE: "text"}],
+        "trainer": {"type": "finetune"},
+        "adapter": {"type": "lora", "postprocessor": {"merge_adapter_into_base_model": True}},
+        "quantization": {"bits": 4},
+    }
+    with pytest.raises(ConfigValidationError) as excinfo:
+        ModelConfig.from_dict(config)
+    assert str(excinfo.value).startswith("This operation will entail merging LoRA layers on a 4-bit quantized model.")
+
+
 class TestTorchaoQuantization:
     """Schema tests for the torchao quantization backend (PTQ and QAT)."""
 

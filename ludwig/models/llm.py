@@ -38,6 +38,41 @@ from ludwig.utils.torch_utils import reg_loss
 logger = logging.getLogger(__name__)
 
 
+def scores_of_returned_sequence(model_outputs) -> tuple[torch.Tensor, ...]:
+    """Pick, for each generated step, the score row that produced the returned sequence.
+
+    ``generate(..., output_scores=True)`` returns one ``(rows, vocab_size)`` tensor per step. With greedy
+    or sampling decoding of a single prompt there is one row. With beam search there is one row per beam,
+    and the beam that ends up as the returned sequence can change from step to step, so the right row is
+    the one ``beam_indices`` names. A beam index of -1 means the sequence had already finished.
+
+    Args:
+        model_outputs: The ``GenerateOutput`` of a single-prompt ``generate`` call that returned one sequence.
+
+    Returns:
+        One ``(vocab_size,)`` tensor per generated token of the returned sequence, or an empty tuple when
+        no scores were returned.
+
+    Example:
+        >>> from types import SimpleNamespace
+        >>> step = torch.tensor([[0.0, 1.0], [5.0, 6.0]])
+        >>> outputs = SimpleNamespace(scores=(step, step), beam_indices=torch.tensor([[1, -1]]))
+        >>> scores_of_returned_sequence(outputs)
+        (tensor([5., 6.]),)
+    """
+    if model_outputs.scores is None:
+        return ()
+    beam_indices = getattr(model_outputs, "beam_indices", None)
+    if beam_indices is None:
+        return tuple(step_scores[0] for step_scores in model_outputs.scores)
+    selected_scores = []
+    for step, step_scores in enumerate(model_outputs.scores):
+        if step >= beam_indices.shape[1] or beam_indices[0, step] < 0:
+            break
+        selected_scores.append(step_scores[beam_indices[0, step]])
+    return tuple(selected_scores)
+
+
 class LLM(BaseModel):
     @staticmethod
     def type() -> str:
@@ -424,13 +459,7 @@ class LLM(BaseModel):
 
                 sequences_list.append(model_outputs.sequences[0])
 
-                # model_outputs.scores is a tuple of (1, vocab_size) tensors.
-                # Squeeze out the batch dim so each entry is (vocab_size,).
-                if model_outputs.scores is not None:
-                    sample_scores = tuple(s.squeeze(0) for s in model_outputs.scores)
-                else:
-                    sample_scores = ()
-                generation_scores_list.append(sample_scores)
+                generation_scores_list.append(scores_of_returned_sequence(model_outputs))
 
             # Extract predictions, probabilities and logits through the decoder.
             # Pass generation scores so real logits/probs can be computed.

@@ -2,6 +2,8 @@ import copy
 from abc import ABC
 from typing import Any
 
+from pydantic import ValidationError as PydanticValidationError
+
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.config_validation.checks import get_config_check_registry
 from ludwig.config_validation.validation import check_schema
@@ -152,6 +154,13 @@ class ModelConfig(schema_utils.LudwigBaseConfig, ABC):
             config_obj: ModelConfig = cls.model_validate(config)
         except ConfigValidationError:
             raise
+        except PydanticValidationError as e:
+            # Pydantic wraps a ConfigValidationError raised inside a validator. When that is the only error,
+            # re-raise it as-is so the user sees Ludwig's message instead of pydantic's wrapper around it.
+            errors = e.errors()
+            if len(errors) == 1 and isinstance(errors[0].get("ctx", {}).get("error"), ConfigValidationError):
+                raise errors[0]["ctx"]["error"] from e
+            raise ConfigValidationError(f"Config validation error raised during config deserialization: {e}") from e
         except ValueError as e:
             raise ConfigValidationError(f"Config validation error raised during config deserialization: {e}") from e
         except OSError as e:

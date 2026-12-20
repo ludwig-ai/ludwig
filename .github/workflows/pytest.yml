@@ -148,6 +148,61 @@ jobs:
           name: Integration Test Results (${{ matrix.test-markers }})
           path: pytest.xml
 
+  llm-tests:
+    # The other jobs exclude `llm`-marked tests, so this job is the only place they run.
+    runs-on: ubuntu-latest
+    env:
+      IS_NOT_FORK: ${{ !(github.event.pull_request.base.repo.full_name == 'ludwig-ai/ludwig' && github.event.pull_request.head.repo.fork) }}
+      UV_SYSTEM_PYTHON: "1"
+
+    name: LLM Tests
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Linux
+        run: |
+          sudo apt-get update && sudo apt-get install -y cmake libsndfile1 libsox-dev ffmpeg
+
+      - name: uv cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: ${{ runner.os }}-uv-integration-${{ hashFiles('pyproject.toml', '.github/workflows/pytest.yml') }}
+
+      - name: Install dependencies
+        run: |
+          pip install uv
+          uv pip install torch==2.12.0 torchvision==0.27.0 torchaudio==2.11.0 torchcodec --extra-index-url https://download.pytorch.org/whl/cpu
+          uv pip install '.[test]'
+          uv pip list
+
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: true
+
+      - name: LLM Tests
+        run: |
+          RUN_PRIVATE=$IS_NOT_FORK LUDWIG_TEST_SUITE_TIMEOUT_S=3600 pytest -v --timeout 300 --durations 100 -m "llm and not slow and not combinatorial and not distributed" --ignore=tests/integration_tests/test_server.py --junitxml pytest.xml tests/ludwig tests/integration_tests
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LLM Test Results
+          path: pytest.xml
+
   distributed-tests:
     runs-on: ubuntu-latest
     strategy:
