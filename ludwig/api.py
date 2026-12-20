@@ -717,7 +717,8 @@ class LudwigModel:
         - trainer.effective_batch_size
 
         The final batch size selected may be non-deterministic even with a fixed random seed since throughput-based
-        heuristics may be affected by resources used by other processes running on the machine.
+        heuristics may be affected by resources used by other processes running on the machine. Tuning only happens
+        for parameters explicitly set to AUTO, so a config with fixed batch sizes stays reproducible.
         """
         if not self.config_obj.trainer.can_tune_batch_size():
             # Some model types don't have batch sizes to be tuned
@@ -746,7 +747,12 @@ class LudwigModel:
             # Re-render the gradient_accumulation_steps to account for the explicit batch size.
             self.config_obj.trainer.update_batch_size_grad_accum(num_workers)
 
-        if self.config_obj.trainer.eval_batch_size in {AUTO, None}:
+        if self.config_obj.trainer.eval_batch_size is None:
+            # None means "same as batch_size", as documented in the schema and as the trainers already treat it.
+            # Tuning it here would pick an eval batch size from measured throughput, which depends on machine load,
+            # and a different eval batch size changes the float summation order of the evaluation metrics.
+            self.config_obj.trainer.eval_batch_size = self.config_obj.trainer.batch_size
+        elif self.config_obj.trainer.eval_batch_size == AUTO:
             if self.backend.supports_batch_size_tuning():
                 tuned_batch_size = trainer.tune_batch_size(
                     self.config_obj, dataset, random_seed=random_seed, tune_for_training=False

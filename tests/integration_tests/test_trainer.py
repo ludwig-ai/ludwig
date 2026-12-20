@@ -15,6 +15,7 @@ from ludwig.constants import (
     EVAL_BATCH_SIZE,
     INPUT_FEATURES,
     MAX_BATCH_SIZE_DATASET_FRACTION,
+    MIN_POSSIBLE_BATCH_SIZE,
     OUTPUT_FEATURES,
     TRAINER,
 )
@@ -113,8 +114,10 @@ def test_ecd_tune_batch_size_and_lr(tmpdir, eval_batch_size, effective_batch_siz
     def check_postconditions(model):
         # check batch size
         assert model.config_obj.trainer.effective_batch_size == effective_batch_size
+        # The tuner picks the size with the best measured throughput, so any power of two in its range is valid
+        # depending on machine load, including MIN_POSSIBLE_BATCH_SIZE.
         assert model.config_obj.trainer.batch_size != "auto"
-        assert model.config_obj.trainer.batch_size > 1
+        assert model.config_obj.trainer.batch_size >= MIN_POSSIBLE_BATCH_SIZE
 
         # check gradient accumulation
         assert model.config_obj.trainer.gradient_accumulation_steps != "auto"
@@ -128,10 +131,14 @@ def test_ecd_tune_batch_size_and_lr(tmpdir, eval_batch_size, effective_batch_siz
         assert model.config_obj.trainer.batch_size <= MAX_BATCH_SIZE_DATASET_FRACTION * num_samples
 
         assert model.config_obj.trainer.eval_batch_size != "auto"
-        assert model.config_obj.trainer.eval_batch_size > 1
+        assert model.config_obj.trainer.eval_batch_size >= MIN_POSSIBLE_BATCH_SIZE
 
-        if eval_batch_size in ("auto", None):
-            assert model.config_obj.trainer.batch_size == model.config_obj.trainer.eval_batch_size
+        if eval_batch_size is None:
+            # Unset means "same as batch_size", never a separately tuned value.
+            assert model.config_obj.trainer.eval_batch_size == model.config_obj.trainer.batch_size
+        elif eval_batch_size == "auto":
+            # Tuned independently of batch_size, so the two only share the tuner's bounds.
+            assert model.config_obj.trainer.eval_batch_size <= MAX_BATCH_SIZE_DATASET_FRACTION * num_samples
         else:
             assert model.config_obj.trainer.eval_batch_size == eval_batch_size
 

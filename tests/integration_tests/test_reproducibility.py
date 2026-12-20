@@ -36,6 +36,9 @@ INPUT_FEATURES = [
 
 OUTPUT_FEATURES = [{"name": "y", "type": "number"}]
 
+# eval_batch_size is left unset on purpose: it must resolve to batch_size. If it were tuned from measured throughput,
+# two same-seed runs on a busy machine could evaluate with different batch sizes, which changes the float summation
+# order of the metrics and makes the evaluation statistics differ in the last digits.
 CONFIG = {
     "input_features": INPUT_FEATURES,
     "output_features": OUTPUT_FEATURES,

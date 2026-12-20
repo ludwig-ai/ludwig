@@ -169,6 +169,41 @@ def test_evaluate_raises_when_no_batch_size_in_config():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "batch_size, eval_batch_size, expected_batch_size, expected_eval_batch_size, expected_tuning_calls",
+    [
+        # Unset eval_batch_size follows batch_size and never runs the throughput-based tuner, so fixed configs
+        # stay reproducible.
+        (8, None, 8, 8, 0),
+        ("auto", None, 16, 16, 1),
+        # Only an explicit "auto" tunes the eval batch size.
+        (8, "auto", 8, 16, 1),
+        (8, 4, 8, 4, 0),
+    ],
+)
+def test_tune_batch_size_only_tunes_auto_values(
+    batch_size, eval_batch_size, expected_batch_size, expected_eval_batch_size, expected_tuning_calls
+):
+    trainer_config = {"batch_size": batch_size}
+    if eval_batch_size is not None:
+        trainer_config["eval_batch_size"] = eval_batch_size
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "number"}],
+        "trainer": trainer_config,
+    }
+    model = LudwigModel(config, logging_level=logging.WARN)
+    trainer = MagicMock()
+    trainer.tune_batch_size.return_value = 16
+
+    model._tune_batch_size_and_grad_accum(trainer, dataset=MagicMock())
+
+    assert trainer.tune_batch_size.call_count == expected_tuning_calls
+    assert model.config_obj.trainer.batch_size == expected_batch_size
+    assert model.config_obj.trainer.eval_batch_size == expected_eval_batch_size
+    assert trainer.eval_batch_size == expected_eval_batch_size
+
+
 def _make_forecast_mock(output_features, input_features=None):
     """Return a MagicMock LudwigModel wired for forecast() boundary tests."""
     model = MagicMock(spec=LudwigModel)
