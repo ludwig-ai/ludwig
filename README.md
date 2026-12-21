@@ -52,7 +52,15 @@ Ludwig is hosted by the [Linux Foundation AI & Data](https://lfaidata.foundation
 
 ______________________________________________________________________
 
-## What's New in Ludwig 0.16
+## What's New in Ludwig 0.18
+
+| Feature             | Description                                                                                                            |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **GRPO training**   | Samples completions, scores them with your own Python reward function, and trains on the group-relative advantage      |
+| **LLM reliability** | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
+| **torchao backend** | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
+
+### Added in 0.16
 
 | Feature                         | Description                                                                                            |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------ |
@@ -64,7 +72,6 @@ ______________________________________________________________________
 | **LLM config generation**       | `ludwig generate_config "describe your task"` — LLM writes the YAML for you                            |
 | **ModelInspector**              | Architecture analysis, weight collection, feature importance proxy                                     |
 | **Ray Serve & KServe**          | Distributed and Kubernetes-native model deployment shims                                               |
-| **GRPO alignment**              | Reward-model-free RLHF via Group Relative Policy Optimization                                          |
 | **torchao quantization + QAT**  | PyTorch-native `int4/int8/float8` with Quantization-Aware Training                                     |
 | **Multi-adapter PEFT**          | Multiple named LoRA adapters with weighted merging (TIES, DARE, SVD)                                   |
 | **Native Optuna executor**      | GPT/TPE/CMA-ES samplers, pruning, resumable SQLite/PostgreSQL storage                                  |
