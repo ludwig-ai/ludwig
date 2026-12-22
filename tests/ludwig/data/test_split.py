@@ -7,8 +7,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from ludwig.backend import initialize_backend
 from ludwig.data.dataframe.pandas import PandasEngine
+from ludwig.data.preprocessing import preprocess_for_training
 from ludwig.data.split import get_splitter
+from ludwig.error import ConfigValidationError
+from ludwig.schema.model_config import ModelConfig
 
 try:
     from ludwig.data.dataframe.dask import DaskEngine
@@ -394,3 +398,134 @@ def test_hash_split(df_engine, ray_cluster_2cpu):
         # All elements from the first round of splitting are in the same split, even after appending
         # more rows
         assert ids1.issubset(ids2)
+
+
+def _split_groups(df, column="user", probabilities=(0.7, 0.1, 0.2), random_seed=42, df_engine=None):
+    backend = Mock()
+    backend.df_engine = df_engine or PandasEngine()
+    splitter = get_splitter(type="group", column=column, probabilities=list(probabilities))
+    return splitter.split(df, backend, random_seed=random_seed)
+
+
+def _uneven_groups_dataframe(n_groups=200, seed=0) -> pd.DataFrame:
+    group_sizes = np.random.RandomState(seed).randint(1, 20, size=n_groups)
+    return pd.DataFrame({"user": np.repeat([f"user_{i}" for i in range(n_groups)], group_sizes)})
+
+
+@pytest.mark.parametrize(
+    ("df_engine",),
+    [
+        pytest.param(PandasEngine(), id="pandas"),
+        pytest.param(DaskEngine(_use_ray=False), id="dask", marks=[pytest.mark.distributed, pytest.mark.distributed_d]),
+    ],
+)
+def test_group_split_keeps_groups_together_and_approaches_proportions(df_engine, ray_cluster_2cpu):
+    df = _uneven_groups_dataframe()
+    df = df.sample(frac=1, random_state=0).reset_index(drop=True)
+    n_rows = len(df)
+    if isinstance(df_engine, DaskEngine):
+        df = df_engine.df_lib.from_pandas(df, npartitions=5)
+
+    splits = _split_groups(df, df_engine=df_engine)
+    if isinstance(df_engine, DaskEngine):
+        splits = [split.compute() for split in splits]
+
+    assert all(set(a["user"]).isdisjoint(b["user"]) for a, b in combinations(splits, 2))
+    assert sum(len(split) for split in splits) == n_rows
+    assert all(list(split.columns) == ["user"] for split in splits)
+    for split, probability in zip(splits, (0.7, 0.1, 0.2)):
+        # The error is bounded by the size of the largest group, 19 rows.
+        assert abs(len(split) - n_rows * probability) < 19
+
+
+def test_group_split_is_deterministic_by_seed_and_independent_of_row_order():
+    df = _uneven_groups_dataframe()
+
+    train_groups = set(_split_groups(df, random_seed=1)[0]["user"])
+
+    assert set(_split_groups(df, random_seed=1)[0]["user"]) == train_groups
+    assert set(_split_groups(df.sample(frac=1, random_state=3), random_seed=1)[0]["user"]) == train_groups
+    assert set(_split_groups(df, random_seed=2)[0]["user"]) != train_groups
+
+
+def test_group_split_does_not_modify_input():
+    df = _uneven_groups_dataframe()
+    _split_groups(df)
+    assert list(df.columns) == ["user"]
+
+
+@pytest.mark.parametrize("random_seed", range(5))
+def test_group_split_fills_every_nonempty_split_with_the_minimum_number_of_groups(random_seed):
+    df = pd.DataFrame({"user": ["a"] * 50 + ["b"] * 3 + ["c"] * 2})
+    splits = _split_groups(df, random_seed=random_seed)
+    assert [split["user"].nunique() for split in splits] == [1, 1, 1]
+
+
+def test_group_split_zero_probability_split_is_empty():
+    train, validation, test = _split_groups(_uneven_groups_dataframe(), probabilities=(0.8, 0.2, 0.0))
+    assert len(train) > len(validation) > 0
+    assert test is None
+
+
+def test_group_split_treats_missing_values_as_one_group():
+    df = pd.DataFrame({"user": [1.0, 1.0, 2.0, 3.0, np.nan, np.nan, np.nan, 4.0]})
+    splits = [split for split in _split_groups(df, probabilities=(0.5, 0.25, 0.25))]
+    assert sorted(int(split["user"].isna().sum()) for split in splits) == [0, 0, 3]
+
+
+def test_group_split_missing_column_raises():
+    with pytest.raises(ValueError, match="Group split column 'patient' was not found"):
+        _split_groups(_uneven_groups_dataframe(), column="patient")
+
+
+def test_group_split_fewer_groups_than_nonempty_splits_raises():
+    df = pd.DataFrame({"user": ["a"] * 10 + ["b"] * 10})
+    with pytest.raises(ValueError, match="3 non-empty splits.*only 2 distinct"):
+        _split_groups(df)
+    # Two groups are enough for two non-empty splits.
+    assert [len(split) for split in _split_groups(df, probabilities=(0.5, 0.0, 0.5)) if split is not None] == [10, 10]
+
+
+@pytest.mark.parametrize(
+    ("split_config", "error"),
+    [
+        ({"type": "group"}, "requires `preprocessing.split.column`"),
+        ({"type": "group", "column": "user", "probabilities": [0.8, 0.2]}, "three non-negative `probabilities`"),
+        ({"type": "group", "column": "user", "probabilities": [0.0, 0.5, 0.5]}, "positive one for train"),
+    ],
+)
+def test_group_split_invalid_config_raises(split_config, error):
+    with pytest.raises(ConfigValidationError, match=error):
+        ModelConfig.from_dict(_group_split_model_config(split_config))
+
+
+def test_group_split_from_config_through_preprocessing():
+    df = _uneven_groups_dataframe(n_groups=30)
+    df["x"] = np.arange(len(df), dtype=float)
+    df["y"] = np.arange(len(df)) % 2 == 0
+    user_of_x = dict(zip(df["x"], df["user"]))
+    config_dict = _group_split_model_config({"type": "group", "column": "user"})
+    # Keep the raw values, which identify the rows after preprocessing.
+    config_dict["input_features"][0]["preprocessing"] = {"normalization": None}
+    config = ModelConfig.from_dict(config_dict)
+
+    *datasets, _ = preprocess_for_training(
+        config,
+        dataset=df,
+        preprocessing_params=config.preprocessing.to_dict(),
+        skip_save_processed_input=True,
+        backend=initialize_backend("local"),
+    )
+
+    x_column = config.input_features[0].proc_column
+    groups = [{user_of_x[x] for x in dataset.dataset[x_column].tolist()} for dataset in datasets]
+    assert all(groups)
+    assert all(a.isdisjoint(b) for a, b in combinations(groups, 2))
+
+
+def _group_split_model_config(split_config: dict) -> dict:
+    return {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "binary"}],
+        "preprocessing": {"split": split_config},
+    }
