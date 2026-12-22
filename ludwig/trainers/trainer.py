@@ -746,15 +746,16 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 progress_tracker,
             )
 
-            llm_eval_examples = progress_tracker.llm_eval_examples
-            dict_save_dir = os.path.join(os.path.dirname(checkpoint_manager.directory), "llm_eval_examples")
-            os.makedirs(dict_save_dir, exist_ok=True)
-            dict_save_path = os.path.join(dict_save_dir, f"{progress_tracker.checkpoint_number}.csv")
-            llm_eval_examples = pd.DataFrame(llm_eval_examples).to_dict(orient="records")
-            with open(dict_save_path, "w", encoding="utf-8") as outfile:
-                writer = csv.DictWriter(outfile, fieldnames=["inputs", "targets", "outputs"])
-                writer.writeheader()
-                writer.writerows(llm_eval_examples)
+            # Only LLM trainers collect examples; don't leave header-only files behind for the other models.
+            llm_eval_examples = pd.DataFrame(progress_tracker.llm_eval_examples or {})
+            if not llm_eval_examples.empty:
+                examples_directory = os.path.join(os.path.dirname(checkpoint_manager.directory), "llm_eval_examples")
+                os.makedirs(examples_directory, exist_ok=True)
+                examples_path = os.path.join(examples_directory, f"{progress_tracker.checkpoint_number}.csv")
+                with open(examples_path, "w", encoding="utf-8") as outfile:
+                    writer = csv.DictWriter(outfile, fieldnames=["inputs", "targets", "outputs"])
+                    writer.writeheader()
+                    writer.writerows(llm_eval_examples.to_dict(orient="records"))
 
             self.write_eval_summary(
                 summary_writer=validation_summary_writer,
