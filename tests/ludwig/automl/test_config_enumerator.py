@@ -162,3 +162,12 @@ def test_config_spec_has_correct_fields():
     assert hasattr(spec, "output_type")
     assert isinstance(spec.input_encoders, dict)
     assert "x" in spec.input_encoders
+
+
+def test_tabpfn_v2_is_not_searched_by_default():
+    tabular_features = [FeatureSpec("a", "number"), FeatureSpec("b", "category")]
+    assert "tabpfn_v2" not in get_valid_combiners(tabular_features)
+    specs = enumerate_config_specs(tabular_features, FeatureSpec("y", "binary"))
+    assert "tabpfn_v2" not in {spec.combiner for spec in specs}
+    # The remaining tabular-only combiners are still proposed.
+    assert {"tabnet", "ft_transformer"} <= {spec.combiner for spec in specs}

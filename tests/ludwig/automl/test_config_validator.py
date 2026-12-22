@@ -129,6 +129,12 @@ def test_invalid_combiner_for_schema():
     assert any("tabnet" in f for f in result.failures)
 
 
+def test_explicitly_selected_tabpfn_v2_is_valid_for_tabular_inputs():
+    # AutoML no longer proposes it, but a config that names it must not be rejected.
+    tabular_config = {**_simple_config(), "combiner": {"type": "tabpfn_v2"}}
+    assert validate_config_for_dataset(tabular_config, _make_binary_df(100)).is_valid
+
+
 def test_batch_size_too_large():
     df = _make_binary_df(50)
     config = _simple_config(batch_size=10000)

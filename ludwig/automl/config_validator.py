@@ -27,7 +27,9 @@ from ludwig.automl.config_enumerator import (
     get_valid_combiners,
     get_valid_decoders,
     get_valid_encoders,
+    is_combiner_compatible,
 )
+from ludwig.automl.search_space import EXPLICIT_ONLY_COMBINERS
 from ludwig.constants import (
     BATCH_SIZE,
     COMBINER,
@@ -234,6 +236,12 @@ def validate_config_for_dataset(
 
         if known_input_specs:
             valid_combiners = get_valid_combiners(known_input_specs)
+            # The search never proposes these, but a config that names one explicitly is still valid.
+            valid_combiners += [
+                spec.name
+                for spec in EXPLICIT_ONLY_COMBINERS.values()
+                if is_combiner_compatible(spec, known_input_specs)
+            ]
             if combiner_type not in valid_combiners:
                 failures.append(
                     f"Combiner '{combiner_type}' is not compatible with the input feature schema "

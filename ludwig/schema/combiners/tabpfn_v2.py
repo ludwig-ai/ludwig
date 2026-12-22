@@ -1,4 +1,4 @@
-"""Schema for the TabPFN v2 combiner (Phase 6.5)."""
+"""Schema for the ``tabpfn_v2`` combiner, a linear projection that does not use TabPFN."""
 
 from __future__ import annotations
 
@@ -11,40 +11,38 @@ from ludwig.schema.combiners.utils import register_combiner_config
 @DeveloperAPI
 @register_combiner_config("tabpfn_v2")
 class TabPFNV2CombinerConfig(BaseCombinerConfig):
-    """TabPFN v2 foundation-model combiner.
+    """Linear projection of the concatenated encoder outputs.
 
-    Wraps the pretrained TabPFN v2 (Hollmann et al., 2022 / 2025) as the ECD fusion
-    block. Best suited for small tabular datasets (<=10k rows) where in-context
-    learning outperforms gradient-based fine-tuning. Requires the optional ``tabpfn``
-    Python package — ``pip install tabpfn``.
+    Despite its name, this combiner does not load or run the TabPFN foundation model. The name and the TabPFN-specific
+    parameters are kept only so that existing configs remain valid. Prefer ``concat`` or ``ft_transformer``.
     """
 
     type: str = schema_utils.ProtectedString(
         "tabpfn_v2",
-        description="TabPFN v2 foundation-model combiner for tabular data.",
+        description=(
+            "Linear projection of the concatenated encoder outputs. Despite its name it does not run TabPFN; it is "
+            "kept for backward compatibility."
+        ),
     )
 
     output_size: int = schema_utils.PositiveInteger(
         default=128,
-        description="Width of the learnable projection head applied to TabPFN's encoder output.",
+        description="Output width of the linear projection.",
     )
 
     tabpfn_hidden_size: int = schema_utils.PositiveInteger(
         default=512,
-        description="TabPFN v2's internal hidden width. The v2 default is 512; only change this if loading a variant.",
+        description="Has no effect. Accepted for backward compatibility.",
     )
 
     n_estimators: int = schema_utils.PositiveInteger(
         default=4,
-        description=(
-            "Number of TabPFN ensemble members to use during prediction. Higher values improve accuracy at the cost of "
-            "inference latency."
-        ),
+        description="Has no effect. Accepted for backward compatibility.",
     )
 
     device: str = schema_utils.StringOptions(
         options=["auto", "cpu", "cuda"],
         default="auto",
         allow_none=False,
-        description="Device used for TabPFN inference. 'auto' picks CUDA if available.",
+        description="Has no effect. Accepted for backward compatibility.",
     )
