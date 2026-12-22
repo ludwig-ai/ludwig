@@ -3,6 +3,7 @@ from ludwig.constants import DEFAULTS, INPUT_FEATURES, OUTPUT_FEATURES, PREPROCE
 from ludwig.data.cache.types import CacheableDataset
 from ludwig.types import ModelConfigDict
 from ludwig.utils.data_utils import hash_dict
+from ludwig.utils.preference_data import get_preference_features
 
 
 def calculate_checksum(original_dataset: CacheableDataset, config: ModelConfigDict):
@@ -12,7 +13,12 @@ def calculate_checksum(original_dataset: CacheableDataset, config: ModelConfigDi
     trained. If either has changed, a different checksum will be produced which will lead to a cache miss and force
     preprocessing to be performed again.
     """
-    features = config.get(INPUT_FEATURES, []) + config.get(OUTPUT_FEATURES, []) + config.get("features", [])
+    features = (
+        config.get(INPUT_FEATURES, [])
+        + config.get(OUTPUT_FEATURES, [])
+        + config.get("features", [])
+        + get_preference_features(config)
+    )
     info = {
         "ludwig_version": ludwig.globals.LUDWIG_VERSION,
         "dataset_checksum": original_dataset.checksum,

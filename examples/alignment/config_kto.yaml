@@ -11,11 +11,12 @@ trainer:
   type: kto
   epochs: 1
   learning_rate: 5.0e-7
-  batch_size: 2
+  batch_size: 2  # KTO needs at least 2; larger batches estimate its KL term better
   gradient_accumulation_steps: 8
-  beta: 0.1
-  desirable_weight: 1.0    # weight for chosen (positive) samples
-  undesirable_weight: 1.0  # weight for rejected (negative) samples
+  label_column: label  # dataset column that says whether each response is desirable (true/false)
+  kto_beta: 0.1
+  kto_desirable_weight: 1.0    # weight of the desirable responses
+  kto_undesirable_weight: 1.0  # weight of the undesirable responses
 
 input_features:
   - name: prompt

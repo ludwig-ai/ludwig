@@ -20,7 +20,7 @@ cheaper and more stable to train.
 | Trainer | Data format                          | Use case                                                                     | Compute                                                                  |
 | ------- | ------------------------------------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `dpo`   | `prompt`, `chosen`, `rejected`       | Preference pairs from human feedback; most widely studied                    | Medium — requires forward passes through both policy and reference model |
-| `kto`   | `prompt`, `response`, `label` (bool) | Single-label feedback (thumbs up/down); no paired responses needed           | Low — simpler loss than DPO                                              |
+| `kto`   | `prompt`, `response`, `label` (bool) | Single-label feedback (thumbs up/down); no paired responses needed           | Medium — policy and reference model, each also run on mismatched pairs   |
 | `orpo`  | `prompt`, `chosen`, `rejected`       | Single-stage SFT + alignment; no separate reference model                    | Low — no reference model forward passes                                  |
 | `grpo`  | `prompt`, custom reward function     | RL-style training with a group-normalised reward signal; used in DeepSeek-R1 | High — requires multiple rollouts per prompt                             |
 
@@ -69,6 +69,12 @@ Run KTO training:
 ludwig train --config config_kto.yaml --dataset train_kto.csv
 ```
 
+Run ORPO training:
+
+```bash
+ludwig train --config config_orpo.yaml --dataset train.csv
+```
+
 Run GRPO training (a `prompt` column, a reference `response` column, and a reward function):
 
 ```bash
@@ -76,6 +82,28 @@ python train_grpo.py
 # or with the CLI, so that train_grpo:reward_fn is importable:
 PYTHONPATH=. ludwig train --config config_grpo.yaml --dataset grpo_train.csv
 ```
+
+## DPO, ORPO and KTO specifics
+
+The input feature is the prompt and the output feature is the response. The preference comes from one more
+column of the dataset, named in the trainer section. Do not declare it as a feature:
+
+| Trainer | Output feature      | Extra column                                        | Other parameters                                                      |
+| ------- | ------------------- | --------------------------------------------------- | --------------------------------------------------------------------- |
+| `dpo`   | the chosen response | `rejected_column` (default `rejected`)              | `dpo_beta`, `dpo_loss_type` (`sigmoid`, `ipo`), `dpo_label_smoothing` |
+| `orpo`  | the chosen response | `rejected_column` (default `rejected`)              | `orpo_beta`                                                           |
+| `kto`   | a response          | `label_column` (default `label`), true/false or 1/0 | `kto_beta`, `kto_desirable_weight`, `kto_undesirable_weight`          |
+
+Training stops with an error if the column is missing. KTO needs a `batch_size` of at least 2, because it
+estimates its KL term by pairing each prompt with the response of another example.
+
+DPO and KTO compare the model with a frozen reference. With an adapter, that is the base model with the
+adapter disabled; for full fine-tuning Ludwig keeps a frozen copy of the starting model, which doubles
+the memory used by the weights. To align a model you fine-tuned with an adapter, merge the adapter into
+the base model first, so that the reference is the fine-tuned model.
+
+Besides the loss, evaluation reports `chosen_reward`, `rejected_reward`, their difference
+`reward_margin`, and `reward_accuracy`, the share of preferences the model respects.
 
 ## GRPO specifics
 

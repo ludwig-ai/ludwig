@@ -14,7 +14,15 @@ import torch
 from ludwig.constants import IGNORE_INDEX_TOKEN_ID
 from ludwig.trainers.registry import get_llm_trainers_registry
 from ludwig.trainers.trainer import Trainer
-from ludwig.trainers.trainer_dpo import DPOTrainer, GRPOTrainer, KTOTrainer, load_reward_function, ORPOTrainer
+from ludwig.trainers.trainer_dpo import (
+    DPOTrainer,
+    GRPOTrainer,
+    KTOTrainer,
+    load_reward_function,
+    ORPOTrainer,
+    PreferenceMetrics,
+    PreferenceOutcome,
+)
 from ludwig.trainers.trainer_llm import FineTuneTrainer
 from ludwig.utils.llm_utils import generate_merged_ids
 
@@ -31,6 +39,8 @@ def _make_dpo(cls, extra_config_attrs: dict | None = None):
     trainer.config.dpo_beta = 0.1
     trainer.config.dpo_loss_type = "sigmoid"
     trainer.config.dpo_label_smoothing = 0.0
+    trainer.config.kto_desirable_weight = 1.0
+    trainer.config.kto_undesirable_weight = 1.0
     for attr, val in (extra_config_attrs or {}).items():
         setattr(trainer.config, attr, val)
     with (
@@ -53,11 +63,6 @@ class TestDPOTrainerDefaults:
     def test_label_smoothing_default(self):
         trainer = _make_dpo(DPOTrainer)
         assert trainer.label_smoothing == 0.0
-
-    def test_reference_log_probs_initially_none(self):
-        trainer = _make_dpo(DPOTrainer)
-        assert trainer._reference_chosen_log_probs is None
-        assert trainer._reference_rejected_log_probs is None
 
 
 class TestKTOTrainerInit:
@@ -110,6 +115,39 @@ class TestGRPOTrainerInit:
         assert trainer.beta == 0.1
         assert trainer.epsilon == 0.4
         assert trainer.num_generations == 8
+
+
+def _outcome(loss: float, chosen_rewards: list[float], rejected_rewards: list[float], num_correct: int):
+    return PreferenceOutcome(
+        loss=torch.tensor(loss),
+        chosen_rewards=torch.tensor(chosen_rewards),
+        rejected_rewards=torch.tensor(rejected_rewards),
+        num_correct=torch.tensor(num_correct),
+        num_compared=max(len(chosen_rewards), len(rejected_rewards)),
+        responses=None,
+    )
+
+
+class TestPreferenceMetrics:
+    def test_batches_are_weighted_by_size(self):
+        metrics = PreferenceMetrics()
+        metrics.update(_outcome(1.0, [1.0, 2.0, 3.0], [0.0, 1.0, 5.0], num_correct=2))
+        metrics.update(_outcome(5.0, [6.0], [2.0], num_correct=1))
+        assert metrics.compute() == pytest.approx(
+            {"loss": 2.0, "chosen_reward": 3.0, "rejected_reward": 2.0, "reward_margin": 1.0, "reward_accuracy": 0.75}
+        )
+
+    def test_totals_are_summed_over_workers(self):
+        metrics = PreferenceMetrics()
+        metrics.update(_outcome(1.0, [1.0], [0.0], num_correct=1))
+        assert metrics.compute(lambda totals: totals * 2) == metrics.compute()
+
+    def test_missing_kind_of_response_is_nan(self):
+        metrics = PreferenceMetrics()
+        metrics.update(_outcome(1.0, [1.0], [], num_correct=1))
+        computed = metrics.compute()
+        assert math.isnan(computed["rejected_reward"]) and math.isnan(computed["reward_margin"])
+        assert computed["chosen_reward"] == 1.0
 
 
 class TestTrainerRegistration:

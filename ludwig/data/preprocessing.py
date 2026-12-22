@@ -119,6 +119,7 @@ from ludwig.utils.defaults import (
 )
 from ludwig.utils.fs_utils import file_lock, path_exists
 from ludwig.utils.misc_utils import get_from_registry, merge_dict
+from ludwig.utils.preference_data import check_preference_columns, get_preference_features, parse_preference_labels
 from ludwig.utils.types import DataFrame, Series
 
 # Opt-in to future pandas behavior: fillna/ffill/bfill will no longer silently downcast dtypes.
@@ -602,6 +603,9 @@ def build_dataset(
         config, dataset_df, features, split_col=split_col, backend=backend
     )
 
+    if mode == "training":
+        check_preference_columns(config, dataset_df.columns)
+
     # Get all the unique preprocessing features to compute
     feature_configs = []
     feature_hashes = set()
@@ -616,6 +620,9 @@ def build_dataset(
         dataset_cols[col_name] = (
             synthesized_dataset_cols[col_name] if col_name in synthesized_dataset_cols else dataset_df[col_name]
         )
+
+    if mode == "training":
+        parse_preference_labels(config, dataset_cols, backend.df_engine)
 
     logger.debug("build preprocessing parameters")
     feature_name_to_preprocessing_parameters = build_preprocessing_parameters(
@@ -1368,7 +1375,9 @@ def preprocess_for_training(
             training_set_metadata = load_metadata(training_set_metadata)
 
         # setup — feature lists extracted from the config dict
-        features = config_dict["input_features"] + config_dict["output_features"]
+        # Preference trainers (DPO, KTO, ORPO) also need a column that is not a feature of the model.
+        preference_features = get_preference_features(config_dict)
+        features = config_dict["input_features"] + config_dict["output_features"] + preference_features
 
         # in case data_format is one of the cacheable formats,
         # check if there's a cached hdf5 file with the same name,
@@ -1459,7 +1468,11 @@ def preprocess_for_training(
 
         with backend.storage.cache.use_credentials() if cached else contextlib.nullcontext():
             logger.debug("create training dataset")
-            training_dataset = backend.dataset_manager.create(training_set, config_dict, training_set_metadata)
+            dataset_config_dict = {
+                **config_dict,
+                "output_features": config_dict["output_features"] + preference_features,
+            }
+            training_dataset = backend.dataset_manager.create(training_set, dataset_config_dict, training_set_metadata)
             training_set_size = len(training_dataset)
             if training_set_size == 0:
                 raise ValueError("Training data is empty following preprocessing.")
@@ -1472,7 +1485,9 @@ def preprocess_for_training(
             validation_dataset = None
             if validation_set is not None:
                 logger.debug("create validation dataset")
-                validation_dataset = backend.dataset_manager.create(validation_set, config_dict, training_set_metadata)
+                validation_dataset = backend.dataset_manager.create(
+                    validation_set, dataset_config_dict, training_set_metadata
+                )
                 validation_set_size = len(validation_dataset)
                 if validation_set_size == 0:
                     logger.warning(
@@ -1488,7 +1503,7 @@ def preprocess_for_training(
             test_dataset = None
             if test_set is not None:
                 logger.debug("create test dataset")
-                test_dataset = backend.dataset_manager.create(test_set, config_dict, training_set_metadata)
+                test_dataset = backend.dataset_manager.create(test_set, dataset_config_dict, training_set_metadata)
                 test_set_size = len(test_dataset)
                 if test_set_size == 0:
                     logger.warning(

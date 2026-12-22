@@ -1,8 +1,11 @@
 """Tests for DPO loss function."""
 
+import math
+
+import pytest
 import torch
 
-from ludwig.modules.dpo_loss import compute_token_log_probs, dpo_loss
+from ludwig.modules.dpo_loss import compute_token_log_probs, count_label_tokens, dpo_loss, dpo_loss_from_log_probs
 
 
 class TestComputeTokenLogProbs:
@@ -23,6 +26,58 @@ class TestComputeTokenLogProbs:
         labels = torch.full((1, 5), -100)
         result = compute_token_log_probs(logits, labels)
         assert result.item() == 0.0
+
+    def test_hand_computed_response_log_prob(self):
+        # The model gives probability 1/2, 1/4, 1/8, 1/8 to tokens 0..3 at every position.
+        logits = torch.log(torch.tensor([0.5, 0.25, 0.125, 0.125])).expand(1, 5, 4)
+        # Padding and prompt are masked; the response is the last two tokens: 1 and 3.
+        labels = torch.tensor([[-100, -100, -100, 1, 3]])
+        assert compute_token_log_probs(logits, labels).item() == pytest.approx(math.log(0.25 * 0.125))
+        assert count_label_tokens(labels).tolist() == [2]
+
+    def test_logits_predict_the_next_token(self):
+        # Only position 1 is informative, and it predicts the token at position 2.
+        logits = torch.zeros(1, 3, 2)
+        logits[0, 1] = torch.log(torch.tensor([0.9, 0.1]))
+        assert compute_token_log_probs(logits, torch.tensor([[-100, -100, 0]])).item() == pytest.approx(math.log(0.9))
+
+
+def _sigmoid(x: float) -> float:
+    return 1 / (1 + math.exp(-x))
+
+
+class TestDPOLossValues:
+    """Log ratios to the reference: +2 and -1 for the first pair, 0 and +1 for the second."""
+
+    LOG_PROBS = [torch.tensor(values) for values in ([-3.0, -4.0], [-6.0, -2.0], [-5.0, -4.0], [-5.0, -3.0])]
+    TOKEN_COUNTS = [torch.tensor([2, 4]), torch.tensor([1, 2])]
+
+    def test_sigmoid(self):
+        loss, chosen_rewards, rejected_rewards = dpo_loss_from_log_probs(*self.LOG_PROBS, *self.TOKEN_COUNTS, beta=0.5)
+        # margins: 0.5 * (2 - -1) = 1.5 and 0.5 * (0 - 1) = -0.5
+        assert loss.item() == pytest.approx(-(math.log(_sigmoid(1.5)) + math.log(_sigmoid(-0.5))) / 2)
+        assert chosen_rewards.tolist() == [1.0, 0.0]
+        assert rejected_rewards.tolist() == [-0.5, 0.5]
+
+    def test_sigmoid_with_label_smoothing(self):
+        loss, _, _ = dpo_loss_from_log_probs(*self.LOG_PROBS, *self.TOKEN_COUNTS, beta=0.5, label_smoothing=0.2)
+        expected = [-0.8 * math.log(_sigmoid(m)) - 0.2 * math.log(_sigmoid(-m)) for m in (1.5, -0.5)]
+        assert loss.item() == pytest.approx(sum(expected) / 2)
+
+    def test_ipo_averages_log_ratios_per_token_and_does_not_scale_them(self):
+        loss, _, _ = dpo_loss_from_log_probs(*self.LOG_PROBS, *self.TOKEN_COUNTS, beta=0.5, loss_type="ipo")
+        # per-token margins: 2/2 - -1/1 = 2 and 0/4 - 1/2 = -0.5; target 1 / (2 * 0.5) = 1
+        assert loss.item() == pytest.approx(((2 - 1) ** 2 + (-0.5 - 1) ** 2) / 2)
+
+    def test_swapping_the_responses_flips_the_gradient(self):
+        zeros, counts = torch.zeros(1), torch.ones(1)
+        for loss_type in ("sigmoid", "ipo"):
+            chosen, rejected = torch.zeros(1, requires_grad=True), torch.zeros(1, requires_grad=True)
+            loss, _, _ = dpo_loss_from_log_probs(
+                chosen, rejected, zeros, zeros, counts, counts, beta=0.5, loss_type=loss_type
+            )
+            loss.backward()
+            assert chosen.grad.item() < 0 < rejected.grad.item()
 
 
 class TestDPOLoss:
@@ -90,8 +145,6 @@ class TestDPOLoss:
         assert rejected_logits.grad is not None
 
     def test_invalid_loss_type_raises(self):
-        import pytest
-
         with pytest.raises(ValueError, match="Unknown DPO loss type"):
             dpo_loss(
                 torch.randn(1, 5, 10),

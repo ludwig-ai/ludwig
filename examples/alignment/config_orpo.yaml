@@ -13,8 +13,9 @@ trainer:
   learning_rate: 5.0e-7
   batch_size: 2
   gradient_accumulation_steps: 8
-  # ORPO combines SFT and alignment in a single objective so no reference model
-  # forward passes are required and there is no beta KL penalty.
+  # ORPO combines SFT and alignment in a single objective, so it needs no reference model.
+  rejected_column: rejected  # dataset column with the worse response to each prompt
+  orpo_beta: 0.1  # weight of the odds ratio term, added to the supervised loss
 
 input_features:
   - name: prompt

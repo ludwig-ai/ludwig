@@ -13,6 +13,9 @@ from ludwig.constants import (
     BINARY,
     IMAGE,
     IN_MEMORY,
+    LLM_ADAPTER_TRAINER_TYPES,
+    LLM_PREFERENCE_TRAINER_TYPES,
+    LOSS,
     MIN_QUANTIZATION_BITS_FOR_MERGE_AND_UNLOAD,
     MODEL_ECD,
     MODEL_LLM,
@@ -23,6 +26,7 @@ from ludwig.constants import (
     VECTOR,
 )
 from ludwig.error import ConfigValidationError
+from ludwig.utils.data_utils import get_sanitized_feature_name
 from ludwig.utils.metric_utils import get_feature_to_metric_names_map_from_feature_collection
 from ludwig.utils.misc_utils import merge_dict
 
@@ -464,7 +468,7 @@ def check_llm_finetuning_output_feature_config(config: "ModelConfig"):
 
 @register_config_check
 def check_llm_finetuning_trainer_config(config: "ModelConfig"):
-    """Ensures that trainer type is finetune if adapter is not None."""
+    """Ensures that the trainer can train an adapter if adapter is not None."""
     if config.model_type != MODEL_LLM:
         return
 
@@ -476,8 +480,11 @@ def check_llm_finetuning_trainer_config(config: "ModelConfig"):
         # If performing zero-shot, we must specify pretrained adapter weights
         return
 
-    if config.adapter is not None and config.trainer.type not in {"finetune", "grpo"}:
-        raise ConfigValidationError("LLM finetuning with an adapter requires trainer type `finetune` or `grpo`.")
+    if config.adapter is not None and config.trainer.type not in LLM_ADAPTER_TRAINER_TYPES:
+        raise ConfigValidationError(
+            f"LLM finetuning with an adapter requires one of the trainer types {list(LLM_ADAPTER_TRAINER_TYPES)}, "
+            f"found `{config.trainer.type}`."
+        )
 
 
 @register_config_check
@@ -722,6 +729,45 @@ def check_sample_ratio_and_size_compatible(config: "ModelConfig") -> None:
     sample_size = config.preprocessing.sample_size
     if sample_size is not None and sample_ratio < 1.0:
         raise ConfigValidationError("sample_size cannot be used when sample_ratio < 1.0")
+
+
+@register_config_check
+def check_preference_trainer_config(config: "ModelConfig") -> None:
+    """DPO, KTO and ORPO need a text response, a usable preference column and compatible trainer options."""
+    if config.model_type != MODEL_LLM or config.trainer.type not in LLM_PREFERENCE_TRAINER_TYPES:
+        return
+
+    trainer = config.trainer
+    trainer_name = trainer.type.upper()
+    if not config.output_features or config.output_features[0].type != TEXT:
+        raise ConfigValidationError(
+            f"The {trainer_name} trainer requires a text output feature, which holds the "
+            f"{'' if trainer.type == 'kto' else 'chosen '}response."
+        )
+
+    column_parameter = "label_column" if trainer.type == "kto" else "rejected_column"
+    preference_column = getattr(trainer, column_parameter)
+    if not preference_column:
+        raise ConfigValidationError(f"The {trainer_name} trainer requires `trainer.{column_parameter}`.")
+    features = [*config.input_features, *config.output_features]
+    feature_columns = {feature.name for feature in features} | {feature.column for feature in features}
+    # Feature names are sanitized when the config is built, so compare like with like.
+    if get_sanitized_feature_name(preference_column) in feature_columns:
+        raise ConfigValidationError(
+            f"`trainer.{column_parameter}` is `{preference_column}`, which is already the prompt or response feature. "
+            f"The {trainer_name} trainer reads it as a separate column, so do not declare it as a feature."
+        )
+
+    if trainer.type == "kto" and isinstance(trainer.batch_size, int) and trainer.batch_size < 2:
+        raise ConfigValidationError(
+            "The KTO trainer requires `trainer.batch_size` of at least 2: it estimates a KL divergence by pairing each "
+            "prompt with the response of another example of the batch. `gradient_accumulation_steps` does not help."
+        )
+    if trainer.validation_metric != LOSS:
+        raise ConfigValidationError(
+            f"The {trainer_name} trainer selects checkpoints by its own loss, so `trainer.validation_metric` must be "
+            f"`{LOSS}`, found `{trainer.validation_metric}`."
+        )
 
 
 @register_config_check
