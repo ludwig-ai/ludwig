@@ -13,7 +13,8 @@ trainer:
   learning_rate: 5.0e-7
   batch_size: 2
   gradient_accumulation_steps: 8
-  beta: 0.1  # KL penalty coefficient — higher values keep the policy closer to the reference
+  rejected_column: rejected  # dataset column with the worse response to each prompt
+  dpo_beta: 0.1  # higher values keep the policy closer to the reference model
 
 input_features:
   - name: prompt

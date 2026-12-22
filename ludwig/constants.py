@@ -285,6 +285,11 @@ BASE_MODEL = "base_model"
 MODEL_TYPE = "model_type"
 MODEL_ECD = "ecd"
 MODEL_LLM = "llm"
+
+# LLM trainers that learn from preference data: a second column next to the response (see utils/preference_data.py).
+LLM_PREFERENCE_TRAINER_TYPES = ("dpo", "kto", "orpo")
+# LLM trainers that can train a PEFT adapter.
+LLM_ADAPTER_TRAINER_TYPES = ("finetune", "grpo", *LLM_PREFERENCE_TRAINER_TYPES)
 DASK_MODULE_NAME = "dask.dataframe"
 LUDWIG_VERSION = "ludwig_version"
 

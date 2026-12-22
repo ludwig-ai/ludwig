@@ -1,134 +1,82 @@
-"""DPO (Direct Preference Optimization) trainer for LLM fine-tuning.
+"""Alignment trainers for LLMs: DPO, KTO, ORPO and GRPO.
 
-Trains a language model to prefer "chosen" completions over "rejected" ones
-without needing a separate reward model. Based on Rafailov et al., NeurIPS 2023.
+DPO, KTO and ORPO learn from preference data, GRPO from a reward function. In Ludwig's data model the input feature is
+the prompt and the output feature is the response. The preference trainers read one more column of the dataset, named
+in the trainer config (see ``ludwig.utils.preference_data``):
 
-Expects data with columns: prompt, chosen (preferred completion), rejected (dispreferred completion).
-
-Config:
     model_type: llm
+    input_features: [{name: prompt, type: text}]
+    output_features: [{name: chosen, type: text}]
     trainer:
-      type: dpo
-      beta: 0.1
-      loss_type: sigmoid  # or ipo
+      type: dpo                  # or orpo; kto takes a boolean `label_column` instead
+      rejected_column: rejected
+      dpo_beta: 0.1
+      dpo_loss_type: sigmoid     # or ipo
 """
 
+import contextlib
 import copy
 import importlib
 import logging
-from collections.abc import Callable
+import sys
+from abc import abstractmethod
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from functools import cached_property
 
+import numpy as np
 import torch
 
-from ludwig.constants import IGNORE_INDEX_TOKEN_ID, LOGITS, USED_TOKENS
-from ludwig.modules.dpo_loss import compute_token_log_probs, dpo_loss
-from ludwig.modules.preference_losses import grpo_loss
-from ludwig.schema.trainer import GRPOTrainerConfig
+from ludwig.constants import COMBINED, IGNORE_INDEX_TOKEN_ID, LOGITS, LOSS, NAME, PROC_COLUMN, USED_TOKENS
+from ludwig.globals import is_progressbar_disabled
+from ludwig.modules.dpo_loss import compute_token_log_probs, count_label_tokens, dpo_loss_from_log_probs
+from ludwig.modules.preference_losses import estimate_kto_kl, grpo_loss, kto_loss, orpo_loss_from_log_probs
+from ludwig.progress_bar import LudwigProgressBar
+from ludwig.schema.trainer import DPOTrainerConfig, GRPOTrainerConfig, KTOTrainerConfig, ORPOTrainerConfig
 from ludwig.trainers.registry import register_llm_trainer
-from ludwig.trainers.trainer import Trainer
-from ludwig.trainers.trainer_llm import FineTuneTrainer
-from ludwig.utils.llm_utils import remove_left_padding
+from ludwig.trainers.trainer_llm import FineTuneTrainer, MAX_EVALUATION_EXAMPLES
+from ludwig.types import FeatureConfigDict
+from ludwig.utils.batch_size_tuner import BatchSizeEvaluator, LLMFinetuneTrainerBatchSizeEvaluator
+from ludwig.utils.llm_utils import generate_merged_ids, remove_left_padding
+from ludwig.utils.preference_data import get_preference_features
+from ludwig.utils.torch_utils import reg_loss
+from ludwig.utils.trainer_utils import append_metrics
 
 logger = logging.getLogger(__name__)
 
 
-@register_llm_trainer("dpo")
-class DPOTrainer(Trainer):
-    """Direct Preference Optimization trainer.
+class AlignmentTrainer(FineTuneTrainer):
+    """What the alignment trainers share: response log probs, a frozen reference model and the optimizer step.
 
-    Requires input data with 'chosen' and 'rejected' text columns. The model learns to assign higher probability to
-    chosen completions over rejected ones.
-
-    The DPO loss replaces the standard next-token cross-entropy loss with a preference-based objective that implicitly
-    learns a reward function.
+    With an adapter, the reference is the base model with the adapter disabled. Without one, it is a frozen copy of the
+    model as it is when training starts.
     """
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.beta = getattr(self.config, "dpo_beta", 0.1)
-        self.loss_type = getattr(self.config, "dpo_loss_type", "sigmoid")
-        self.label_smoothing = getattr(self.config, "dpo_label_smoothing", 0.0)
+    _reference_model = None
 
-        # Reference model log probs can be pre-computed and cached.
-        # For simplicity, we use the implicit reference (no separate model).
-        # To use an explicit reference model, set reference_free=False and
-        # provide reference log probs during training.
-        self._reference_chosen_log_probs = None
-        self._reference_rejected_log_probs = None
+    @property
+    def needs_reference_model(self) -> bool:
+        """Whether the loss compares the policy with a frozen reference model."""
+        return True
 
-        logger.info(f"DPO trainer initialized: beta={self.beta}, loss_type={self.loss_type}")
+    def train(self, *args, **kwargs):
+        # Copy the model before the parent restores a checkpoint: a resumed run must keep the original reference.
+        if self.needs_reference_model:
+            self._prepare_reference_model()
+        return super().train(*args, **kwargs)
 
-    def train_step(self, inputs, targets, should_step=True, profiler=None):
-        """Override train_step to compute DPO loss instead of standard CE loss.
-
-        Expects inputs to contain 'chosen' and 'rejected' keys with tokenized sequences. The model computes forward
-        passes on both and uses DPO loss to train.
-        """
-        import contextlib
-
-        with torch.amp.autocast("cuda") if self.use_amp else contextlib.nullcontext():
-            with self.distributed.prepare_model_update(self.dist_model, should_step=should_step):
-                # Forward pass on chosen completions
-                chosen_outputs = self.dist_model((inputs, targets))
-                chosen_logits = None
-                for key, val in chosen_outputs.items():
-                    if LOGITS in key:
-                        chosen_logits = val
-                        break
-
-                # For DPO, we need a second forward pass on rejected completions.
-                # In Ludwig's current data pipeline, chosen and rejected are separate
-                # features. If 'rejected' targets exist, use them; otherwise fall back
-                # to standard loss.
-                rejected_targets = {}
-                has_rejected = False
-                for key in targets:
-                    if "rejected" in key.lower():
-                        rejected_targets[key.replace("rejected", "chosen").replace("_rejected", "")] = targets[key]
-                        has_rejected = True
-
-                if has_rejected and chosen_logits is not None:
-                    # Forward pass on rejected completions
-                    rejected_outputs = self.dist_model((inputs, rejected_targets))
-                    rejected_logits = None
-                    for key, val in rejected_outputs.items():
-                        if LOGITS in key:
-                            rejected_logits = val
-                            break
-
-                    if rejected_logits is not None:
-                        # Get labels (token IDs) for chosen and rejected
-                        chosen_labels = next(iter(targets.values()))
-                        rejected_labels = next(iter(rejected_targets.values()))
-
-                        loss, chosen_rewards, rejected_rewards = dpo_loss(
-                            policy_chosen_logits=chosen_logits,
-                            policy_rejected_logits=rejected_logits,
-                            chosen_labels=chosen_labels,
-                            rejected_labels=rejected_labels,
-                            reference_chosen_log_probs=self._reference_chosen_log_probs,
-                            reference_rejected_log_probs=self._reference_rejected_log_probs,
-                            beta=self.beta,
-                            label_smoothing=self.label_smoothing,
-                            loss_type=self.loss_type,
-                        )
-                        loss = loss / self.gradient_accumulation_steps
-                    else:
-                        # Fallback to standard loss if rejected logits not available
-                        loss, all_losses = self.model.train_loss(
-                            targets, chosen_outputs, self.regularization_type, self.regularization_lambda
-                        )
-                        loss = loss / self.gradient_accumulation_steps
-                else:
-                    # No rejected data available, use standard CE loss
-                    loss, all_losses = self.model.train_loss(
-                        targets, chosen_outputs, self.regularization_type, self.regularization_lambda
-                    )
-                    loss = loss / self.gradient_accumulation_steps
-
-        used_tokens = chosen_outputs.get(USED_TOKENS, torch.tensor(0))
-        self._backward_and_step(loss, should_step, profiler)
-        return loss, {}, used_tokens
+    def _prepare_reference_model(self) -> None:
+        hf_model = self.model.model
+        if hasattr(hf_model, "disable_adapter"):
+            if getattr(self.model.config_obj.adapter, "pretrained_adapter_weights", None):
+                logger.warning(
+                    f"{self.config.type.upper()} uses the base model without its adapter as the reference, not the "
+                    "model with the pretrained adapter weights it starts from. If those come from supervised "
+                    "fine-tuning, merge them into the base model first to use that model as the reference."
+                )
+        elif self._reference_model is None:
+            logger.info(f"{self.config.type.upper()}: no adapter, keeping a frozen copy of the model as reference.")
+            self._reference_model = copy.deepcopy(hf_model).eval().requires_grad_(False)
 
     def _backward_and_step(self, loss: torch.Tensor, should_step: bool, profiler=None) -> None:
         """Backpropagates ``loss`` and, when ``should_step`` is set, applies one optimizer step.
@@ -171,25 +119,493 @@ class DPOTrainer(Trainer):
         if profiler:
             profiler.step()
 
+    @staticmethod
+    def _left_pad(sequences: Sequence[torch.Tensor], pad_token_id: int | None) -> torch.Tensor:
+        pad_value = pad_token_id if pad_token_id is not None else 0
+        width = max(1, max(sequence.shape[0] for sequence in sequences))
+        padded = torch.full((len(sequences), width), pad_value, dtype=torch.int64)
+        for row, sequence in enumerate(sequences):
+            if sequence.shape[0]:
+                padded[row, -sequence.shape[0] :] = sequence.cpu()
+        return padded
 
-@register_llm_trainer("kto")
-class KTOTrainer(DPOTrainer):
-    """Kahneman-Tversky Optimization trainer (Ethayarajh et al., 2024)."""
+    def _response_labels(
+        self, merged_ids: torch.Tensor, prompts: Sequence[torch.Tensor], responses: Sequence[torch.Tensor]
+    ) -> torch.Tensor:
+        """Labels over the merged sequences: response tokens plus the appended EOS, IGNORE_INDEX elsewhere.
+
+        Mirrors the layout generate_merged_ids builds: left padding, prompt, response, EOS, truncated on the right to
+        the global max sequence length.
+
+        Args:
+            merged_ids: [batch, merged_len] output of generate_merged_ids.
+            prompts: Token ids of each prompt, possibly left-padded.
+            responses: Token ids of each response, possibly left-padded.
+        """
+        tokenizer = self.model.tokenizer
+        max_sequence_length = self.model.global_max_sequence_length
+        merged_length = merged_ids.shape[1]
+        labels = torch.full_like(merged_ids, IGNORE_INDEX_TOKEN_ID)
+        for row, (prompt, response) in enumerate(zip(prompts, responses)):
+            prompt_length = remove_left_padding(prompt, tokenizer).shape[1]
+            response_length = remove_left_padding(response, tokenizer).shape[1]
+            row_length = prompt_length + response_length + 1  # + EOS appended by generate_merged_ids
+            if max_sequence_length:
+                row_length = min(row_length, max_sequence_length)
+            start = merged_length - row_length + prompt_length
+            if start < merged_length:
+                labels[row, start:] = merged_ids[row, start:]
+        return labels
+
+    @staticmethod
+    def _sequence_log_probs(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        # Prompt-learning adapters prepend virtual tokens to the logits; only the last ones line up with the labels.
+        return compute_token_log_probs(logits[:, -labels.shape[1] :].float(), labels)
+
+    def _reference_log_probs(
+        self, merged_ids: torch.Tensor, attention_mask: torch.Tensor, labels: torch.Tensor
+    ) -> torch.Tensor:
+        """Sequence log probs of the responses under the reference model, without gradients or dropout."""
+        hf_model = self.model.model
+        if hasattr(hf_model, "disable_adapter"):
+            with hf_model.disable_adapter():
+                return self._score_without_gradients(hf_model, merged_ids, attention_mask, labels)
+        if self._reference_model is None:  # batch size tuning runs train steps before train()
+            self._prepare_reference_model()
+        return self._score_without_gradients(self._reference_model, merged_ids, attention_mask, labels)
+
+    def _score_without_gradients(
+        self, hf_model: torch.nn.Module, merged_ids: torch.Tensor, attention_mask: torch.Tensor, labels: torch.Tensor
+    ) -> torch.Tensor:
+        was_training = hf_model.training
+        hf_model.eval()
+        try:
+            with torch.no_grad():
+                logits = hf_model(input_ids=merged_ids, attention_mask=attention_mask).logits
+                return self._sequence_log_probs(logits, labels)
+        finally:
+            hf_model.train(was_training)
+
+
+@dataclass
+class PolicyResponses:
+    """Responses scored by the model being trained.
+
+    ``log_probs`` (summed) and ``token_counts`` have one entry per response; ``logits`` and ``labels`` cover the merged
+    prompt + response sequences.
+    """
+
+    logits: torch.Tensor
+    labels: torch.Tensor
+    log_probs: torch.Tensor
+    token_counts: torch.Tensor
+    used_tokens: torch.Tensor
+
+
+@dataclass
+class PreferenceOutcome:
+    """Loss of a batch, and the detached rewards of its preferred and dispreferred responses.
+
+    ``num_correct`` out of ``num_compared`` preferences are already respected by the model.
+    """
+
+    loss: torch.Tensor
+    chosen_rewards: torch.Tensor
+    rejected_rewards: torch.Tensor
+    num_correct: torch.Tensor
+    num_compared: int
+    responses: PolicyResponses
+
+
+class PreferenceMetrics:
+    """Accumulates preference metrics over batches.
+
+    Example:
+        >>> metrics = PreferenceMetrics()
+        >>> metrics.update(outcome)
+        >>> sorted(metrics.compute())
+        ['chosen_reward', 'loss', 'rejected_reward', 'reward_accuracy', 'reward_margin']
+    """
+
+    def __init__(self):
+        self._totals = torch.zeros(7, dtype=torch.float64)
+
+    def update(self, outcome: PreferenceOutcome) -> None:
+        """Adds one batch, weighted by its number of examples."""
+        self._totals += torch.tensor(
+            [
+                outcome.loss.item() * outcome.num_compared,
+                outcome.num_compared,
+                outcome.num_correct.item(),
+                outcome.chosen_rewards.sum().item(),
+                outcome.chosen_rewards.numel(),
+                outcome.rejected_rewards.sum().item(),
+                outcome.rejected_rewards.numel(),
+            ],
+            dtype=torch.float64,
+        )
+
+    def compute(self, reduce_sum: Callable[[torch.Tensor], torch.Tensor] = lambda totals: totals) -> dict[str, float]:
+        """Returns the averages. A metric without examples, e.g. no undesirable response, is NaN.
+
+        Args:
+            reduce_sum: Sums the totals over the distributed workers.
+        """
+        loss, num_compared, num_correct, chosen, num_chosen, rejected, num_rejected = reduce_sum(self._totals)
+        chosen_reward, rejected_reward = chosen / num_chosen, rejected / num_rejected
+        return {
+            LOSS: (loss / num_compared).item(),
+            "chosen_reward": chosen_reward.item(),
+            "rejected_reward": rejected_reward.item(),
+            "reward_margin": (chosen_reward - rejected_reward).item(),
+            "reward_accuracy": (num_correct / num_compared).item(),
+        }
+
+
+class PreferenceTrainer(AlignmentTrainer):
+    """Base of the trainers that learn from a preference column next to the response (DPO, ORPO, KTO).
+
+    Reports the preference loss as the loss of the output feature, so it selects checkpoints and drives early stopping,
+    plus ``chosen_reward``, ``rejected_reward``, ``reward_margin`` and ``reward_accuracy``.
+    """
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.beta = getattr(self.config, "kto_beta", 0.1)
-        self.loss_type = "kto"
+        self._training_metrics = PreferenceMetrics()
+        self._warned_truncated_response = False
+
+    @cached_property
+    def preference_feature(self) -> FeatureConfigDict:
+        """The preference column as preprocessed: rejected responses, or KTO labels."""
+        return get_preference_features(self.model.config_obj.to_dict())[0]
+
+    @abstractmethod
+    def _compute_outcome(
+        self, prompt_ids: torch.Tensor, response_ids: torch.Tensor, preferences: torch.Tensor
+    ) -> PreferenceOutcome:
+        """Computes the preference loss of a batch.
+
+        Args:
+            prompt_ids: [batch, prompt_len] left-padded prompts.
+            response_ids: [batch, response_len] left-padded values of the output feature.
+            preferences: Batch of the preference column.
+        """
+
+    @abstractmethod
+    def _create_synthetic_preferences(self, response_ids: torch.Tensor) -> torch.Tensor:
+        """Returns a preference column for a synthetic batch of responses, to tune the batch size."""
+
+    def train(self, *args, **kwargs):
+        self._training_metrics = PreferenceMetrics()  # drop the steps run to tune the batch size
+        return super().train(*args, **kwargs)
+
+    def train_step(self, inputs, targets, should_step=True, profiler=None):
+        """Runs one preference optimization update.
+
+        Args:
+            inputs: Input feature name -> left-padded prompt token ids, [batch, prompt_len].
+            targets: Output feature name -> left-padded response token ids, [batch, response_len], and preference
+                column name -> its values.
+            should_step: Whether to apply the optimizer after this micro-batch.
+            profiler: Optional torch profiler.
+
+        Returns:
+            (loss, per-feature losses, used tokens), as for the other trainers.
+        """
+        with torch.amp.autocast("cuda") if self.use_amp else contextlib.nullcontext():
+            with self.distributed.prepare_model_update(self.dist_model, should_step=should_step):
+                outcome = self._compute_batch_outcome(inputs, targets)
+                loss = outcome.loss
+                if self.regularization_type is not None and self.regularization_lambda:
+                    loss = loss + reg_loss(
+                        self.model,
+                        self.regularization_type,
+                        l1=self.regularization_lambda,
+                        l2=self.regularization_lambda,
+                    )
+                loss = loss / self.gradient_accumulation_steps
+
+        self._backward_and_step(loss, should_step, profiler)
+        if not self.evaluate_training_set:
+            self._training_metrics.update(outcome)
+        return loss, {}, outcome.responses.used_tokens
+
+    def evaluation(self, dataset, dataset_name, metrics_log, batch_size, progress_tracker):
+        """Evaluates the preference loss and metrics on a dataset, and logs them like any other metric."""
+        metrics = PreferenceMetrics()
+        examples = {"inputs": [], "targets": [], "outputs": []}
+        eval_steps = self.model.config_obj.trainer.eval_steps
+        was_training = self.dist_model.training
+        self.dist_model.eval()
+        try:
+            with (
+                torch.no_grad(),
+                dataset.initialize_batcher(batch_size, should_shuffle=False, distributed=self.distributed) as batcher,
+            ):
+                progress_bar_config = {
+                    "desc": f"Evaluation {dataset_name: <5.5}",
+                    "total": batcher.steps_per_epoch,
+                    "file": sys.stdout,
+                    "disable": is_progressbar_disabled(),
+                    "position": 0,
+                }
+                progress_bar = LudwigProgressBar(self.report_tqdm_to_ray, progress_bar_config, self.is_coordinator())
+                step = 0
+                while not batcher.last_batch() and not (eval_steps and step >= eval_steps):
+                    inputs, targets = self._batch_to_tensors(batcher.next_batch())
+                    outcome = self._compute_batch_outcome(inputs, targets)
+                    metrics.update(outcome)
+                    self._collect_examples(examples, inputs, targets, outcome.responses)
+                    progress_bar.update(1)
+                    step += 1
+                progress_bar.close()
+        finally:
+            self.dist_model.train(was_training)
+
+        progress_tracker.llm_eval_examples = examples
+        return append_metrics(
+            self.model, dataset_name, self._metrics_by_feature(metrics), metrics_log, progress_tracker
+        )
+
+    def _pop_training_metrics(self) -> dict[str, dict[str, float]]:
+        metrics = self._metrics_by_feature(self._training_metrics)
+        self._training_metrics = PreferenceMetrics()
+        return metrics
+
+    def _metrics_by_feature(self, metrics: PreferenceMetrics) -> dict[str, dict[str, float]]:
+        feature_metrics = metrics.compute(
+            lambda totals: self.distributed.allreduce(totals.to(self.device, torch.float32))
+        )
+        output_name = next(iter(self.model.output_features))
+        return {output_name: feature_metrics, COMBINED: {LOSS: feature_metrics[LOSS]}}
+
+    def _collect_examples(self, examples: dict[str, list[str]], inputs, targets, responses: PolicyResponses) -> None:
+        """Decodes prompts, responses and the model's most likely token at each response position."""
+        tokenizer = self.model.tokenizer
+        prompt_ids = next(iter(inputs.values()))
+        response_ids = targets[next(iter(self.model.output_features))]
+        # DPO and ORPO score the chosen responses first, so the first rows line up with the output feature.
+        num_examples = min(prompt_ids.shape[0], MAX_EVALUATION_EXAMPLES - len(examples["inputs"]))
+        labels = responses.labels[:num_examples]
+        predicted_ids = responses.logits[:num_examples, -labels.shape[1] :].argmax(dim=-1)
+        for row in range(num_examples):
+            predicted = predicted_ids[row, :-1][labels[row, 1:] != IGNORE_INDEX_TOKEN_ID]
+            examples["inputs"].append(tokenizer.decode(prompt_ids[row], skip_special_tokens=True))
+            examples["targets"].append(tokenizer.decode(response_ids[row], skip_special_tokens=True))
+            examples["outputs"].append(tokenizer.decode(predicted, skip_special_tokens=True))
+
+    def _batch_to_tensors(self, batch) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        inputs, targets = super()._batch_to_tensors(batch)
+        proc_column = self.preference_feature[PROC_COLUMN]
+        if proc_column not in batch:
+            raise ValueError(
+                f"The {self.config.type.upper()} trainer needs the column `{self.preference_feature[NAME]}`, but the "
+                "dataset was preprocessed without it. Preprocess it with this model's config."
+            )
+        targets[self.preference_feature[NAME]] = torch.from_numpy(np.array(batch[proc_column], copy=True)).to(
+            self.device
+        )
+        return inputs, targets
+
+    def _compute_batch_outcome(self, inputs, targets) -> PreferenceOutcome:
+        preference_name = self.preference_feature[NAME]
+        if preference_name not in targets:
+            raise ValueError(
+                f"The {self.config.type.upper()} trainer needs targets for `{preference_name}`, got {list(targets)}."
+            )
+        # Preprocessing may store token ids in a narrow integer type; embeddings need int64.
+        prompt_ids = next(iter(inputs.values())).long()
+        response_ids = targets[next(iter(self.model.output_features))].long()
+        return self._compute_outcome(prompt_ids, response_ids, targets[preference_name])
+
+    def _score_responses(self, prompt_ids: torch.Tensor, response_ids: torch.Tensor) -> PolicyResponses:
+        """Runs the model being trained on each prompt followed by its response."""
+        input_name = next(iter(self.model.input_features))
+        output_name = next(iter(self.model.output_features))
+        outputs = self.dist_model(({input_name: prompt_ids}, {output_name: response_ids}))
+        logits = next(value for key, value in outputs.items() if LOGITS in key)
+        labels = self._response_labels(self.model.model_inputs, prompt_ids, response_ids)
+        token_counts = count_label_tokens(labels)
+        if not self._warned_truncated_response and (token_counts == 0).any():
+            logger.warning(
+                "Some prompts fill `global_max_sequence_length`, so nothing of their response is left to learn from. "
+                "Raise it, or lower the `max_sequence_length` of the prompt."
+            )
+            self._warned_truncated_response = True
+        return PolicyResponses(
+            logits=logits,
+            labels=labels,
+            log_probs=self._sequence_log_probs(logits, labels),
+            token_counts=token_counts,
+            used_tokens=outputs.get(USED_TOKENS, torch.tensor(0)),
+        )
+
+    def _score_pairs(
+        self, prompt_ids: torch.Tensor, chosen_ids: torch.Tensor, rejected_ids: torch.Tensor
+    ) -> PolicyResponses:
+        """Scores the chosen responses, then the rejected ones, in a single forward pass.
+
+        One pass, as in TRL: distributed wrappers do not support several forward passes per backward pass.
+        """
+        response_ids = self._left_pad([*chosen_ids, *rejected_ids], self.model.tokenizer.pad_token_id)
+        return self._score_responses(prompt_ids.repeat(2, 1), response_ids.to(prompt_ids.device))
+
+    def _create_batch_size_evaluator(self) -> BatchSizeEvaluator:
+        return PreferenceBatchSizeEvaluator(self)
+
+
+class PreferenceBatchSizeEvaluator(LLMFinetuneTrainerBatchSizeEvaluator):
+    """Tunes the training batch size on synthetic batches that include the preference column."""
+
+    def perform_step(self, inputs, targets):
+        response_ids = targets[self.output_feature_name]
+        preferences = self.trainer._create_synthetic_preferences(response_ids)
+        super().perform_step(inputs, {**targets, self.trainer.preference_feature[NAME]: preferences})
+
+
+class PairedPreferenceTrainer(PreferenceTrainer):
+    """Base of the trainers that compare a chosen and a rejected response to the same prompt."""
+
+    def _create_synthetic_preferences(self, response_ids: torch.Tensor) -> torch.Tensor:
+        return response_ids.flip(dims=(1,))
+
+    @staticmethod
+    def _paired_outcome(loss, chosen_rewards, rejected_rewards, responses: PolicyResponses) -> PreferenceOutcome:
+        return PreferenceOutcome(
+            loss=loss,
+            chosen_rewards=chosen_rewards,
+            rejected_rewards=rejected_rewards,
+            num_correct=(chosen_rewards > rejected_rewards).sum(),
+            num_compared=chosen_rewards.numel(),
+            responses=responses,
+        )
+
+
+@register_llm_trainer("dpo")
+class DPOTrainer(PairedPreferenceTrainer):
+    """Direct Preference Optimization trainer (Rafailov et al., 2023), with the IPO loss as an option.
+
+    The output feature is the chosen response, ``rejected_column`` the rejected one. The reward of a response is
+    ``beta * (log pi(y|x) - log pi_ref(y|x))``.
+    """
+
+    @staticmethod
+    def get_schema_cls():
+        return DPOTrainerConfig
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.beta = self.config.dpo_beta
+        self.loss_type = self.config.dpo_loss_type
+        self.label_smoothing = self.config.dpo_label_smoothing
+
+    def _compute_outcome(self, prompt_ids, response_ids, preferences):
+        responses = self._score_pairs(prompt_ids, response_ids, preferences)
+        reference_log_probs = self._reference_log_probs(
+            self.model.model_inputs, self.model.attention_masks, responses.labels
+        )
+        loss, chosen_rewards, rejected_rewards = dpo_loss_from_log_probs(
+            *responses.log_probs.chunk(2),
+            *reference_log_probs.chunk(2),
+            *responses.token_counts.chunk(2),
+            beta=self.beta,
+            label_smoothing=self.label_smoothing,
+            loss_type=self.loss_type,
+        )
+        return self._paired_outcome(loss, chosen_rewards, rejected_rewards, responses)
 
 
 @register_llm_trainer("orpo")
-class ORPOTrainer(DPOTrainer):
-    """Odds Ratio Preference Optimization trainer (Hong et al., 2024)."""
+class ORPOTrainer(PairedPreferenceTrainer):
+    """Odds Ratio Preference Optimization trainer (Hong et al., 2024).
+
+    The output feature is the chosen response, ``rejected_column`` the rejected one. The reward of a response is
+    ``beta`` times its average token log prob: there is no reference model.
+    """
+
+    needs_reference_model = False
+
+    @staticmethod
+    def get_schema_cls():
+        return ORPOTrainerConfig
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.beta = getattr(self.config, "orpo_beta", 0.1)
+        self.beta = self.config.orpo_beta
         self.loss_type = "orpo"
+
+    def _compute_outcome(self, prompt_ids, response_ids, preferences):
+        responses = self._score_pairs(prompt_ids, response_ids, preferences)
+        loss, chosen_rewards, rejected_rewards = orpo_loss_from_log_probs(
+            *responses.log_probs.chunk(2), *responses.token_counts.chunk(2), beta=self.beta
+        )
+        return self._paired_outcome(loss, chosen_rewards, rejected_rewards, responses)
+
+
+@register_llm_trainer("kto")
+class KTOTrainer(PreferenceTrainer):
+    """Kahneman-Tversky Optimization trainer (Ethayarajh et al., 2024).
+
+    The output feature is a response, ``label_column`` whether it is desirable. The reward of a response is
+    ``beta * (log pi(y|x) - log pi_ref(y|x))``. There are no pairs to compare, so ``chosen_reward`` and
+    ``rejected_reward`` average over the desirable and undesirable responses, and ``reward_accuracy`` is the share of
+    responses that became more likely than under the reference if desirable, less likely if undesirable.
+    """
+
+    @staticmethod
+    def get_schema_cls():
+        return KTOTrainerConfig
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.beta = self.config.kto_beta
+        self.desirable_weight = self.config.kto_desirable_weight
+        self.undesirable_weight = self.config.kto_undesirable_weight
+        self.loss_type = "kto"
+
+    def _create_synthetic_preferences(self, response_ids: torch.Tensor) -> torch.Tensor:
+        return torch.arange(response_ids.shape[0], device=response_ids.device) % 2 == 0
+
+    def _compute_outcome(self, prompt_ids, response_ids, preferences):
+        is_desirable = preferences.bool()
+        responses = self._score_responses(prompt_ids, response_ids)
+        reference_log_probs = self._reference_log_probs(
+            self.model.model_inputs, self.model.attention_masks, responses.labels
+        )
+        loss, rewards = kto_loss(
+            responses.log_probs,
+            reference_log_probs,
+            is_desirable,
+            self._estimate_kl(prompt_ids, response_ids),
+            beta=self.beta,
+            desirable_weight=self.desirable_weight,
+            undesirable_weight=self.undesirable_weight,
+        )
+        chosen_rewards, rejected_rewards = rewards[is_desirable], rewards[~is_desirable]
+        return PreferenceOutcome(
+            loss=loss,
+            chosen_rewards=chosen_rewards,
+            rejected_rewards=rejected_rewards,
+            num_correct=(chosen_rewards > 0).sum() + (rejected_rewards < 0).sum(),
+            num_compared=rewards.numel(),
+            responses=responses,
+        )
+
+    def _estimate_kl(self, prompt_ids: torch.Tensor, response_ids: torch.Tensor) -> torch.Tensor:
+        """Estimates the KL divergence from the reference on each prompt paired with the previous row's response."""
+        if prompt_ids.shape[0] < 2:
+            # The last batch of an epoch may hold one example, with no other response to pair it with. Pairing it with
+            # its own would cancel its reward out of the loss, so fall back to the lower bound of the divergence.
+            return torch.zeros((), device=prompt_ids.device)
+        mismatched_ids = response_ids.roll(1, dims=0)
+        merged_ids, attention_mask = generate_merged_ids(
+            prompt_ids, mismatched_ids, self.model.tokenizer, self.model.global_max_sequence_length
+        )
+        labels = self._response_labels(merged_ids, prompt_ids, mismatched_ids)
+        return estimate_kto_kl(
+            self._score_without_gradients(self.model.model, merged_ids, attention_mask, labels),
+            self._reference_log_probs(merged_ids, attention_mask, labels),
+        )
 
 
 def load_reward_function(import_path: str) -> Callable[[str, str, str], float]:
@@ -226,21 +642,17 @@ def load_reward_function(import_path: str) -> Callable[[str, str, str], float]:
 
 
 @register_llm_trainer("grpo")
-class GRPOTrainer(FineTuneTrainer):
+class GRPOTrainer(AlignmentTrainer):
     """Group Relative Policy Optimization trainer (Shao et al., 2024, DeepSeek-R1).
 
     Each train step samples ``grpo_num_generations`` completions per prompt from the current policy, scores them with
     ``grpo_reward_function``, and applies ``grpo_loss``: group-normalized rewards as advantages in a clipped policy
     objective, plus a KL penalty towards the reference model. With an adapter the reference is the base model with the
-    adapter disabled; without one it is a frozen copy of the model taken at the first step (only when grpo_beta > 0).
+    adapter disabled; without one it is a frozen copy of the model it starts from (only when grpo_beta > 0).
 
     Generation follows the model's ``generation`` config (``max_new_tokens``, ``temperature``, ...), always sampling.
     A completion that hits ``max_new_tokens`` without EOS is trained with an EOS appended, like any target.
     """
-
-    # Shares the optimizer step with the DPO trainers. Evaluation, batch size tuning and the rest come from
-    # FineTuneTrainer, so GRPO runs evaluate like any other LLM fine-tune.
-    _backward_and_step = DPOTrainer._backward_and_step
 
     @staticmethod
     def get_schema_cls():
@@ -254,8 +666,11 @@ class GRPOTrainer(FineTuneTrainer):
         self.reward_function_path = getattr(self.config, "grpo_reward_function", None)
         self.loss_type = "grpo"
         self._reward_function = None
-        self._reference_model = None
         self._warned_low_temperature = False
+
+    @property
+    def needs_reference_model(self) -> bool:
+        return self.beta > 0
 
     @property
     def reward_function(self) -> Callable[[str, str, str], float]:
@@ -278,8 +693,6 @@ class GRPOTrainer(FineTuneTrainer):
         Returns:
             (loss, per-feature losses, used tokens), as for the other trainers.
         """
-        import contextlib
-
         llm = self.model
         tokenizer = llm.tokenizer
         input_name = next(iter(inputs))
@@ -404,53 +817,9 @@ class GRPOTrainer(FineTuneTrainer):
             rewards.append(group_rewards)
         return torch.tensor(rewards, dtype=torch.float32)
 
-    @staticmethod
-    def _left_pad(sequences: list[torch.Tensor], pad_token_id: int | None) -> torch.Tensor:
-        pad_value = pad_token_id if pad_token_id is not None else 0
-        width = max(1, max(sequence.shape[0] for sequence in sequences))
-        padded = torch.full((len(sequences), width), pad_value, dtype=torch.int64)
-        for row, sequence in enumerate(sequences):
-            if sequence.shape[0]:
-                padded[row, -sequence.shape[0] :] = sequence.cpu()
-        return padded
-
     def _completion_labels(
         self, merged_ids: torch.Tensor, prompt_ids: torch.Tensor, completions: list[list[torch.Tensor]]
     ) -> torch.Tensor:
-        """Labels over the merged sequences: completion tokens plus the appended EOS, IGNORE_INDEX elsewhere.
-
-        Mirrors the layout generate_merged_ids builds: left padding, prompt, completion, EOS, truncated on the right to
-        the global max sequence length.
-        """
-        tokenizer = self.model.tokenizer
-        max_sequence_length = self.model.global_max_sequence_length
-        merged_length = merged_ids.shape[1]
-        labels = torch.full_like(merged_ids, IGNORE_INDEX_TOKEN_ID)
-        row = 0
-        for prompt, group in zip(prompt_ids, completions):
-            prompt_length = remove_left_padding(prompt, tokenizer).shape[1]
-            for completion in group:
-                row_length = prompt_length + completion.shape[0] + 1  # + EOS appended by generate_merged_ids
-                if max_sequence_length:
-                    row_length = min(row_length, max_sequence_length)
-                start = merged_length - row_length + prompt_length
-                if start < merged_length:
-                    labels[row, start:] = merged_ids[row, start:]
-                row += 1
-        return labels
-
-    def _reference_log_probs(
-        self, merged_ids: torch.Tensor, attention_mask: torch.Tensor, labels: torch.Tensor
-    ) -> torch.Tensor:
-        """Sequence log probs of the completions under the reference model, without gradients."""
-        hf_model = self.model.model
-        with torch.no_grad():
-            if hasattr(hf_model, "disable_adapter"):
-                with hf_model.disable_adapter():
-                    reference_logits = hf_model(input_ids=merged_ids, attention_mask=attention_mask).logits
-            else:
-                if self._reference_model is None:
-                    logger.info("GRPO: no adapter configured, keeping a frozen copy of the model as KL reference.")
-                    self._reference_model = copy.deepcopy(hf_model).eval().requires_grad_(False)
-                reference_logits = self._reference_model(input_ids=merged_ids, attention_mask=attention_mask).logits
-        return compute_token_log_probs(reference_logits, labels)
+        """Labels of the merged sequences, given one group of completions per prompt."""
+        prompts = [prompt for prompt, group in zip(prompt_ids, completions) for _ in group]
+        return self._response_labels(merged_ids, prompts, [completion for group in completions for completion in group])
