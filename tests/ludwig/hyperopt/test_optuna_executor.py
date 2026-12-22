@@ -146,11 +146,13 @@ class FakeLudwigModel:
     """Stands in for LudwigModel: the score of a trial is its sampled ``x``, and ``outcome`` can override it."""
 
     outcome = staticmethod(lambda x: x)
+    random_seeds: list[int] = []
 
     def __init__(self, config, **kwargs):
         self.x = config["trainer"]["x"]
 
-    def train(self, **kwargs):
+    def train(self, random_seed, **kwargs):
+        self.random_seeds.append(random_seed)
         dataset = SimpleNamespace(training_set="train", validation_set="validation", test_set="test")
         return SimpleNamespace(train_stats={}, preprocessed_data=dataset)
 
@@ -185,6 +187,12 @@ class TestExecute:
         assert len({trial.metric_score for trial in results.ordered_trials}) == 3
         for trial in results.ordered_trials:
             assert trial.metric_score == trial.parameters["trainer.x"]
+
+    def test_trials_share_the_seed_that_draws_the_split(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(FakeLudwigModel, "random_seeds", [])
+        self._execute(monkeypatch, tmp_path, lambda x: x, callbacks=None)
+        assert len(FakeLudwigModel.random_seeds) == 3
+        assert len(set(FakeLudwigModel.random_seeds)) == 1
 
     def test_passes_metric_score_to_callbacks(self, monkeypatch, tmp_path):
         callback, score_only_callback = RecordingCallback(), ScoreOnlyCallback()

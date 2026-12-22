@@ -245,7 +245,9 @@ class OptunaExecutor:
                     skip_save_log=skip_save_log,
                     skip_save_processed_input=skip_save_processed_input,
                     output_directory=trial_dir,
-                    random_seed=random_seed + trial.number,
+                    # The seed also draws the split. With one seed for all trials, as in the Ray executor, they are scored
+                    # on the same rows and differ only by their parameters.
+                    random_seed=random_seed,
                 )
                 train_stats = train_result.train_stats
                 preprocessed_data = train_result.preprocessed_data
