@@ -237,6 +237,7 @@ ______________________________________________________________________
 <summary><strong>Training Infrastructure</strong></summary>
 
 - **Distributed training**: HuggingFace Accelerate with DDP, FSDP, DeepSpeed (zero-code changes)
+- **Data splits**: random, stratified, datetime, fixed, hash, and group (rows sharing a value of a column never cross splits)
 - **Ray backend**: training across a Ray cluster, larger-than-memory datasets via Ray Data
 - **Automatic batch size selection** and learning rate range test
 - **Mixed precision** (fp16/bf16), gradient checkpointing, gradient accumulation
