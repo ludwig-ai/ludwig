@@ -180,8 +180,7 @@ class OptunaExecutor:
                 cb.on_hyperopt_trial_start(sampled_params)
 
             # Substitute sampled parameters into config
-            trial_config = copy.deepcopy(config)
-            substitute_parameters(trial_config, sampled_params)
+            trial_config = substitute_parameters(copy.deepcopy(config), sampled_params)
 
             trial_dir = os.path.join(output_dir, f"trial_{trial.number}")
             os.makedirs(trial_dir, exist_ok=True)
