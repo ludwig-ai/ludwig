@@ -68,6 +68,12 @@ Set `pruner: median` or `pruner: hyperband` to stop clearly-losing trials early.
 the model code to report intermediate values back (Ludwig's Optuna integration reports the
 validation metric at each epoch so this works out of the box).
 
+## Trial outcomes in callbacks
+
+The executor calls `on_hyperopt_trial_end(parameters, metric_name=..., metric_score=..., error=...)` after every trial.
+`metric_score` is `None` and `error` is the exception when the trial failed. Callbacks that only declare `parameters`
+keep working. If every trial fails, the run logs an error and returns no trials.
+
 ## Running
 
 ```bash

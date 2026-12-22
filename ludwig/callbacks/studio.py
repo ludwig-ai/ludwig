@@ -233,16 +233,27 @@ class StudioCallback(Callback):
             }
         )
 
-    def on_hyperopt_trial_end(self, parameters: dict[str, Any], **kwargs) -> None:
-        self._emit_trial(
-            {
-                "type": "trial_end",
-                "trial_idx": self._trial_idx,
-                "parameters": dict(parameters) if parameters else {},
-                "metric_score": self._trial_best_metric_value,
-                "metric_name": self._trial_best_metric_name,
-            }
-        )
+    def on_hyperopt_trial_end(
+        self,
+        parameters: dict[str, Any],
+        metric_name: str | None = None,
+        metric_score: float | None = None,
+        error: Exception | None = None,
+        **kwargs,
+    ) -> None:
+        # Executors that do not report the optimized metric fall back to the best validation metric seen in training.
+        if metric_score is None:
+            metric_name, metric_score = self._trial_best_metric_name, self._trial_best_metric_value
+        event = {
+            "type": "trial_end",
+            "trial_idx": self._trial_idx,
+            "parameters": dict(parameters) if parameters else {},
+            "metric_score": metric_score,
+            "metric_name": metric_name,
+        }
+        if error is not None:
+            event["error"] = str(error)
+        self._emit_trial(event)
         self._trial_idx += 1
 
     def on_hyperopt_end(self, experiment_name: str, **kwargs) -> None:
