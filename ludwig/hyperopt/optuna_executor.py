@@ -17,12 +17,15 @@ Usage in Ludwig config:
 """
 
 import copy
+import inspect
 import logging
+import math
 import os
 import traceback
 from typing import Any
 
 from ludwig.api import LudwigModel
+from ludwig.callbacks import Callback
 from ludwig.constants import MAXIMIZE, TEST, TRAINING, VALIDATION
 from ludwig.hyperopt.results import HyperoptResults, TrialResults
 from ludwig.hyperopt.utils import substitute_parameters
@@ -75,6 +78,36 @@ def _suggest_params(trial, parameters: dict) -> dict[str, Any]:
         else:
             raise ValueError(f"Unknown search space type: {space_type} for parameter {param_name}")
     return params
+
+
+def _notify_trial_end(
+    callbacks: list[Callback] | None,
+    parameters: dict[str, Any],
+    metric_name: str,
+    metric_score: float | None = None,
+    error: Exception | None = None,
+) -> None:
+    """Calls ``on_hyperopt_trial_end`` on every callback with the outcome of the trial.
+
+    The outcome is passed as keyword arguments, and only the ones a callback accepts: callbacks written as
+    ``on_hyperopt_trial_end(self, parameters)`` keep working.
+
+    Args:
+        callbacks: Callbacks to notify.
+        parameters: Parameters sampled for the trial.
+        metric_name: Name of the optimized metric, as ``feature/metric``.
+        metric_score: Value of the metric, None if the trial failed.
+        error: Exception that made the trial fail, None if it succeeded.
+
+    Example:
+        >>> _notify_trial_end(callbacks, {"trainer.learning_rate": 0.01}, "label/accuracy", metric_score=0.9)
+    """
+    outcome = {"metric_name": metric_name, "metric_score": metric_score, "error": error}
+    for callback in callbacks or []:
+        accepted = inspect.signature(callback.on_hyperopt_trial_end).parameters
+        accepts_any = any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in accepted.values())
+        supported_outcome = {name: value for name, value in outcome.items() if accepts_any or name in accepted}
+        callback.on_hyperopt_trial_end(parameters, **supported_outcome)
 
 
 class OptunaExecutor:
@@ -169,6 +202,7 @@ class OptunaExecutor:
         )
 
         trial_results = []
+        metric_name = f"{self.output_feature}/{self.metric}"
 
         output_dir = os.path.join(output_directory, experiment_name)
         os.makedirs(output_dir, exist_ok=True)
@@ -251,31 +285,32 @@ class OptunaExecutor:
                         f"Could not find metric '{self.metric}' for output feature "
                         f"'{self.output_feature}' in evaluation stats: {list(eval_stats.keys())}"
                     )
-
-                trial_results.append(
-                    TrialResults(
-                        parameters=sampled_params,
-                        metric_score=metric_value,
-                        training_stats=train_stats,
-                        eval_stats=eval_stats,
-                    )
-                )
-
-                for cb in callbacks or []:
-                    cb.on_hyperopt_trial_end(sampled_params)
-
-                logger.info(
-                    f"Trial {trial.number}: {self.output_feature}.{self.metric} = {metric_value:.6f} "
-                    f"(params: {sampled_params})"
-                )
-
-                return metric_value
+                metric_value = float(metric_value)
+                if math.isnan(metric_value):
+                    # Optuna discards NaN trials, so a NaN score must not enter the ranking of the results either.
+                    raise ValueError(f"Metric '{metric_name}' is NaN.")
 
             except Exception as e:
                 logger.error(f"Trial {trial.number} failed: {e}\n{traceback.format_exc()}")
-                for cb in callbacks or []:
-                    cb.on_hyperopt_trial_end(sampled_params)
-                raise optuna.TrialPruned(f"Trial failed: {e}")
+                _notify_trial_end(callbacks, sampled_params, metric_name, error=e)
+                raise optuna.TrialPruned(f"Trial failed: {e}") from e
+
+            trial_results.append(
+                TrialResults(
+                    parameters=sampled_params,
+                    metric_score=metric_value,
+                    training_stats=train_stats,
+                    eval_stats=eval_stats,
+                )
+            )
+
+            logger.info(
+                f"Trial {trial.number}: {self.output_feature}.{self.metric} = {metric_value:.6f} "
+                f"(params: {sampled_params})"
+            )
+
+            _notify_trial_end(callbacks, sampled_params, metric_name, metric_score=metric_value)
+            return metric_value
 
         logger.info(
             f"Starting Optuna hyperopt: {self.num_samples} trials, "
@@ -287,9 +322,17 @@ class OptunaExecutor:
         # Sort results by metric score
         trial_results.sort(key=lambda t: t.metric_score, reverse=(self.goal == MAXIMIZE))
 
-        logger.info(
-            f"Optuna hyperopt complete. Best {self.output_feature}.{self.metric}: "
-            f"{study.best_value:.6f}, params: {study.best_params}"
-        )
+        # `study.best_value` raises when no trial completed. Checking the study rather than `trial_results` also counts
+        # the trials of earlier runs when resuming from a storage.
+        if study.get_trials(deepcopy=False, states=(optuna.trial.TrialState.COMPLETE,)):
+            logger.info(
+                f"Optuna hyperopt complete. Best {self.output_feature}.{self.metric}: "
+                f"{study.best_value:.6f}, params: {study.best_params}"
+            )
+        else:
+            logger.error(
+                f"Optuna hyperopt complete, but none of the {self.num_samples} trials succeeded, so there is no best "
+                "trial. See the errors logged for each trial above."
+            )
 
         return HyperoptResults(ordered_trials=trial_results, experiment_analysis=study)
