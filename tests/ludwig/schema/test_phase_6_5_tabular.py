@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
+import torch
 
 from ludwig.error import ConfigValidationError
 from ludwig.presets import apply_preset, QUALITY_PRESETS
@@ -126,19 +129,25 @@ class TestTabPFNV2CombinerSchema:
 
 
 class TestTabPFNV2CombinerInit:
-    """The combiner class raises a clear error when the optional ``tabpfn`` package is missing.
+    """The combiner is a linear projection: it needs no ``tabpfn`` package and says what it is when selected."""
 
-    When the dep is installed the import succeeds and instantiation wires the projection head.
-    """
+    def test_warns_that_it_does_not_run_tabpfn(self, caplog):
+        from ludwig.combiners.tabpfn_v2_combiner import TabPFNV2Combiner
+        from ludwig.schema.combiners.tabpfn_v2 import TabPFNV2CombinerConfig
 
-    def test_import_error_message_cites_pip_install(self):
-        try:
-            import tabpfn  # noqa: F401
-        except ImportError:
-            from ludwig.combiners.tabpfn_v2_combiner import TabPFNV2Combiner
-            from ludwig.schema.combiners.tabpfn_v2 import TabPFNV2CombinerConfig
+        with caplog.at_level(logging.WARNING, logger="ludwig.combiners.tabpfn_v2_combiner"):
+            TabPFNV2Combiner(config=TabPFNV2CombinerConfig())
 
-            with pytest.raises(ImportError, match="pip install tabpfn"):
-                TabPFNV2Combiner(config=TabPFNV2CombinerConfig())
-        else:
-            pytest.skip("tabpfn is installed; skipping missing-package error-message test")
+        assert "does not run TabPFN" in caplog.text
+
+    def test_projects_concatenated_encoder_outputs(self):
+        from ludwig.combiners.tabpfn_v2_combiner import TabPFNV2Combiner
+        from ludwig.schema.combiners.tabpfn_v2 import TabPFNV2CombinerConfig
+
+        combiner = TabPFNV2Combiner(config=TabPFNV2CombinerConfig(output_size=8))
+        inputs = {"a": {"encoder_output": torch.ones(4, 3)}, "b": {"encoder_output": torch.ones(4, 2)}}
+
+        output = combiner(inputs)["combiner_output"]
+
+        assert output.shape == (4, 8)
+        assert torch.allclose(output, combiner.projection(torch.ones(4, 5)))
