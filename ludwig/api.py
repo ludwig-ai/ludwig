@@ -742,6 +742,15 @@ class LudwigModel:
                 )
                 tuned_batch_size = FALLBACK_BATCH_SIZE
 
+            effective_batch_size = self.config_obj.trainer.effective_batch_size
+            if effective_batch_size != AUTO:
+                # The effective batch size has to be a multiple of the batch size, or the saved config is invalid and
+                # the trained model cannot be loaded.
+                candidates = range(min(tuned_batch_size, effective_batch_size // num_workers), 0, -1)
+                tuned_batch_size = next(
+                    (size for size in candidates if effective_batch_size % (size * num_workers) == 0), 1
+                )
+
             self.config_obj.trainer.batch_size = tuned_batch_size
 
             # Re-render the gradient_accumulation_steps to account for the explicit batch size.

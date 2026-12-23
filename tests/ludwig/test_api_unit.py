@@ -9,6 +9,7 @@ import pytest
 
 from ludwig.api import LudwigModel
 from ludwig.callbacks import Callback
+from ludwig.schema.model_config import ModelConfig
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -202,6 +203,30 @@ def test_tune_batch_size_only_tunes_auto_values(
     assert model.config_obj.trainer.batch_size == expected_batch_size
     assert model.config_obj.trainer.eval_batch_size == expected_eval_batch_size
     assert trainer.eval_batch_size == expected_eval_batch_size
+
+
+@pytest.mark.parametrize(
+    "effective_batch_size, expected_batch_size, expected_accumulation_steps",
+    [(6, 3, 2), (5, 1, 5), (8, 4, 2), (3, 3, 1)],
+)
+def test_tuned_batch_size_divides_the_effective_batch_size(
+    effective_batch_size, expected_batch_size, expected_accumulation_steps
+):
+    """Otherwise the saved config is invalid, and the trained model cannot be loaded."""
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "number"}],
+        "trainer": {"batch_size": "auto", "effective_batch_size": effective_batch_size},
+    }
+    model = LudwigModel(config, logging_level=logging.WARN)
+    trainer = MagicMock()
+    trainer.tune_batch_size.return_value = 4
+
+    model._tune_batch_size_and_grad_accum(trainer, dataset=MagicMock())
+
+    assert model.config_obj.trainer.batch_size == expected_batch_size
+    assert model.config_obj.trainer.gradient_accumulation_steps == expected_accumulation_steps
+    ModelConfig.from_dict(model.config_obj.to_dict())
 
 
 def _make_forecast_mock(output_features, input_features=None):
