@@ -118,6 +118,16 @@ class MinMaxTransformer(NumberTransformer):
             self.range = None
         else:
             self.range = self.max_value - self.min_value
+        self.feature_name = kwargs.get(NAME, "")
+        if self.range == 0:
+            logger.warning(
+                "Cannot apply minmax normalization to `%s` since its minimum and maximum are equal "
+                "(constant value %s). The feature will be set to 0.",
+                self.feature_name,
+                self.min_value,
+            )
+            # Avoid division-by-zero; transform yields (x - min) / 1 = 0 for all constant rows.
+            self.range = 1.0
 
     def transform(self, x: np.ndarray) -> np.ndarray:
         return (x - self.min_value) / self.range

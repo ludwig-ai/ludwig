@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from ludwig.constants import ENCODER_OUTPUT
-from ludwig.features.number_feature import _OutlierReplacer, NumberInputFeature
+from ludwig.features.number_feature import _OutlierReplacer, MinMaxTransformer, NumberInputFeature
 from ludwig.schema.features.number_feature import ECDNumberInputFeatureConfig
 from ludwig.schema.utils import load_config_with_kwargs
 from ludwig.utils.misc_utils import merge_dict
@@ -53,3 +53,25 @@ def test_outlier_replacer():
 
     t_out = replacer(t)
     assert torch.equal(t_out, t_out_expected)
+
+
+def test_minmax_transformer_constant_column():
+    """A constant column has a range of 0, which must not turn every value into NaN."""
+    values = np.full(4, 3.0, dtype=np.float32)
+    transformer = MinMaxTransformer(min=3.0, max=3.0, name="constant_column")
+
+    np.testing.assert_array_equal(transformer.transform(values), np.zeros(4, dtype=np.float32))
+    assert torch.equal(transformer.transform_inference(torch.from_numpy(values)), torch.zeros(4))
+
+    # The transformed values map back to the constant.
+    np.testing.assert_array_equal(transformer.inverse_transform(np.zeros(4, dtype=np.float32)), values)
+    assert torch.equal(transformer.inverse_transform_inference(torch.zeros(4)), torch.from_numpy(values))
+
+
+def test_minmax_transformer():
+    values = np.array([2.0, 4.0, 6.0], dtype=np.float32)
+    transformer = MinMaxTransformer(min=2.0, max=6.0)
+
+    transformed = transformer.transform(values)
+    np.testing.assert_array_equal(transformed, np.array([0.0, 0.5, 1.0], dtype=np.float32))
+    np.testing.assert_array_equal(transformer.inverse_transform(transformed), values)
