@@ -278,10 +278,37 @@ class PreferenceTrainer(AlignmentTrainer):
     plus ``chosen_reward``, ``rejected_reward``, ``reward_margin`` and ``reward_accuracy``.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, evaluation_only: bool = False, **kwargs):
+        """
+        Args:
+            *args: Arguments of ``Trainer``.
+            evaluation_only: Leave the model as it is, to call ``evaluate_dataset`` on a trained model. Training would
+                wrap a merged model in a new adapter, and create an optimizer.
+            **kwargs: Arguments of ``Trainer``.
+        """
+        self._evaluation_only = evaluation_only
         super().__init__(*args, **kwargs)
         self._training_metrics = PreferenceMetrics()
         self._warned_truncated_response = False
+
+    def _prepare_model(self) -> None:
+        if not self._evaluation_only:
+            super()._prepare_model()
+
+    def prepare(self):
+        if self._evaluation_only:
+            self.dist_model = self.compiled_model
+        else:
+            super().prepare()
+
+    def _prepare_reference_model(self) -> None:
+        if not self._evaluation_only:
+            super()._prepare_reference_model()
+        elif not hasattr(self.model.model, "disable_adapter"):
+            # The trained weights replaced those of the reference. It was the base model, unless training continued from
+            # an already trained model.
+            logger.info(f"{self.config.type.upper()}: loading the base model as reference.")
+            self._reference_model = self.model.load_base_model().eval().requires_grad_(False)
 
     @cached_property
     def preference_feature(self) -> FeatureConfigDict:
@@ -341,6 +368,31 @@ class PreferenceTrainer(AlignmentTrainer):
 
     def evaluation(self, dataset, dataset_name, metrics_log, batch_size, progress_tracker):
         """Evaluates the preference loss and metrics on a dataset, and logs them like any other metric."""
+        metrics, progress_tracker.llm_eval_examples = self._evaluate(dataset, dataset_name, batch_size)
+        return append_metrics(self.model, dataset_name, metrics, metrics_log, progress_tracker)
+
+    def evaluate_dataset(self, dataset, batch_size: int) -> dict[str, dict[str, float]]:
+        """Computes the preference loss and metrics on a dataset.
+
+        Args:
+            dataset: Preprocessed dataset that includes the preference column.
+            batch_size: Number of prompts per batch.
+
+        Returns:
+            Output feature name -> metric name -> value, and the loss once more as the combined loss.
+
+        Example:
+            >>> trainer = DPOTrainer(config=model.config_obj.trainer, model=model, evaluation_only=True)
+            >>> trainer.evaluate_dataset(test_set, batch_size=8)["chosen"]["reward_accuracy"]
+            0.75
+        """
+        metrics, _ = self._evaluate(dataset, "", batch_size)
+        return metrics
+
+    def _evaluate(
+        self, dataset, dataset_name: str, batch_size: int
+    ) -> tuple[dict[str, dict[str, float]], dict[str, list[str]]]:
+        """Returns the metrics by feature, and some decoded examples."""
         metrics = PreferenceMetrics()
         examples = {"inputs": [], "targets": [], "outputs": []}
         eval_steps = self.model.config_obj.trainer.eval_steps
@@ -371,10 +423,7 @@ class PreferenceTrainer(AlignmentTrainer):
         finally:
             self.dist_model.train(was_training)
 
-        progress_tracker.llm_eval_examples = examples
-        return append_metrics(
-            self.model, dataset_name, self._metrics_by_feature(metrics), metrics_log, progress_tracker
-        )
+        return self._metrics_by_feature(metrics), examples
 
     def _pop_training_metrics(self) -> dict[str, dict[str, float]]:
         metrics = self._metrics_by_feature(self._training_metrics)

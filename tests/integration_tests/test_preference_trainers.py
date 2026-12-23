@@ -20,6 +20,7 @@ from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM, Pr
 
 from ludwig.api import LudwigModel
 from ludwig.constants import IGNORE_INDEX_TOKEN_ID
+from ludwig.data.preprocessing import preprocess_for_prediction
 from ludwig.modules.dpo_loss import compute_token_log_probs
 from ludwig.trainers.trainer import Trainer
 from ludwig.trainers.trainer_dpo import AlignmentTrainer, DPOTrainer, KTOTrainer
@@ -334,3 +335,70 @@ def test_trained_model_predicts_without_the_preference_column(tmp_path, base_mod
     predictions, _ = model.predict(dataset=pd.DataFrame({"prompt": PROMPTS}))
 
     assert len(predictions) == len(PROMPTS)
+
+
+def _evaluate_like_training(model: LudwigModel, dataset: pd.DataFrame, train_stats, response_column: str) -> None:
+    """Checks that evaluating the test split gives the metrics that training reported for the same weights."""
+    stats, _, _ = model.evaluate(dataset, split="test")
+    reported = {name: values[-1] for name, values in train_stats["test"][response_column].items()}
+    assert {"loss", "chosen_reward", "rejected_reward", "reward_margin", "reward_accuracy"} <= reported.keys()
+    for name, value in reported.items():
+        assert stats[response_column][name] == pytest.approx(value, rel=1e-3, abs=1e-4, nan_ok=True), name
+    assert stats["combined"]["loss"] == stats[response_column]["loss"]
+
+
+@pytest.mark.parametrize("adapter", ["lora", "merged", "full"])
+@pytest.mark.parametrize("trainer_type", ["dpo", "orpo", "kto"])
+def test_evaluate_reports_the_metrics_of_training(tmp_path, base_model_path, trainer_type, adapter):
+    """``evaluate`` used to report the next token loss, which can grow while the model learns the preferences."""
+    adapter_config = {
+        "lora": ADAPTER,
+        "merged": {**ADAPTER, "postprocessor": {"merge_adapter_into_base_model": True}},
+        "full": None,
+    }[adapter]
+    config = _config(
+        base_model_path, trainer_type, adapter_config, train_steps=4, steps_per_checkpoint=4, eval_batch_size=4
+    )
+    config["generation"] = {"max_new_tokens": 2}
+    dataset = _dataset(trainer_type, True)
+    model, train_stats = _train(config, dataset, tmp_path)
+    response_column = config["output_features"][0]["name"]
+    weights = {name: weight.clone() for name, weight in model.model.model.state_dict().items()}
+
+    _evaluate_like_training(model, dataset, train_stats, response_column)
+
+    evaluated_weights = model.model.model.state_dict()
+    assert evaluated_weights.keys() == weights.keys(), "evaluating added an adapter"
+    assert all(torch.equal(evaluated_weights[name], weight) for name, weight in weights.items())
+    loaded = LudwigModel.load(str(next(tmp_path.glob("*/model"))), backend={"type": "local"})
+    _evaluate_like_training(loaded, dataset, train_stats, response_column)
+
+
+@pytest.mark.parametrize("split", ["full", "test"])
+def test_evaluate_without_the_preference_column_warns(tmp_path, base_model_path, split, caplog):
+    config = _config(base_model_path, "dpo", train_steps=2)
+    config["generation"] = {"max_new_tokens": 2}
+    model, _ = _train(config, _pairs(True), tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="ludwig.api"):
+        stats, _, _ = model.evaluate(_pairs(True).drop(columns="rejected"), split=split)
+
+    assert "the dataset has no column `rejected`" in caplog.text
+    assert "loss" in stats["chosen"] and "reward_margin" not in stats["chosen"]
+
+
+def test_split_ignores_rows_without_a_rejected_response(tmp_path, base_model_path):
+    """Training drops these rows before splitting, so evaluation has to do the same to get the same test split."""
+    dataset = _pairs(True)
+    dataset["prompt"] = [f"{prompt} {word}" for prompt, word in zip(dataset["prompt"], WORDS * 2)]
+    dataset.loc[::5, "rejected"] = None
+    model, _ = _train(_config(base_model_path, "dpo", train_steps=2), dataset, tmp_path)
+    trained = model.preprocess(dataset, skip_save_processed_input=True).test_set
+
+    for include_outputs in (True, False):
+        evaluated, _ = preprocess_for_prediction(
+            model.config_obj, dataset, model.training_set_metadata, split="test", include_outputs=include_outputs
+        )
+        column = next(iter(model.model.input_features.values())).proc_column
+        assert evaluated.size == trained.size
+        assert [list(row) for row in evaluated.dataset[column]] == [list(row) for row in trained.dataset[column]]
