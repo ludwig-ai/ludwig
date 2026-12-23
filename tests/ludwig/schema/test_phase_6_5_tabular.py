@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-import pytest
+import logging
 
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+
+from ludwig.api import LudwigModel
 from ludwig.error import ConfigValidationError
 from ludwig.presets import apply_preset, QUALITY_PRESETS
 
@@ -126,19 +132,42 @@ class TestTabPFNV2CombinerSchema:
 
 
 class TestTabPFNV2CombinerInit:
-    """The combiner class raises a clear error when the optional ``tabpfn`` package is missing.
+    """The combiner is a linear projection: it needs no ``tabpfn`` package and says what it is when selected."""
 
-    When the dep is installed the import succeeds and instantiation wires the projection head.
-    """
+    def test_warns_that_it_does_not_run_tabpfn(self, caplog):
+        from ludwig.combiners.tabpfn_v2_combiner import TabPFNV2Combiner
+        from ludwig.schema.combiners.tabpfn_v2 import TabPFNV2CombinerConfig
 
-    def test_import_error_message_cites_pip_install(self):
-        try:
-            import tabpfn  # noqa: F401
-        except ImportError:
-            from ludwig.combiners.tabpfn_v2_combiner import TabPFNV2Combiner
-            from ludwig.schema.combiners.tabpfn_v2 import TabPFNV2CombinerConfig
+        with caplog.at_level(logging.WARNING, logger="ludwig.combiners.tabpfn_v2_combiner"):
+            TabPFNV2Combiner(config=TabPFNV2CombinerConfig())
 
-            with pytest.raises(ImportError, match="pip install tabpfn"):
-                TabPFNV2Combiner(config=TabPFNV2CombinerConfig())
-        else:
-            pytest.skip("tabpfn is installed; skipping missing-package error-message test")
+        assert "does not run TabPFN" in caplog.text
+
+    def test_projects_concatenated_encoder_outputs(self):
+        from ludwig.combiners.tabpfn_v2_combiner import TabPFNV2Combiner
+        from ludwig.schema.combiners.tabpfn_v2 import TabPFNV2CombinerConfig
+
+        combiner = TabPFNV2Combiner(config=TabPFNV2CombinerConfig(output_size=8))
+        inputs = {"a": {"encoder_output": torch.ones(4, 3)}, "b": {"encoder_output": torch.ones(4, 2)}}
+
+        output = combiner(inputs)["combiner_output"]
+
+        assert output.shape == (4, 8)
+        assert torch.allclose(output, combiner.projection(torch.ones(4, 5)))
+
+    def test_model_can_be_trained_saved_and_loaded(self, tmp_path):
+        """The size of the projection used to be unknown until the first batch, which broke all three."""
+        frame = pd.DataFrame({"a": np.arange(100.0), "b": np.arange(100.0)[::-1], "y": np.arange(100.0) / 100})
+        config = {
+            "input_features": [{"name": "a", "type": "number"}, {"name": "b", "type": "number"}],
+            "output_features": [{"name": "y", "type": "number"}],
+            "combiner": {"type": "tabpfn_v2", "output_size": 8},
+            "trainer": {"epochs": 1, "batch_size": 32},
+        }
+        model = LudwigModel(config, backend="local")
+        model.train(frame, output_directory=str(tmp_path / "results"), skip_save_processed_input=True)
+        model.save(str(tmp_path / "model"))
+
+        loaded_model = LudwigModel.load(str(tmp_path / "model"), backend="local")
+
+        pd.testing.assert_frame_equal(loaded_model.predict(frame)[0], model.predict(frame)[0])
