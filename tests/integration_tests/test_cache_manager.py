@@ -2,13 +2,16 @@ import os
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
+from ludwig.api import LudwigModel
 from ludwig.constants import CHECKSUM, META, TEST, TRAINING, VALIDATION
 from ludwig.data.cache.manager import alphanum, PreprocessedDataCache
 from ludwig.data.cache.types import CacheableDataframe, wrap
 from ludwig.data.dataset.pandas import PandasDatasetManager
+from ludwig.data.preprocessing import preprocess_for_prediction
 from ludwig.globals import TRAINING_PREPROC_FILE_NAME
 from tests.integration_tests.utils import category_feature, LocalTestBackend, sequence_feature
 
@@ -125,3 +128,36 @@ def test_changed_split_file_invalidates_cache(tmpdir, changed_split):
         paths[changed_split].write_text("x,y\n1,2\n3,4\n")
 
     assert (get_checksum() == original_checksum) == (changed_split is None)
+
+
+@pytest.mark.parametrize("keep_cache", [True, False])
+def test_split_depends_on_the_training_seed(tmpdir, keep_cache):
+    """Training with another seed used to reuse the cached split, and predicting to split with the default seed."""
+    csv_path = Path(tmpdir) / "data.csv"
+    pd.DataFrame({"x": np.arange(200.0), "y": np.arange(200.0)}).to_csv(csv_path, index=False)
+    config = {
+        "input_features": [{"name": "x", "type": "number", "preprocessing": {"normalization": None}}],
+        "output_features": [{"name": "y", "type": "number"}],
+        "trainer": {"epochs": 1, "batch_size": 64},
+    }
+
+    def get_test_rows(random_seed):
+        model = LudwigModel(config, backend=LocalTestBackend())
+        preprocessed = model.preprocess(
+            str(csv_path), random_seed=random_seed, skip_save_processed_input=not keep_cache
+        )
+        column = model.config_obj.input_features[0].proc_column
+        at_prediction, _ = preprocess_for_prediction(
+            model.config_obj,
+            str(csv_path),
+            training_set_metadata=preprocessed.training_set_metadata,
+            split="test",
+            backend=model.backend,
+        )
+        at_training = set(preprocessed.test_set.dataset[column].flatten())
+        assert set(at_prediction.dataset[column].flatten()) == at_training
+        return at_training
+
+    first_rows = get_test_rows(random_seed=1)
+    assert get_test_rows(random_seed=2) != first_rows
+    assert get_test_rows(random_seed=1) == first_rows

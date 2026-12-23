@@ -3,6 +3,7 @@ from ludwig.constants import DEFAULTS, INPUT_FEATURES, OUTPUT_FEATURES, PREPROCE
 from ludwig.data.cache.types import CacheableDataset
 from ludwig.types import ModelConfigDict
 from ludwig.utils.data_utils import hash_dict
+from ludwig.utils.defaults import default_random_seed
 
 
 def calculate_checksum(
@@ -10,6 +11,7 @@ def calculate_checksum(
     config: ModelConfigDict,
     validation_set: CacheableDataset | None = None,
     test_set: CacheableDataset | None = None,
+    random_seed: int = default_random_seed,
 ):
     """Calculates a checksum for a dataset and model config.
 
@@ -22,11 +24,13 @@ def calculate_checksum(
         config: The model config.
         validation_set: The validation set, if it is a separate dataset.
         test_set: The test set, if it is a separate dataset.
+        random_seed: The seed used to sample, split and balance the dataset.
     """
     features = config.get(INPUT_FEATURES, []) + config.get(OUTPUT_FEATURES, []) + config.get("features", [])
     info = {
         "ludwig_version": ludwig.globals.LUDWIG_VERSION,
         "dataset_checksum": original_dataset.checksum,
+        "random_seed": random_seed,
         "global_preprocessing": config.get(PREPROCESSING, {}),
         "global_defaults": config.get(DEFAULTS, {}),
         # PROC_COLUMN contains both the feature name and the feature hash that is computed

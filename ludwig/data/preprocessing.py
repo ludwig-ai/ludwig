@@ -51,6 +51,7 @@ from ludwig.constants import (
     TEST,
     TEXT,
     TRAINING,
+    TRAINING_RANDOM_SEED,
     TYPE,
     VALIDATION,
 )
@@ -1374,7 +1375,9 @@ def preprocess_for_training(
         # check if there's a cached hdf5 file with the same name,
         # and in case move on with the hdf5 branch.
         cached = False
-        cache = backend.cache.get_dataset_cache(config_dict, dataset, training_set, test_set, validation_set)
+        cache = backend.cache.get_dataset_cache(
+            config_dict, dataset, training_set, test_set, validation_set, random_seed
+        )
 
         # Unwrap dataset into the form used for preprocessing
         dataset = dataset.unwrap() if dataset is not None else None
@@ -1412,6 +1415,8 @@ def preprocess_for_training(
                     )
 
         training_set_metadata[CHECKSUM] = cache.checksum
+        # Lets `preprocess_for_prediction` select the same splits again.
+        training_set_metadata[TRAINING_RANDOM_SEED] = random_seed
         data_format_processor = get_from_registry(data_format, data_format_preprocessor_registry)
 
         if cached or data_format == "hdf5":
@@ -1743,7 +1748,10 @@ def preprocess_for_prediction(
     cached = False
 
     dataset = wrap(dataset)
-    cache = backend.cache.get_dataset_cache(config_dict, dataset)
+    # The splits of the dataset have to be those of training: with another seed, the test split has training rows in it.
+    # Models trained before the seed was saved fall back to the default one.
+    random_seed = (training_set_metadata or {}).get(TRAINING_RANDOM_SEED, default_random_seed)
+    cache = backend.cache.get_dataset_cache(config_dict, dataset, random_seed=random_seed)
     dataset = dataset.unwrap()
 
     training_set = test_set = validation_set = None
@@ -1786,7 +1794,7 @@ def preprocess_for_prediction(
         if split != FULL:
             logger.debug("split train-val-test")
             training_set, validation_set, test_set = drop_extra_cols(
-                features, split_dataset(dataset, preprocessing_params, backend)
+                features, split_dataset(dataset, preprocessing_params, backend, random_seed)
             )
 
     if split == TRAINING:

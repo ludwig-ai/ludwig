@@ -7,6 +7,7 @@ from ludwig.data.cache.types import alphanum, CacheableDataset
 from ludwig.data.cache.util import calculate_checksum
 from ludwig.data.dataset.base import DatasetManager
 from ludwig.utils import data_utils
+from ludwig.utils.defaults import default_random_seed
 from ludwig.utils.fs_utils import delete, path_exists
 
 logger = logging.getLogger(__name__)
@@ -114,9 +115,10 @@ class PreprocessedDataCache:
         training_set: CacheableDataset | None = None,
         test_set: CacheableDataset | None = None,
         validation_set: CacheableDataset | None = None,
+        random_seed: int = default_random_seed,
     ) -> DatasetCache:
         if dataset is not None:
-            key = self.get_cache_key(dataset, config)
+            key = self.get_cache_key(dataset, config, random_seed=random_seed)
             cache_map = {
                 META: self.get_cache_path(dataset, key, META, "json"),
                 TRAINING: self.get_cache_path(dataset, key, TRAINING),
@@ -125,7 +127,7 @@ class PreprocessedDataCache:
             }
             return DatasetCache(config, key, cache_map, self._dataset_manager)
         else:
-            key = self.get_cache_key(training_set, config, validation_set, test_set)
+            key = self.get_cache_key(training_set, config, validation_set, test_set, random_seed)
             cache_map = {
                 META: self.get_cache_path(training_set, key, META, "json"),
                 TRAINING: self.get_cache_path(training_set, key, TRAINING),
@@ -140,8 +142,9 @@ class PreprocessedDataCache:
         config: dict,
         validation_set: CacheableDataset | None = None,
         test_set: CacheableDataset | None = None,
+        random_seed: int = default_random_seed,
     ) -> str:
-        return calculate_checksum(dataset, config, validation_set, test_set)
+        return calculate_checksum(dataset, config, validation_set, test_set, random_seed)
 
     def get_cache_path(self, dataset: CacheableDataset | None, key: str, tag: str, ext: str | None = None) -> str:
         if self._cache_dir is None and dataset is not None:

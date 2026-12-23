@@ -199,6 +199,7 @@ IN_MEMORY = "in_memory"
 PROC_COLUMN = "proc_column"
 
 CHECKSUM = "checksum"
+TRAINING_RANDOM_SEED = "training_random_seed"
 
 HDF5 = "hdf5"
 PARQUET = "parquet"
