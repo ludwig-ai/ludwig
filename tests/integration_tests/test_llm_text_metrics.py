@@ -5,6 +5,8 @@ downloaded. The responses have different lengths, because the errors that these 
 tokens at the wrong positions.
 """
 
+import copy
+import json
 import logging
 import math
 
@@ -14,6 +16,7 @@ import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import WhitespaceSplit
+from tokenizers.processors import TemplateProcessing
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from ludwig.api import LudwigModel
@@ -63,7 +66,13 @@ def base_model_path(tmp_path_factory, tokenizer) -> str:
     return path
 
 
-def _train(base_model_path: str, tmp_path, loss: str = "next_token_softmax_cross_entropy", **trainer_overrides):
+def _train(
+    base_model_path: str,
+    tmp_path,
+    loss: str = "next_token_softmax_cross_entropy",
+    generation: dict | None = None,
+    **trainer_overrides,
+):
     dataset = pd.DataFrame(ROWS, columns=["prompt", "answer"])
     dataset["split"] = [0] * 20 + [1] * 10 + [2] * 10
     config = {
@@ -72,7 +81,7 @@ def _train(base_model_path: str, tmp_path, loss: str = "next_token_softmax_cross
         "input_features": [{"name": "prompt", "type": "text"}],
         "output_features": [{"name": "answer", "type": "text", "loss": {"type": loss}}],
         "preprocessing": {"split": {"type": "fixed"}},
-        "generation": {"max_new_tokens": 8, "do_sample": False},
+        "generation": {"max_new_tokens": 8, "do_sample": False, **(generation or {})},
         "trainer": {
             "type": "finetune",
             "epochs": 12,
@@ -210,3 +219,55 @@ def test_metrics_of_texts_get_the_whole_response(tmp_path, base_model_path, monk
     assert [target for target, _ in texts] == [answer for _, answer in TEST_ROWS]
     assert [text for _, text in texts] == [" ".join(filter(None, row)) for row in predictions["answer_predictions"]]
     assert any(len(text) > len(target) for target, text in texts)
+
+
+def test_contrastive_search_settings_survive_training(tmp_path, base_model_path):
+    """Transformers refuses to save them, which must not lose the trained model."""
+    _train(base_model_path, tmp_path, generation={"penalty_alpha": 0.6, "top_k": 4}, epochs=1)
+
+    loaded = LudwigModel.load(str(next(tmp_path.glob("*/model"))), backend={"type": "local"})
+
+    assert (loaded.model.generation.penalty_alpha, loaded.model.generation.top_k) == (0.6, 4)
+    with pytest.raises(ValueError, match="trust_remote_code: true"):
+        loaded.predict(pd.DataFrame({"prompt": ["a"]}))
+
+
+def test_saving_keeps_all_stop_tokens(tmp_path, base_model_path, tokenizer):
+    """Chat models end a turn with another token than the one of the tokenizer."""
+    end_of_turn_id = tokenizer.convert_tokens_to_ids("j")
+    hf_model = LlamaForCausalLM.from_pretrained(base_model_path)
+    hf_model.generation_config.eos_token_id = [EOS_ID, end_of_turn_id]
+    hf_model.save_pretrained(tmp_path / "chat")
+    tokenizer.save_pretrained(tmp_path / "chat")
+
+    model, _, _ = _train(str(tmp_path / "chat"), tmp_path / "run", epochs=1)
+    loaded = LudwigModel.load(str(next((tmp_path / "run").glob("*/model"))), backend={"type": "local"})
+
+    for llm in (model.model, loaded.model):
+        assert llm.stop_token_ids == [EOS_ID, end_of_turn_id]
+        assert llm.model.generation_config.eos_token_id == [EOS_ID, end_of_turn_id]
+
+
+@pytest.mark.parametrize(
+    "version, adds_bos, is_warned", [("0.18.2", True, True), ("0.18.3", True, False), ("0.18.2", False, False)]
+)
+def test_warns_about_models_trained_with_a_start_token(
+    tmp_path, base_model_path, tokenizer, caplog, version, adds_bos, is_warned
+):
+    path = str(tmp_path / "base")
+    LlamaForCausalLM.from_pretrained(base_model_path).save_pretrained(path)
+    adding_tokenizer = copy.deepcopy(tokenizer)
+    if adds_bos:
+        adding_tokenizer.backend_tokenizer.post_processor = TemplateProcessing(
+            single="<s> $A", special_tokens=[("<s>", tokenizer.bos_token_id)]
+        )
+    adding_tokenizer.save_pretrained(path)
+    _train(path, tmp_path / "run", epochs=1)
+    model_path = next((tmp_path / "run").glob("*/model"))
+    config = json.loads((model_path / "model_hyperparameters.json").read_text())
+    (model_path / "model_hyperparameters.json").write_text(json.dumps({**config, "ludwig_version": version}))
+
+    with caplog.at_level(logging.WARNING):
+        LudwigModel.load(str(model_path), backend={"type": "local"}, logging_level=logging.WARNING)
+
+    assert ("between each prompt and its response" in caplog.text) is is_warned

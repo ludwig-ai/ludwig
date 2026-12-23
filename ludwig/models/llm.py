@@ -4,6 +4,7 @@ import inspect
 import logging
 import os
 import shutil
+import tempfile
 from typing import Any
 
 import numpy as np
@@ -40,6 +41,7 @@ from ludwig.utils.llm_utils import (
     get_generated_responses,
     get_remote_code_arguments,
     get_response_ids,
+    get_saveable_generation_config,
     initialize_adapter,
     load_pretrained_from_config,
     locate_targets,
@@ -89,6 +91,12 @@ def scores_of_returned_sequence(model_outputs) -> tuple[torch.Tensor, ...]:
             break
         selected_scores.append(step_scores[beam_indices[0, step]])
     return tuple(selected_scores)
+
+
+def _to_list(token_ids: int | list[int] | None) -> list[int]:
+    if token_ids is None:
+        return []
+    return list(token_ids) if isinstance(token_ids, (list, tuple)) else [token_ids]
 
 
 class LLM(BaseModel):
@@ -145,6 +153,9 @@ class LLM(BaseModel):
             trust_remote_code=self.config_obj.trust_remote_code,
         ).tokenizer
 
+        # Chat models often have several, but the tokenizer only knows one. They are only in the generation config of the
+        # model, which saving the model replaces.
+        self._default_stop_token_ids = self._get_default_stop_token_ids()
         self._set_generation_config(self.config_obj.generation.to_dict())
 
         # ================ Inputs ================
@@ -220,6 +231,17 @@ class LLM(BaseModel):
         """The current generation settings, including those that have no effect with the others."""
         return dict(self._generation_settings)
 
+    @property
+    def stop_token_ids(self) -> list[int]:
+        """The tokens that end a generated response."""
+        return _to_list(self.generation.eos_token_id)
+
+    def _get_default_stop_token_ids(self) -> list[int]:
+        generation_config = getattr(self.model, "generation_config", None)
+        stop_token_ids = _to_list(getattr(generation_config, "eos_token_id", None))
+        # Training ends each response with the token of the tokenizer.
+        return list(dict.fromkeys([*stop_token_ids, *_to_list(self.tokenizer.eos_token_id)]))
+
     def _set_generation_config(self, new_generation_config_dict: dict[str, Any]):
         self._generation_settings = new_generation_config_dict
         self.generation = GenerationConfig(**get_effective_generation_settings(new_generation_config_dict))
@@ -227,6 +249,8 @@ class LLM(BaseModel):
         # CodeLlama to avoid getting an error. This workaround can be found here:
         # (https://github.com/huggingface/transformers/issues/25353#issuecomment-1669339754)
         self.generation.pad_token_id = self.tokenizer.pad_token_id
+        if self.generation.eos_token_id is None and self._default_stop_token_ids:
+            self.generation.eos_token_id = self._default_stop_token_ids
         self.max_new_tokens = self.generation.max_new_tokens
         # max input length value copied from FastChat
         # https://github.com/lm-sys/FastChat/blob/0e958b852a14f4bef5f0e9d7a5e7373477329cf2/fastchat/serve/inference.py#L183
@@ -639,11 +663,13 @@ class LLM(BaseModel):
 
             compares_logits = {name for name in of_obj.metric_names if get_metric_tensor_input(name) == LOGITS}
             generated_ids, target_ids = align_generated_ids_with_targets(
-                predictions[of_name][PREDICTIONS], targets[of_name], self.tokenizer
+                predictions[of_name][PREDICTIONS], targets[of_name], self.tokenizer, self.stop_token_ids
             )
             # The texts are compared as a whole, also what goes on after the end of the expected response.
             expected_responses = [get_response_ids(target, self.tokenizer) for target in targets[of_name]]
-            generated_responses = get_generated_responses(predictions[of_name][PREDICTIONS], self.tokenizer)
+            generated_responses = get_generated_responses(
+                predictions[of_name][PREDICTIONS], self.tokenizer, self.stop_token_ids
+            )
             of_obj.update_metrics(
                 target_ids,
                 {PREDICTIONS: generated_ids},
@@ -775,7 +801,7 @@ class LLM(BaseModel):
             weights_save_path = os.path.join(save_path, MODEL_WEIGHTS_FILE_NAME)
             self._apply_torchao_save_time_quantization()
             # We initialize the model's generation configuration; otherwise, we get a validation error.
-            self.model.generation_config = self.generation
+            self.model.generation_config = get_saveable_generation_config(self.generation)
             self.model.save_pretrained(weights_save_path)
             self.save_starting_weights(save_path)
         else:
@@ -811,7 +837,7 @@ class LLM(BaseModel):
         """Saves the LLM, after merging its adapter with `merge_and_unload`, to the given path."""
         weights_save_path = os.path.join(save_path, MODEL_WEIGHTS_FILE_NAME)
         # As in `save`, to avoid a validation error.
-        self.model.generation_config = self.generation
+        self.model.generation_config = get_saveable_generation_config(self.generation)
         self.model.save_pretrained(weights_save_path)
         # Training saved the adapter here. Transformers applies an adapter it finds next to the weights, so leaving
         # it would add the adapter a second time on top of the weights it was merged into.
@@ -1061,14 +1087,23 @@ class LLM(BaseModel):
         """Saves the weights that training started from in the directory of a model, if they are not the base model's."""
         path = os.path.join(save_path, STARTING_WEIGHTS_DIR_NAME)
         if self._starting_model is not None:
-            self._starting_model.module.generation_config = self.generation
+            self._starting_model.module.generation_config = get_saveable_generation_config(self.generation)
             self._starting_model.module.save_pretrained(path)
         elif self._starting_weights_path is None:
             shutil.rmtree(path, ignore_errors=True)  # of another model that was saved here before
             return
+        elif not os.path.isdir(self._starting_weights_path):
+            # Its directory was moved or deleted. The trained weights are still worth saving.
+            logger.warning(
+                f"The weights that training started from are no longer at {self._starting_weights_path}, so they are not "
+                f"saved with the model. Copy them to {path} to evaluate the preferences or to resume the training."
+            )
+            return
         elif not os.path.isdir(path) or not os.path.samefile(self._starting_weights_path, path):
-            shutil.rmtree(path, ignore_errors=True)
-            shutil.copytree(self._starting_weights_path, path)
+            with tempfile.TemporaryDirectory(dir=save_path) as temporary_directory:
+                copy_path = shutil.copytree(self._starting_weights_path, os.path.join(temporary_directory, "copy"))
+                shutil.rmtree(path, ignore_errors=True)
+                os.rename(copy_path, path)
         self._starting_weights_path = path
 
     def find_starting_weights(self, save_path: str) -> bool:
@@ -1104,6 +1139,11 @@ class LLM(BaseModel):
         """Returns the model that training started from, on whatever device it is."""
         if self._starting_model is not None:
             return self._starting_model.module
+        if self._starting_weights_path and not os.path.isdir(self._starting_weights_path):
+            raise FileNotFoundError(
+                f"The weights that training started from are no longer at {self._starting_weights_path}. Load the model "
+                "from its new location."
+            )
         starting_model = load_pretrained_from_config(
             self.config_obj, model_config=self.model_config, weights_save_path=self._starting_weights_path
         )

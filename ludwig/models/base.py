@@ -15,7 +15,8 @@ from ludwig.features.base_feature import InputFeature, NonPropertyModuleWrapper,
 from ludwig.features.feature_registries import get_input_type_registry, get_output_type_registry
 from ludwig.features.feature_utils import LudwigFeatureDict
 from ludwig.features.passthrough_feature import create_passthrough_input_feature
-from ludwig.modules.metric_modules import LudwigMetric
+from ludwig.modules.metric_modules import LudwigMetric, MeanMetric
+from ludwig.modules.metric_registry import get_metric_tensor_input
 from ludwig.modules.training_hooks import TrainingHook
 from ludwig.schema.features.base import BaseInputFeatureConfig, BaseOutputFeatureConfig, FeatureCollection
 from ludwig.utils.algorithms_utils import topological_sort_feature_dependencies
@@ -265,8 +266,15 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
             of_obj.update_metrics(targets[of_name], predictions[of_name])
 
         eval_loss, additional_losses = self.eval_loss(targets, predictions)
-        # Batches count according to their size, as in the metrics of the output features.
-        self.eval_loss_metric.update(eval_loss, len(next(iter(targets.values()))))
+        # Batches count according to their size. With a single output feature, the loss is the same as that of the feature.
+        weight = len(next(iter(targets.values())))
+        if len(self.output_features) == 1:
+            of_name, of_obj = next(iter(self.output_features.items()))
+            loss_metric = of_obj.eval_loss_metric
+            if isinstance(loss_metric, MeanMetric):
+                loss_input = predictions[of_name].get(get_metric_tensor_input(of_obj.loss.type))
+                weight = loss_metric.get_weight(loss_input, targets[of_name])
+        self.eval_loss_metric.update(eval_loss, weight)
         self.eval_additional_losses_metrics.update(additional_losses)
 
     @property

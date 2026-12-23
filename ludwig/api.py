@@ -33,6 +33,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import torch
+from packaging.version import Version
 from tabulate import tabulate
 
 from ludwig.api_annotations import PublicAPI
@@ -117,6 +118,29 @@ from ludwig.utils.types import DataFrame
 from ludwig.utils.upload_utils import HuggingFaceHub
 
 logger = logging.getLogger(__name__)
+
+
+def _get_ludwig_version_of_model(model_dir: str) -> str | None:
+    """Returns the version of Ludwig that trained a saved model, or None if there is no model."""
+    config_path = os.path.join(model_dir, MODEL_HYPERPARAMETERS_FILE_NAME)
+    return load_json(config_path).get("ludwig_version") if path_exists(config_path) else None
+
+
+def _warn_about_start_token(model: BaseModel, trained_with_version: str | None) -> None:
+    """Warns about LLMs that learned to start each response with the start token of the tokenizer."""
+    if not isinstance(model, LLM) or model.config_obj.trainer.type == "none" or trained_with_version is None:
+        return
+    if Version(trained_with_version) >= Version("0.18.3"):
+        return
+    start_token_id = model.tokenizer.bos_token_id
+    if start_token_id is None or model.tokenizer.encode("a")[:1] != [start_token_id]:
+        return
+    logger.warning(
+        f"This model was trained with Ludwig {trained_with_version}, which put the start token "
+        f"{model.tokenizer.bos_token!r} between each prompt and its response. Ludwig 0.18.3 and later do not. Predictions "
+        "are not affected, but the loss, the perplexity and the rewards of this model look worse than they are, and "
+        "training it further has to change this habit first."
+    )
 
 
 @PublicAPI
@@ -316,9 +340,11 @@ class LudwigModel:
             logger.warning(HYPEROPT_WARNING)
 
         # setup directories and file names
+        trained_with_version = None
         if model_resume_path is not None:
             if path_exists(model_resume_path):
                 output_directory = model_resume_path
+                trained_with_version = _get_ludwig_version_of_model(os.path.join(model_resume_path, MODEL_FILE_NAME))
                 if self.backend.is_coordinator():
                     logger.info(f"Model resume path '{model_resume_path}' exists, trying to resume training.")
             else:
@@ -470,6 +496,9 @@ class LudwigModel:
                 # update config with properties determined during model instantiation
                 update_config_with_model(self.config_obj, self.model)
                 set_saved_weights_in_checkpoint_flag(self.config_obj)
+
+            if trained_with_version:
+                _warn_about_start_token(self.model, trained_with_version)
 
             # auto tune learning rate
             if hasattr(self.config_obj.trainer, "learning_rate") and self.config_obj.trainer.learning_rate == AUTO:
@@ -1637,6 +1666,8 @@ class LudwigModel:
         logger.info(f"Loading model from {model_dir}")
         config = backend.broadcast_return(lambda: load_json(os.path.join(model_dir, MODEL_HYPERPARAMETERS_FILE_NAME)))
 
+        trained_with_version = config.get("ludwig_version")
+
         # Ludwig 0.18.1 and later always save which adapter is active.
         has_unknown_active_adapter = bool(config.get("adapters")) and config["adapters"].get("active") is None
 
@@ -1666,6 +1697,7 @@ class LudwigModel:
         # load model weights
         logger.info(f"Loading model weights from {model_dir}")
         ludwig_model.load_weights(model_dir, from_checkpoint)
+        _warn_about_start_token(ludwig_model.model, trained_with_version)
         if has_unknown_active_adapter:
             ludwig_model.config_obj.adapters.active = ludwig_model.model.activate_trained_adapter()
 

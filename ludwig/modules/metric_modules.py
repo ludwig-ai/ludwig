@@ -283,8 +283,9 @@ class MeanMetric(LudwigMetric):
         self.avg = _MeanMetric()
 
     def update(self, preds: Tensor, target: Tensor) -> None:
-        weight = torch.as_tensor(self.get_weight(preds, target), dtype=torch.float32)
         value = torch.as_tensor(self.get_current_value(preds, target))
+        # Values of the examples, instead of their mean, count once each.
+        weight = torch.as_tensor(1 if value.ndim else self.get_weight(preds, target), dtype=torch.float32)
         # The mean over nothing is not a number, but does not count either.
         self.avg.update(torch.where(weight.to(value.device) == 0, 0.0, value), weight.to(value.device))
 

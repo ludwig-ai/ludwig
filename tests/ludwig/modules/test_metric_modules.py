@@ -653,3 +653,10 @@ def test_token_metrics_do_not_depend_on_the_batch_size(batch_size):
     assert torch.isclose(token_accuracy.compute(), (preds == target)[is_target].float().mean())
     assert torch.isclose(sequence_accuracy.compute(), is_right[:4].all(dim=1).float().mean())
     assert next_token_perplexity.compute().item() == pytest.approx(next_loss.exp().item(), rel=1e-5)
+
+
+def test_jaccard_counts_each_example_once():
+    metric = metric_modules.JaccardMetric()
+    metric.update(torch.ones(8, 3), torch.ones(8, 3))
+    metric.update(torch.ones(2, 3), torch.zeros(2, 3))
+    assert metric.compute().item() == pytest.approx(0.8)

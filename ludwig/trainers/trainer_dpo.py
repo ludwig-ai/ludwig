@@ -817,6 +817,7 @@ class GRPOTrainer(AlignmentTrainer):
         settings["temperature"] = settings.get("temperature") or 1.0
         generation_config = GenerationConfig(**get_effective_generation_settings(settings))
         generation_config.pad_token_id = llm.generation.pad_token_id
+        generation_config.eos_token_id = llm.generation.eos_token_id
         if generation_config.temperature < 0.5 and not self._warned_low_temperature:
             # Ludwig's default generation temperature (0.1) suits inference, but GRPO learns from differences between
             # the completions of a group: near-greedy samples barely differ, so their rewards and advantages are ~0.
@@ -846,7 +847,7 @@ class GRPOTrainer(AlignmentTrainer):
                     # Normalize like generate_merged_ids treats targets, so the labels line up with the merged ids.
                     completions.append(
                         [
-                            remove_left_padding(self._strip_after_eos(tokens, tokenizer.eos_token_id), tokenizer)[0]
+                            remove_left_padding(self._strip_after_eos(tokens, llm.stop_token_ids), tokenizer)[0]
                             for tokens in new_tokens
                         ]
                     )
@@ -855,10 +856,8 @@ class GRPOTrainer(AlignmentTrainer):
         return completions
 
     @staticmethod
-    def _strip_after_eos(tokens: torch.Tensor, eos_token_id: int | None) -> torch.Tensor:
-        if eos_token_id is None:
-            return tokens
-        eos_positions = (tokens == eos_token_id).nonzero()
+    def _strip_after_eos(tokens: torch.Tensor, eos_token_ids: int | list[int]) -> torch.Tensor:
+        eos_positions = torch.isin(tokens, torch.tensor(eos_token_ids, device=tokens.device)).nonzero()
         return tokens[: eos_positions[0, 0]] if len(eos_positions) else tokens
 
     def _score_completions(

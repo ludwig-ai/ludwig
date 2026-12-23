@@ -476,6 +476,24 @@ def test_saving_through_a_symbolic_link_keeps_the_starting_weights(tmp_path, bas
     assert before and before == sorted(path.name for path in Path(run_directory, "model", "starting_weights").iterdir())
 
 
+def test_model_can_be_saved_after_its_directory_was_moved(tmp_path, base_model_path, caplog):
+    config = _config(base_model_path, "dpo", adapter=None, train_steps=2)
+    _train(config, _pairs(True), tmp_path / "first")
+    _, _, run_directory = _continue_training(
+        str(next((tmp_path / "first").glob("*/model"))), _pairs(True), tmp_path / "second"
+    )
+    model = LudwigModel.load(f"{run_directory}/model", backend={"type": "local"}, logging_level=logging.WARNING)
+    Path(run_directory).rename(tmp_path / "moved")
+
+    with caplog.at_level(logging.WARNING):
+        model.save(str(tmp_path / "saved"))
+
+    assert "are no longer at" in caplog.text
+    assert (tmp_path / "saved" / "training_set_metadata.json").exists()
+    with pytest.raises(FileNotFoundError, match="Load the model from its new location"):
+        model.model.load_starting_model()
+
+
 def test_grpo_samples_with_the_settings_of_the_config(base_model_path):
     """The settings have no effect on inference with `do_sample: false`, but GRPO always samples."""
     config = _config(base_model_path, "grpo", grpo_reward_function="tests.unused:reward")

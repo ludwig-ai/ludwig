@@ -668,15 +668,19 @@ def shift_targets_to_logits(target_ids: torch.Tensor) -> torch.Tensor:
     return F.pad(target_ids[:, 1:], (0, 1), value=IGNORE_INDEX_TOKEN_ID)
 
 
-def get_generated_responses(generated_ids: torch.Tensor, tokenizer: PreTrainedTokenizer) -> list[torch.Tensor]:
+def get_generated_responses(
+    generated_ids: torch.Tensor, tokenizer: PreTrainedTokenizer, stop_token_ids: Sequence[int] = ()
+) -> list[torch.Tensor]:
     """Returns the tokens that the model generated for each prompt, up to the EOS token.
 
     Args:
         generated_ids: [batch, max_new_tokens] generated token ids, padded on the right.
         tokenizer: Tokenizer of the model.
+        stop_token_ids: Other tokens that end a response, for example the end of a turn in a chat.
 
     Returns:
-        One tensor per prompt. It has no EOS token if generation stopped at the maximum length.
+        One tensor per prompt. It ends with the EOS token, whatever token ended the response, or has none if generation
+        stopped at the maximum length.
 
     Example:
         >>> get_generated_responses(torch.tensor([[7, 2, 0], [7, 8, 9]]), tokenizer)  # EOS is 2
@@ -687,13 +691,19 @@ def get_generated_responses(generated_ids: torch.Tensor, tokenizer: PreTrainedTo
         # Models that were trained with a BOS token before each response generate it.
         if tokenizer.bos_token_id != tokenizer.eos_token_id and row[0] == tokenizer.bos_token_id:
             row = row[1:]
-        eos_positions = torch.where(row == tokenizer.eos_token_id)[0]
-        responses.append(row[: eos_positions[0] + 1] if len(eos_positions) else row)
+        end_token_ids = torch.tensor([tokenizer.eos_token_id, *stop_token_ids], device=row.device)
+        end_positions = torch.where(torch.isin(row, end_token_ids))[0]
+        if len(end_positions):
+            row = torch.cat([row[: end_positions[0]], row.new_tensor([tokenizer.eos_token_id])])
+        responses.append(row)
     return responses
 
 
 def align_generated_ids_with_targets(
-    generated_ids: torch.Tensor, target_ids: torch.Tensor, tokenizer: PreTrainedTokenizer
+    generated_ids: torch.Tensor,
+    target_ids: torch.Tensor,
+    tokenizer: PreTrainedTokenizer,
+    stop_token_ids: Sequence[int] = (),
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Aligns generated responses with the expected ones, so that they can be compared token by token.
 
@@ -704,6 +714,7 @@ def align_generated_ids_with_targets(
         generated_ids: [batch, max_new_tokens] generated token ids, padded on the right.
         target_ids: [batch, target_length] left-padded token ids of the expected responses.
         tokenizer: Tokenizer of the model.
+        stop_token_ids: Other tokens than the EOS token that end a generated response.
 
     Returns:
         Generated and expected token ids, both [batch, longest response + 1]. Positions after an expected response are
@@ -714,7 +725,7 @@ def align_generated_ids_with_targets(
         (tensor([[7, 2, -1]]), tensor([[   7,    2, -100]]))
     """
     aligned_ids, aligned_targets = [], []
-    for generated, target in zip(get_generated_responses(generated_ids, tokenizer), target_ids):
+    for generated, target in zip(get_generated_responses(generated_ids, tokenizer, stop_token_ids), target_ids):
         expected = get_response_ids(target, tokenizer)
         has_reached_max_length = len(generated) == 0 or generated[-1] != tokenizer.eos_token_id
         if has_reached_max_length and len(generated) == len(expected) - 1:
@@ -822,6 +833,37 @@ def generate_merged_ids_packed(
 # Settings without effect in some decoding modes. Transformers refuses to save a model whose generation config has any.
 _SAMPLING_SETTINGS = ("temperature", "top_k", "top_p", "min_p", "typical_p", "epsilon_cutoff", "eta_cutoff")
 _BEAM_SEARCH_SETTINGS = ("early_stopping", "length_penalty")
+
+
+def get_saveable_generation_config(generation_config: GenerationConfig) -> GenerationConfig:
+    """Returns generation settings that can be saved with a model.
+
+    Transformers refuses to save some settings that it can generate with, such as those of contrastive search. That must
+    not prevent saving a trained model. Ludwig does not need them there: it reads them from its own config.
+
+    Args:
+        generation_config: The generation settings.
+
+    Returns:
+        The same settings or, if they cannot be saved, only the maximum length and the special tokens.
+
+    Example:
+        >>> model.generation_config = get_saveable_generation_config(GenerationConfig(penalty_alpha=0.6, top_k=4))
+    """
+    try:
+        generation_config.validate(strict=True)
+        return generation_config
+    except ValueError as error:
+        logger.warning(
+            "The generation settings are not stored in the format of transformers, which does not accept them. Ludwig "
+            f"still uses them. {error}"
+        )
+        return GenerationConfig(
+            max_new_tokens=generation_config.max_new_tokens,
+            bos_token_id=generation_config.bos_token_id,
+            eos_token_id=generation_config.eos_token_id,
+            pad_token_id=generation_config.pad_token_id,
+        )
 
 
 # Decoding strategies that transformers does not include any more: it downloads their code from the Hugging Face Hub.

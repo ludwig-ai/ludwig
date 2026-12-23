@@ -378,3 +378,11 @@ def test_decoding_with_remote_code_needs_permission(settings, mode):
 @pytest.mark.parametrize("settings", [{}, {"num_beams": 2}, {"do_sample": True, "top_k": 5}])
 def test_decoding_without_remote_code(settings):
     assert get_remote_code_arguments(GenerationConfig(**settings), trust_remote_code=False) == {}
+
+
+def test_other_stop_tokens_end_a_response():
+    generated, targets = torch.tensor([[7, 8, 5, 0], [7, 5, 0, 0]]), torch.tensor([[7, 8], [7, 8]])
+
+    ids, _ = align_generated_ids_with_targets(generated, targets, PAD_IS_ZERO_TOKENIZER, stop_token_ids=[2, 5])
+
+    assert ids.tolist() == [[7, 8, 2, -1], [7, 2, -1, -1]]
