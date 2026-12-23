@@ -15,13 +15,14 @@
 # ==============================================================================
 from datetime import date, datetime, UTC
 
-import numpy as np
 from dateutil.parser import parse, ParserError
 
 from ludwig.api_annotations import DeveloperAPI
 
 # Numeric timestamps from this value on (the year 2286 in seconds) are not in seconds.
 MAX_TIMESTAMP_S = 1e10
+# 0001-01-01, which some systems store if there is no date. Its value in seconds would be taken for milliseconds.
+EMPTY_DATE_S = -62135596800
 
 
 @DeveloperAPI
@@ -84,9 +85,13 @@ def convert_number_to_datetime(timestamp: float | int | str) -> datetime:
 
     # `datetime.datetime.fromtimestamp` expects a timestamp in seconds. Larger values are in milliseconds, microseconds or
     # nanoseconds, which are factors of 1000 apart.
-    while MAX_TIMESTAMP_S <= abs(timestamp) < np.inf:
-        timestamp /= 1000
+    for units_per_second in (1, 1e3, 1e6, 1e9):
+        timestamp_s = timestamp / units_per_second
+        if abs(timestamp_s) < MAX_TIMESTAMP_S or timestamp_s == EMPTY_DATE_S:
+            break
+    else:
+        raise ValueError(f"Provided value {timestamp} is not a valid timestamp, not even in nanoseconds")
 
     # Convert the timestamp to a datetime object. If it is not a valid timestamp, `ValueError` is raised.
-    dt = datetime.fromtimestamp(timestamp, tz=UTC).replace(tzinfo=None)
+    dt = datetime.fromtimestamp(timestamp_s, tz=UTC).replace(tzinfo=None)
     return dt

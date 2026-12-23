@@ -56,3 +56,14 @@ def test_convert_number_to_datetime_units(date: str, scale: int):
     expected = datetime.datetime.fromisoformat(date)
     seconds = int(expected.replace(tzinfo=datetime.UTC).timestamp())
     assert convert_number_to_datetime(seconds * scale) == expected
+
+
+@pytest.mark.parametrize("scale", [1, 10**3, 10**6, 10**9], ids=["s", "ms", "us", "ns"])
+def test_convert_number_to_datetime_empty_date(scale: int):
+    assert convert_number_to_datetime(-62135596800 * scale) == datetime.datetime(1, 1, 1)
+
+
+@pytest.mark.parametrize("timestamp", [float("inf"), float("-inf"), float("nan"), 1e30, -1e30])
+def test_convert_number_to_datetime_invalid(timestamp: float):
+    with pytest.raises(ValueError):
+        convert_number_to_datetime(timestamp)
