@@ -1733,7 +1733,8 @@ class LudwigModel:
         elif model_weights_exist(model_path) and os.path.exists(
             os.path.join(model_path, MODEL_HYPERPARAMETERS_FILE_NAME)
         ):
-            experiment_path = os.path.dirname(model_path)
+            # A trailing slash would make `dirname` return the model folder itself.
+            experiment_path = os.path.dirname(os.path.normpath(model_path))
         else:
             raise ValueError(
                 f"Can't find model weights and '{MODEL_HYPERPARAMETERS_FILE_NAME}' either at "

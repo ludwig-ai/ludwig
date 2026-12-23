@@ -5,6 +5,7 @@ import sys
 
 from ludwig.globals import MODEL_FILE_NAME, MODEL_HYPERPARAMETERS_FILE_NAME, model_weights_exist
 from ludwig.utils.print_utils import get_logging_level_registry
+from ludwig.utils.strings_utils import str2bool
 from ludwig.utils.upload_utils import HuggingFaceHub
 
 logger = logging.getLogger(__name__)
@@ -111,7 +112,7 @@ def cli(sys_argv):
     # ---------------
     # Optional parameters
     # ---------------
-    parser.add_argument("-p", "--private", help="Make the repo private", default=False, choices=[True, False])
+    parser.add_argument("-p", "--private", help="Make the repo private", default=False, type=str2bool)
 
     parser.add_argument(
         "-t", "--repo_type", help="Type of repo", default="model", choices=["model", "space", "dataset"]

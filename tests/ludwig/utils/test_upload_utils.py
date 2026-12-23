@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import logging
+import os
 import pathlib
 import shutil
+from unittest import mock
 
+import numpy as np
+import pandas as pd
 import pytest
+from huggingface_hub.utils import filter_repo_objects
 
+from ludwig import upload
+from ludwig.api import LudwigModel
 from ludwig.globals import MODEL_FILE_NAME, MODEL_HYPERPARAMETERS_FILE_NAME, MODEL_WEIGHTS_FILE_NAME
 from ludwig.utils.upload_utils import HuggingFaceHub
 
@@ -192,3 +199,61 @@ def test_upload_to_hf_hub__validate_upload_parameters(
             )
         except Exception as exc:
             assert False, f'"HuggingFaceHub._validate_upload_parameters()" raised an exception: "{exc}".'
+
+
+@pytest.fixture
+def trained_model_path(tmp_path) -> str:
+    """Experiment directory of a small trained model that is not an LLM."""
+    df = pd.DataFrame({"x": np.linspace(0, 1, 40), "y": ["a", "b"] * 20})
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "category"}],
+        "trainer": {"epochs": 1},
+    }
+    return LudwigModel(config, backend="local").train(df, output_directory=str(tmp_path / "results")).output_directory
+
+
+@pytest.mark.parametrize("path", ["experiment", "model", "model_with_slash"])
+def test_uploaded_model_can_be_loaded(trained_model_path, tmp_path, path):
+    """Only LLMs could be uploaded, because their weights are a directory."""
+    uploaded = tmp_path / "repo"
+
+    def copy_uploaded_files(folder_path, allow_patterns=None, **kwargs):
+        for file in pathlib.Path(folder_path).rglob("*"):
+            relative_path = str(file.relative_to(folder_path))
+            if file.is_file() and (
+                not allow_patterns or list(filter_repo_objects([relative_path], allow_patterns=allow_patterns))
+            ):
+                (uploaded / relative_path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(file, uploaded / relative_path)
+        return "commit"
+
+    model_path = os.path.join(trained_model_path, "" if path == "experiment" else MODEL_FILE_NAME)
+    if path == "model_with_slash":
+        model_path += "/"
+    api = mock.Mock(upload_folder=mock.Mock(side_effect=copy_uploaded_files))
+    with mock.patch("ludwig.utils.upload_utils.hf_hub_login", return_value=api):
+        assert LudwigModel.upload_to_hf_hub("account/model", model_path)
+
+    assert sorted(os.listdir(uploaded)) == [
+        "model_hyperparameters.json",
+        "model_weights.safetensors",
+        "training_set_metadata.json",
+    ]
+    predictions, _ = LudwigModel.load(str(uploaded), backend="local").predict(pd.DataFrame({"x": [0.5]}))
+    assert len(predictions) == 1
+
+
+def test_upload_needs_the_metadata_of_the_model(trained_model_path):
+    os.remove(os.path.join(trained_model_path, MODEL_FILE_NAME, "training_set_metadata.json"))
+    with pytest.raises(ValueError, match="Can't find 'training_set_metadata.json'"):
+        HuggingFaceHub._validate_upload_parameters(repo_id="account/model", model_path=trained_model_path)
+
+
+@pytest.mark.parametrize(
+    "arguments, is_private", [([], False), (["--private", "true"], True), (["-p", "False"], False)]
+)
+def test_upload_command_reads_private(arguments, is_private):
+    with mock.patch("ludwig.upload.upload_cli") as upload_cli:
+        upload.cli(["hf_hub", "--repo_id", "account/model", "--model_path", "results", *arguments])
+    assert upload_cli.call_args.kwargs["private"] is is_private
