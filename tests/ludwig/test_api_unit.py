@@ -10,6 +10,8 @@ import pytest
 from ludwig.api import LudwigModel
 from ludwig.callbacks import Callback
 from ludwig.schema.model_config import ModelConfig
+from ludwig.trainers.trainer import Trainer
+from ludwig.utils.batch_size_tuner import BatchSizeEvaluator
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -227,6 +229,32 @@ def test_tuned_batch_size_divides_the_effective_batch_size(
     assert model.config_obj.trainer.batch_size == expected_batch_size
     assert model.config_obj.trainer.gradient_accumulation_steps == expected_accumulation_steps
     ModelConfig.from_dict(model.config_obj.to_dict())
+
+
+def test_model_with_tuned_batch_size_keeps_the_effective_batch_size_and_loads(tmp_path, monkeypatch):
+    monkeypatch.setattr(BatchSizeEvaluator, "select_best_batch_size", lambda *args, **kwargs: 4)
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "number"}],
+        "trainer": {"batch_size": "auto", "effective_batch_size": 6, "epochs": 1},
+    }
+    model = LudwigModel(config, backend="local", logging_level=logging.WARN)
+    accumulation_steps = []
+    train_loop = Trainer._train_loop
+
+    def record_and_train(trainer, *args, **kwargs):
+        accumulation_steps.append(trainer.gradient_accumulation_steps)
+        return train_loop(trainer, *args, **kwargs)
+
+    monkeypatch.setattr(Trainer, "_train_loop", record_and_train)
+    dataset = pd.DataFrame({"x": np.arange(100.0), "y": np.arange(100.0)})
+    model.train(dataset, output_directory=str(tmp_path / "results"), skip_save_processed_input=True)
+    model.save(str(tmp_path / "model"))
+
+    loaded = LudwigModel.load(str(tmp_path / "model"), backend="local")
+
+    assert loaded.config_obj.trainer.batch_size == 3
+    assert set(accumulation_steps) == {2}
 
 
 def _make_forecast_mock(output_features, input_features=None):
