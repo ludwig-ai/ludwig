@@ -531,11 +531,13 @@ def _group_split_model_config(split_config: dict) -> dict:
     }
 
 
+@pytest.mark.parametrize("dtype", [object, "string"])
 @pytest.mark.parametrize("split_type", ["group", "hash"])
-def test_missing_values_of_the_split_column_are_kept_together(split_type):
+def test_missing_values_of_the_split_column_are_kept_together(split_type, dtype):
     """Rows without a value used to be dropped. The name of the column is one that preprocessing changes."""
     df = _uneven_groups_dataframe(n_groups=30).rename(columns={"user": "user.id"})
     df.loc[df.index % 10 == 0, "user.id"] = None
+    df["user.id"] = df["user.id"].astype(dtype)
     df["x"] = np.arange(len(df), dtype=float)
     df["y"] = np.arange(len(df)) % 2 == 0
     config_dict = _group_split_model_config({"type": split_type, "column": "user.id"})

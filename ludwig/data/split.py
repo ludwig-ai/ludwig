@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from zlib import crc32
 
 import numpy as np
+import pandas as pd
 from sklearn.model_selection import train_test_split
 
 from ludwig.api_annotations import DeveloperAPI
@@ -346,6 +347,9 @@ class HashSplitter(Splitter):
         thresholds = [v * max_value for v in self.probabilities]
 
         def hash_column(x):
+            # Nullable pandas columns use a value for missing entries that cannot be hashed.
+            if x is pd.NA:
+                x = None
             value = hash_dict({"value": x}, max_length=None)
             hash_value = crc32(value)
             if hash_value < thresholds[0]:
