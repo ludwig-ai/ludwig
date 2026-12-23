@@ -97,6 +97,8 @@ hyperopt = [
     "ray[default,tune]>=2.9",
     "hyperopt",
     "future<1.0",
+    "optuna",
+    "cmaes",
 ]
 llm = [
     "sentence-transformers",

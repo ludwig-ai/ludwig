@@ -44,6 +44,7 @@ from ludwig.constants import (
     NAME,
     NUM_SAMPLES,
     NUMBER,
+    OPTUNA,
     OUTPUT_FEATURES,
     PARAMETERS,
     PREPROCESSING,
@@ -460,7 +461,7 @@ def _upgrade_hyperopt(hyperopt: HyperoptConfigDict) -> HyperoptConfigDict:
     if EXECUTOR in hyperopt:
         hpexecutor = hyperopt[EXECUTOR]
         executor_type = hpexecutor.get(TYPE, None)
-        if executor_type is not None and executor_type != RAY:
+        if executor_type is not None and executor_type not in (RAY, OPTUNA):
             warnings.warn(
                 f'executor type "{executor_type}" not supported, converted to "ray" will be flagged as error '
                 "in a future version",
