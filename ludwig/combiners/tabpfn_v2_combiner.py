@@ -58,9 +58,12 @@ class TabPFNV2Combiner(Combiner):
         )
 
         self.output_size = config.output_size
-        # LazyLinear defers the in_features inference to the first forward pass,
-        # so __init__ can be called with input_features=None for schema inspection.
-        self.projection = torch.nn.LazyLinear(config.output_size)
+        # Models can only be saved, loaded and optimized when their sizes are known, so the lazy layer is just for
+        # combiners created without input features, e.g. for schema inspection.
+        if input_features:
+            self.projection = torch.nn.Linear(self.concatenated_shape[-1], config.output_size)
+        else:
+            self.projection = torch.nn.LazyLinear(config.output_size)
 
     @property
     def output_shape(self) -> torch.Size:

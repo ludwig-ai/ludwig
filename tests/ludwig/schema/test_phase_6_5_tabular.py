@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 
+import numpy as np
+import pandas as pd
 import pytest
 import torch
 
+from ludwig.api import LudwigModel
 from ludwig.error import ConfigValidationError
 from ludwig.presets import apply_preset, QUALITY_PRESETS
 
@@ -151,3 +154,20 @@ class TestTabPFNV2CombinerInit:
 
         assert output.shape == (4, 8)
         assert torch.allclose(output, combiner.projection(torch.ones(4, 5)))
+
+    def test_model_can_be_trained_saved_and_loaded(self, tmp_path):
+        """The size of the projection used to be unknown until the first batch, which broke all three."""
+        frame = pd.DataFrame({"a": np.arange(100.0), "b": np.arange(100.0)[::-1], "y": np.arange(100.0) / 100})
+        config = {
+            "input_features": [{"name": "a", "type": "number"}, {"name": "b", "type": "number"}],
+            "output_features": [{"name": "y", "type": "number"}],
+            "combiner": {"type": "tabpfn_v2", "output_size": 8},
+            "trainer": {"epochs": 1, "batch_size": 32},
+        }
+        model = LudwigModel(config, backend="local")
+        model.train(frame, output_directory=str(tmp_path / "results"), skip_save_processed_input=True)
+        model.save(str(tmp_path / "model"))
+
+        loaded_model = LudwigModel.load(str(tmp_path / "model"), backend="local")
+
+        pd.testing.assert_frame_equal(loaded_model.predict(frame)[0], model.predict(frame)[0])
