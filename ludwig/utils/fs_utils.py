@@ -89,8 +89,29 @@ def upgrade_http(urlpath):
 
 
 @DeveloperAPI
-@functools.lru_cache(maxsize=32)
 def get_bytes_obj_from_path(path: str) -> bytes | None:
+    """Read a local or remote file, or return None if that fails. The last files are kept in memory.
+
+    Args:
+        path: Path or URL.
+
+    Example:
+        >>> get_bytes_obj_from_path("/no/such/file") is None
+        True
+    """
+    version = None
+    if not has_remote_protocol(path):
+        try:
+            status = os.stat(path)
+            version = (status.st_mtime_ns, status.st_size)
+        except OSError:  # reading the file logs the problem
+            pass
+    return _read_file_version(path, version)
+
+
+@functools.lru_cache(maxsize=32)
+def _read_file_version(path: str, version: tuple[int, int] | None) -> bytes | None:
+    """Read a file. The version is only a key of the cache, so that changed files are read again."""
     if is_http(path):
         try:
             return get_bytes_obj_from_http_path(path)

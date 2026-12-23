@@ -4,6 +4,7 @@ from typing import Any, ContextManager
 
 import pytest
 
+from ludwig.utils import date_utils
 from ludwig.utils.date_utils import convert_number_to_datetime
 
 
@@ -67,3 +68,9 @@ def test_convert_number_to_datetime_empty_date(scale: int):
 def test_convert_number_to_datetime_invalid(timestamp: float):
     with pytest.raises(ValueError):
         convert_number_to_datetime(timestamp)
+
+
+def test_long_strings_are_not_parsed():
+    """The time to parse them is quadratic in their length."""
+    with pytest.raises(ValueError, match="up to 256 characters"):
+        date_utils.parse_datetime("1." * 1000)

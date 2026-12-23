@@ -6,7 +6,12 @@ from urllib.parse import quote
 
 import pytest
 
-from ludwig.utils.fs_utils import get_fs_and_path, list_file_names_in_directory, safe_move_directory
+from ludwig.utils.fs_utils import (
+    get_bytes_obj_from_path,
+    get_fs_and_path,
+    list_file_names_in_directory,
+    safe_move_directory,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -107,3 +112,13 @@ def test_list_file_names_in_directory(tmpdir):
         f.write("test_1")
 
     assert set(list_file_names_in_directory(directory_name=my_dir)) == {"my_file.txt", "my_other_file.txt"}
+
+
+def test_changed_files_are_read_again(tmp_path):
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"first")
+    assert get_bytes_obj_from_path(str(path)) == b"first"
+    path.write_bytes(b"changed")
+    assert get_bytes_obj_from_path(str(path)) == b"changed"
+    path.unlink()
+    assert get_bytes_obj_from_path(str(path)) is None

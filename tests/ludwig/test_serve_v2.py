@@ -7,11 +7,12 @@ from unittest.mock import Mock
 
 import pandas as pd
 import pytest
+from starlette.exceptions import HTTPException
 from starlette.testclient import TestClient
 
 from ludwig import serve_ray_serve, serve_v2
 from ludwig.serve_v2 import build_request_schema, build_response_schema, ModelManager
-from ludwig.utils import serving_limits
+from ludwig.utils import server_utils, serving_limits
 from ludwig.utils.data_utils import numpy_to_python
 
 
@@ -139,6 +140,73 @@ def test_too_many_rows_are_rejected(client, monkeypatch):
     response = client.post("/batch_predict", json=[{"x": 1}] * 3)
     assert response.status_code == 413
     client.model.predict.assert_not_called()
+
+
+def test_rows_with_different_columns_are_limited(client, monkeypatch):
+    """The table of the rows has a cell for each of their columns, so a small body could need gigabytes."""
+    monkeypatch.setattr(server_utils, "MAX_OTHER_COLUMNS", 2)
+    assert client.post("/batch_predict", json=[{"x": 1, "a": 1}, {"x": 1, "b": 1}]).status_code == 200
+    client.model.predict.reset_mock()
+    response = client.post("/batch_predict", json=[{"x": 1, name: 1} for name in "abc"])
+    assert response.status_code == 413
+    client.model.predict.assert_not_called()
+
+
+def _run_limited(chunks, *, app=None):
+    """Sends the chunks of a body, or waits forever for None, and returns the status of the middleware's exception."""
+
+    async def read_all(scope, receive, send):
+        while (await receive())["more_body"]:
+            pass
+
+    async def run():
+        remaining = list(chunks)
+
+        async def receive():
+            if remaining[0] is None:
+                await asyncio.Event().wait()
+            return {"type": "http.request", "body": remaining.pop(0), "more_body": bool(remaining)}
+
+        middleware = app or serving_limits.LimitRequestSize(read_all)
+        try:
+            await middleware({"type": "http"}, receive, None)
+        except HTTPException as exc:
+            return exc.status_code
+        return 200
+
+    return run()
+
+
+def test_slow_bodies_are_given_up(monkeypatch):
+    monkeypatch.setattr(serving_limits, "BODY_TIMEOUT", 0.05)
+    assert asyncio.run(_run_limited([b"a", b"b"])) == 200
+    assert asyncio.run(_run_limited([b"a", None])) == 408
+
+
+def test_simultaneous_large_bodies_are_limited(monkeypatch):
+    """Connections that send nothing do not count, so they cannot keep others from being served."""
+    monkeypatch.setattr(serving_limits, "MAX_CONCURRENT_LARGE_BODIES", 1)
+    monkeypatch.setattr(serving_limits, "LARGE_BODY_BYTES", 4)
+
+    async def read_all(scope, receive, send):
+        while (await receive())["more_body"]:
+            pass
+
+    async def run():
+        app = serving_limits.LimitRequestSize(read_all)
+        idle = [asyncio.create_task(_run_limited([None], app=app)) for _ in range(5)]
+        await asyncio.sleep(0)
+        assert await _run_limited([b"large body"], app=app) == 200
+        waiting = asyncio.create_task(_run_limited([b"large", None], app=app))
+        await asyncio.sleep(0.01)
+        statuses = [await _run_limited([body], app=app) for body in (b"large body", b"tiny")]
+        for task in [waiting, *idle]:
+            task.cancel()
+        await asyncio.gather(waiting, *idle, return_exceptions=True)
+        assert await _run_limited([b"large body"], app=app) == 200  # the slot is free again
+        return statuses
+
+    assert asyncio.run(run()) == [503, 200]
 
 
 def test_timed_out_predictions_keep_their_slot(client):

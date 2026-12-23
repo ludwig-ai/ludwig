@@ -111,7 +111,7 @@ class VectorFeatureMixin:
     ):
         """Expects all the vectors to be of the same size.
 
-        The vectors need to be whitespace delimited strings. Missing values are not handled.
+        The vectors need to be whitespace delimited strings, or lists of numbers. Missing values are not handled.
         """
         if len(input_df[feature_config[COLUMN]]) == 0:
             raise ValueError("There are no vectors in the dataset provided")
@@ -119,7 +119,8 @@ class VectorFeatureMixin:
         # Convert the string of features into a numpy array
         try:
             proc_df[feature_config[PROC_COLUMN]] = backend.df_engine.map_objects(
-                input_df[feature_config[COLUMN]], lambda x: np.array(x.split(), dtype=np.float32)
+                input_df[feature_config[COLUMN]],
+                lambda x: np.array(x.split() if isinstance(x, str) else x, dtype=np.float32),
             )
         except ValueError:
             logger.error(

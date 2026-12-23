@@ -22,23 +22,25 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
+from PIL import Image
 from pydantic import BaseModel, create_model, Field
 from scipy.io import wavfile
 
 from ludwig.api import LudwigModel
-from ludwig.constants import AUDIO, COLUMN, IMAGE, TYPE
+from ludwig.constants import AUDIO, COLUMN, IMAGE, PREPROCESSING, TYPE
 from ludwig.contrib import add_contrib_callback_args
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.utils.data_utils import get_sanitized_feature_name, numpy_to_python
 from ludwig.utils.print_utils import get_logging_level_registry, print_ludwig
 from ludwig.utils.serving_limits import (
     check_batch_rows,
+    LimitRequestSize,
     MAX_BATCH_ROWS,
     MAX_CONCURRENT_PREDICTIONS,
-    MAX_REQUEST_BYTES,
     RequestTooLarge,
     run_bounded,
     WorkersBusy,
@@ -194,9 +196,11 @@ def server(
         middleware=middleware,
     )
 
+    app.add_middleware(LimitRequestSize)
+
     slots = asyncio.Semaphore(MAX_CONCURRENT_PREDICTIONS)
     config = model.config
-    input_types = {feature[COLUMN]: feature[TYPE] for feature in config["input_features"]}
+    inputs = _get_inputs(config)
     output_feature_names = [f.get("name", f.get(COLUMN, "")) for f in config.get("output_features", [])]
 
     # Build typed Pydantic schemas for OpenAPI docs.
@@ -228,19 +232,19 @@ def server(
     def predict_form(form: FormData, endpoint: str) -> dict:
         with ExitStack() as files:
             if endpoint == "batch_predict":
-                data = convert_batch_input(form, input_types, files, max_batch_rows)
+                data = convert_batch_input(form, inputs, files, max_batch_rows)
                 dataset = pd.DataFrame.from_records(data["data"], index=data.get("index"), columns=data["columns"])
                 feature_names = set(dataset.columns)
                 options = {}
                 batch_size = len(dataset)
             else:
-                entry = convert_input(form, input_types, files)
+                entry = convert_input(form, inputs, files)
                 dataset = [entry]
                 feature_names = set(entry)
                 options = {"data_format": dict}
                 batch_size = 1
 
-            if missing_features := input_types.keys() - feature_names:
+            if missing_features := inputs.keys() - feature_names:
                 raise InvalidMediaInput(
                     f"Data received does not contain all input features. Missing features: {missing_features}."
                 )
@@ -253,18 +257,20 @@ def server(
     async def predict_request(request: Request, endpoint: str):
         start = time.monotonic()
 
+        form = None
+
         async def work():
-            limited = _LimitedRequest(request.scope, request.receive)
-            async with asyncio.timeout(prediction_timeout):
-                form = await limited.form(max_files=128)
             try:
                 return await asyncio.to_thread(predict_form, form, endpoint)
             finally:
                 await form.close()
 
         try:
+            # Before the prediction gets a slot, so that slow clients do not keep others waiting.
+            form = await request.form(max_files=128)
             response = await run_bounded(slots, work, prediction_timeout)
         except WorkersBusy:
+            await form.close()
             status, error = 503, "Prediction workers are busy."
         except TimeoutError:
             status, error = 504, f"Prediction timed out after {prediction_timeout}s"
@@ -272,7 +278,7 @@ def server(
             status, error = 413, exc.message
         except RequestTooLarge as exc:
             status, error = 413, str(exc)
-        except (InvalidMedia, InvalidMediaInput) as exc:
+        except (InvalidMedia, InvalidMediaInput, InvalidTable) as exc:
             status, error = 400, str(exc)
         except HTTPException as exc:
             status = 413 if isinstance(exc.__cause__ or exc.__context__, PayloadTooLarge) else exc.status_code
@@ -312,56 +318,84 @@ class InvalidMediaInput(ValueError):
     """A media feature needs an upload in the current request."""
 
 
+class InvalidTable(ValueError):
+    """The rows of a batch request are not a table."""
+
+
 class PayloadTooLarge(MultiPartException):
     """The request or an uploaded item exceeds a serving limit."""
 
 
-class _LimitedRequest(Request):
-    async def stream(self):
-        size = 0
-        async for chunk in super().stream():
-            size += len(chunk)
-            if size > MAX_REQUEST_BYTES:
-                raise PayloadTooLarge("Prediction request exceeds the byte limit.")
-            yield chunk
+@dataclass(frozen=True)
+class _Input:
+    """What the server needs to know of an input feature."""
+
+    type: str
+    sampling_rates: tuple[int, ...] = ()
+
+
+def _get_inputs(config: dict) -> dict[str, _Input]:
+    """Returns the inputs of a model by column, and refuses models that need one upload to be two kinds of input."""
+    inputs = {}
+    for feature in config["input_features"]:
+        column = feature[COLUMN]
+        # Audio is only converted to a rate that is set for the feature.
+        sampling_rate = (feature.get(PREPROCESSING) or {}).get("sampling_rate_in_hz")
+        previous = inputs.get(column) or _Input(feature[TYPE])
+        types = {previous.type, feature[TYPE]}
+        if len(types) > 1 and types & {AUDIO, IMAGE}:
+            raise ValueError(
+                f"Cannot serve this model: the column '{column}' is the input of features of different types "
+                f"({', '.join(sorted(types))}), and one of them needs an uploaded file."
+            )
+        inputs[column] = _Input(feature[TYPE], previous.sampling_rates + ((sampling_rate,) if sampling_rate else ()))
+    return inputs
 
 
 def _read_media_upload(
-    upload: "UploadFile", feature_type: str, files: ExitStack, budget: MediaBudget
-) -> tuple[Any, MediaCost]:
-    """Decodes an upload to what preprocessing reads: a tensor for an image, and the path of a WAV file for audio."""
+    upload: "UploadFile", media_input: _Input, files: ExitStack, budget: MediaBudget
+) -> tuple[str, MediaCost]:
+    """Decodes an upload, and returns the path of a temporary file for preprocessing, which decodes the file again.
+
+    The file has the decoded media that were checked, and neither the name nor the contents of the upload, which both
+    influence how a file is decoded.
+    """
     upload.file.seek(0, os.SEEK_END)
     if upload.file.tell() > MAX_UPLOAD_BYTES:
         raise PayloadTooLarge("Uploaded file exceeds the byte limit.")
     upload.file.seek(0)
     contents = upload.file.read(MAX_UPLOAD_BYTES + 1)
-    if feature_type == IMAGE:
-        return decode_image_upload(bytearray(contents), budget)
+    if media_input.type == IMAGE:
+        image, cost = decode_image_upload(bytearray(contents), budget)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as media_file:
+            files.callback(os.unlink, media_file.name)
+            # PIL has the channels last, and no dimension for a single one.
+            pixels = image.permute(1, 2, 0).numpy()
+            pixels = pixels[..., 0] if pixels.shape[-1] == 1 else pixels
+            Image.fromarray(pixels).save(media_file, format="PNG", compress_level=1)
+    else:
+        samples, sampling_rate, cost = decode_audio_upload(contents, budget, media_input.sampling_rates)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as media_file:
+            files.callback(os.unlink, media_file.name)
+            wavfile.write(media_file, sampling_rate, samples.numpy().T)
+    return media_file.name, cost
 
-    samples, sampling_rate, cost = decode_audio_upload(contents, budget)
-    # Preprocessing decodes the file again. It gets the samples that were checked, and neither the name nor the contents
-    # of the upload, which both influence how a file is decoded.
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as audio_file:
-        files.callback(os.unlink, audio_file.name)
-        wavfile.write(audio_file, sampling_rate, samples.numpy().T)
-    return audio_file.name, cost
+
+def _get_media_input(column: str, inputs: dict[str, _Input]) -> _Input | None:
+    """The image or audio input that preprocessing reads from a column, which it finds by the sanitized name."""
+    column_input = inputs.get(get_sanitized_feature_name(str(column)))
+    return column_input if column_input and column_input.type in (AUDIO, IMAGE) else None
 
 
-def _get_input_type(column: str, input_types: dict[str, str]) -> str | None:
-    """Type of the input feature that preprocessing reads from a column, which it finds by the sanitized name."""
-    return input_types.get(get_sanitized_feature_name(str(column)))
-
-
-def convert_input(form: "FormData", input_types: dict[str, str], files: ExitStack) -> dict:
+def convert_input(form: "FormData", inputs: dict[str, _Input], files: ExitStack) -> dict:
     """Read media only from uploaded files and keep scalar form fields unchanged."""
     entry = {}
     budget = MediaBudget()
     for column, value in form.multi_items():
-        feature_type = _get_input_type(column, input_types)
-        if feature_type in (AUDIO, IMAGE):
+        if media_input := _get_media_input(column, inputs):
             if not isinstance(value, UploadFile):
                 raise InvalidMediaInput(f"Upload a file for media input '{column}'.")
-            entry[column], _ = _read_media_upload(value, feature_type, files, budget)
+            entry[column], _ = _read_media_upload(value, media_input, files, budget)
         elif isinstance(value, UploadFile):
             raise InvalidMediaInput(f"Unexpected file upload for input '{column}'.")
         else:
@@ -370,30 +404,50 @@ def convert_input(form: "FormData", input_types: dict[str, str], files: ExitStac
 
 
 def convert_batch_input(
-    form: "FormData", input_types: dict[str, str], files: ExitStack, max_batch_rows: int = MAX_BATCH_ROWS
+    form: "FormData", inputs: dict[str, _Input], files: ExitStack, max_batch_rows: int = MAX_BATCH_ROWS
 ) -> dict:
     """Resolve media file names against uploads from the same multipart request."""
     file_index = {value.filename: value for _, value in form.multi_items() if isinstance(value, UploadFile)}
-    data = json.loads(form["dataset"])
+    data = _read_table(form.get("dataset"))
     check_batch_rows(len(data["data"]), max_batch_rows)
     converted = {}
     budget = MediaBudget()
     for i, column in enumerate(data["columns"]):
-        feature_type = _get_input_type(column, input_types)
-        if feature_type not in (AUDIO, IMAGE):
+        media_input = _get_media_input(column, inputs)
+        if media_input is None:
             continue
         for row in data["data"]:
             filename = row[i] if i < len(row) else None
             if not isinstance(filename, str) or filename not in file_index:
                 raise InvalidMediaInput(f"Upload a file for media input '{column}'.")
-            key = (feature_type, filename)
+            key = (media_input, filename)
             if key in converted:
                 # Preprocessing works on the upload once for each row that names it.
                 budget.spend(converted[key][1])
             else:
-                converted[key] = _read_media_upload(file_index[filename], feature_type, files, budget)
+                converted[key] = _read_media_upload(file_index[filename], media_input, files, budget)
             row[i] = converted[key][0]
     return data
+
+
+def _read_table(dataset: Any) -> dict:
+    """Parses the `dataset` field of a batch, which has the form of `DataFrame.to_dict(orient="split")`."""
+    try:
+        table = json.loads(dataset)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise InvalidTable("Send the rows as JSON in the form field 'dataset'.") from exc
+    # Pandas takes other forms too, but the limits only count lists of rows.
+    is_table = (
+        isinstance(table, dict)
+        and isinstance(table.get("columns"), list)
+        and isinstance(table.get("data"), list)
+        and all(isinstance(row, list) and len(row) == len(table["columns"]) for row in table["data"])
+        and isinstance(table.get("index", []), list)
+        and len(table.get("index") or table["data"]) == len(table["data"])
+    )
+    if not is_table:
+        raise InvalidTable("'dataset' needs 'columns', a list of names, and 'data', a list of rows with their values.")
+    return table
 
 
 # ---------------------------------------------------------------------------

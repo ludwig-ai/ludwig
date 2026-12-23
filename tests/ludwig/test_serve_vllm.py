@@ -49,7 +49,10 @@ def test_simultaneous_requests_take_turns(client):
     assert [response.status_code for response in responses] == [200] * 4
 
 
-@pytest.mark.parametrize("body", [{"prompt": []}, {"prompt": ["a"] * 257}, {"prompt": "a", "max_tokens": 0}])
+@pytest.mark.parametrize(
+    "body",
+    [{"prompt": []}, {"prompt": ["a"] * 257}, {"prompt": "a", "max_tokens": 0}, {"prompt": "a", "stop": ["b"] * 17}],
+)
 def test_invalid_requests_are_rejected(client, body):
     assert client.post("/v1/completions", json=body).status_code == 422
 

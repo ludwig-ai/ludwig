@@ -1,6 +1,11 @@
 import pytest
 
-from ludwig.utils.tokenizers import EnglishLemmatizeFilterTokenizer, NgramTokenizer, StringSplitTokenizer
+from ludwig.utils.tokenizers import (
+    EnglishLemmatizeFilterTokenizer,
+    NgramTokenizer,
+    StringSplitTokenizer,
+    tokenizer_registry,
+)
 
 
 def test_ngram_tokenizer():
@@ -77,3 +82,13 @@ def test_get_hf_tokenizer_routing(model_name, expected_cls):
     else:
         mock_hf.assert_called_once()
         mock_bert.assert_not_called()
+
+
+@pytest.mark.parametrize("name, separator", [("comma", ","), ("underscore", "_")])
+def test_separators_with_whitespace(name, separator):
+    tokenizer = tokenizer_registry[name]()
+    text = " a b ,  c,,\t d\n, ".replace(",", separator)
+    assert tokenizer(text) == ["a b", "c", "", "d", ""]
+    assert tokenizer("") == [""]
+    # The time was quadratic in the number of spaces, which would be hours for this text.
+    assert tokenizer("a" + " " * 5_000_000 + "b") == ["a" + " " * 5_000_000 + "b"]

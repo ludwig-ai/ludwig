@@ -91,6 +91,9 @@ def create_vllm_app(
     logger.info(f"Initializing vLLM engine with {engine_kwargs}")
     llm = LLM(**engine_kwargs)
 
+    # Each generated token is compared with all of them.
+    StopStrings = Annotated[list[Annotated[str, Field(max_length=1000)]], Field(max_length=16)]
+
     # Pydantic models for OpenAI-compatible API
     class ChatMessage(PydanticBaseModel):
         role: str
@@ -102,7 +105,7 @@ def create_vllm_app(
         temperature: float = 1.0
         top_p: float = 1.0
         max_tokens: int = Field(default=256, ge=1)
-        stop: list[str] | None = None
+        stop: StopStrings | None = None
 
     class CompletionRequest(PydanticBaseModel):
         model: str = model_name
@@ -110,7 +113,7 @@ def create_vllm_app(
         temperature: float = 1.0
         top_p: float = 1.0
         max_tokens: int = Field(default=256, ge=1)
-        stop: list[str] | None = None
+        stop: StopStrings | None = None
 
     app = FastAPI(title="Ludwig LLM Server (vLLM)", version=LUDWIG_VERSION)
     app.add_middleware(LimitRequestSize)

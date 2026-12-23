@@ -80,17 +80,17 @@ def _build_model_class():
         def _predict_sync(self, payload: dict | Any) -> Any:
             import pandas as pd
 
-            from ludwig.utils.server_utils import json_media_error
+            from ludwig.utils.server_utils import check_records, InvalidRecords
 
             is_infer_request = isinstance(payload, kserve.InferRequest)
             try:
                 records = _infer_request_to_records(payload) if is_infer_request else _payload_to_records(payload)
+                check_records(records, self._model.config)
+            except InvalidRecords as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             except (AttributeError, KeyError, TypeError, ValueError) as exc:
                 raise HTTPException(status_code=400, detail="Invalid or oversized prediction batch.") from exc
 
-            columns = {name for record in records for name in record}
-            if error := json_media_error(self._model.config, columns):
-                raise HTTPException(status_code=400, detail=error)
             try:
                 preds, _ = self._model.predict(dataset=pd.DataFrame(records))
             except Exception as exc:
@@ -147,8 +147,12 @@ def _infer_request_to_records(request: Any) -> list[dict]:
     """Reads the rows of the `kserve.InferRequest` that KServe makes of v2 HTTP and gRPC requests."""
     inputs = []
     for infer_input in request.inputs:
-        if infer_input.shape:
-            check_batch_rows(infer_input.shape[0])
+        shape = infer_input.shape
+        if shape:
+            check_batch_rows(shape[0])
+            # With a dimension of zero, a tensor without values can have others of any size.
+            if min(shape) < 1:
+                raise ValueError(f"Expected positive dimensions, found the shape {shape}.")
         if infer_input.datatype == "BYTES":
             values = [value.decode("utf-8") if isinstance(value, bytes) else value for value in infer_input.data]
         else:

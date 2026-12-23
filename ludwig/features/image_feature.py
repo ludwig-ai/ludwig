@@ -51,7 +51,7 @@ from ludwig.constants import (
     TYPE,
     WIDTH,
 )
-from ludwig.data.lazy_utils import resolve_lazy_cache_dir
+from ludwig.data.lazy_utils import cache_media_file, resolve_lazy_cache_dir
 from ludwig.encoders.base import Encoder
 from ludwig.encoders.image.torchvision import TVModelVariant
 from ludwig.features.base_feature import (
@@ -153,9 +153,9 @@ def _cache_image_column_to_disk(
 
     Entries that already have an accessible on-disk path (PIL ``.filename`` or
     dict ``"path"``) are reused without copying.  All other entries (in-memory
-    PIL Images, raw bytes, or numpy arrays) are saved as PNG files.  Files
-    that already exist in *cache_dir* are not overwritten (idempotent
-    behaviour), which makes re-runs after a crash safe.
+    PIL Images, raw bytes, or numpy arrays) are saved as PNG files, whose
+    names are made of their contents.  Files that already exist in *cache_dir*
+    are not written again.
 
     Parameters
     ----------
@@ -208,6 +208,8 @@ def _cache_image_column_to_disk(
             # Handle (C, H, W) → (H, W, C) for RGB
             if entry.ndim == 3 and entry.shape[0] in (1, 3, 4):
                 entry = np.transpose(entry, (1, 2, 0))
+            if entry.ndim == 3 and entry.shape[-1] == 1:
+                entry = entry[..., 0]  # PIL has no channel dimension for grayscale images
             pil_img = PILImage.fromarray(entry.astype(np.uint8))
         elif isinstance(entry, dict):
             # HuggingFace Image column format: {"bytes": <bytes>, "path": <str|None>}
@@ -231,6 +233,8 @@ def _cache_image_column_to_disk(
                     # Handle (C, H, W) → (H, W, C) for colour tensors
                     if arr.ndim == 3 and arr.shape[0] in (1, 3, 4):
                         arr = np.transpose(arr, (1, 2, 0))
+                    if arr.ndim == 3 and arr.shape[-1] == 1:
+                        arr = arr[..., 0]
                     pil_img = PILImage.fromarray(arr.astype(np.uint8))
                 else:
                     raise TypeError
@@ -241,10 +245,9 @@ def _cache_image_column_to_disk(
                     "Expected PIL.Image, bytes, numpy.ndarray, torch.Tensor, or dict."
                 )
 
-        dest_path = str(cache_dir / f"{feature_name}_{idx:08d}.png")
-        if not os.path.isfile(dest_path):
-            pil_img.save(dest_path, format="PNG")
-        paths.append(dest_path)
+        palette = pil_img.getpalette()
+        contents = [pil_img.mode.encode(), repr(pil_img.size).encode(), repr(palette).encode(), pil_img.tobytes()]
+        paths.append(cache_media_file(cache_dir, feature_name, contents, ".png", partial(pil_img.save, format="PNG")))
 
     return paths
 

@@ -34,7 +34,7 @@ from ludwig import serve
 from ludwig.api import LudwigModel
 from ludwig.constants import BATCH_SIZE, DECODER, TRAINER
 from ludwig.serve import server
-from ludwig.utils import serving_media
+from ludwig.utils import serving_limits, serving_media
 from ludwig.utils.data_utils import read_csv
 from tests.integration_tests.utils import (
     audio_feature,
@@ -347,10 +347,11 @@ def _wav_bytes(samples: torch.Tensor, sampling_rate: int = 16000) -> bytes:
     return file.getvalue()
 
 
-def _media_model(feature_type, *, name="media"):
+def _media_model(feature_type, *, name="media", **preprocessing):
+    feature = {"name": name, "column": "media", "type": feature_type, "preprocessing": preprocessing}
     return Mock(
         config={
-            "input_features": [{"name": name, "column": "media", "type": feature_type}],
+            "input_features": [feature],
             "output_features": [],
         }
     )
@@ -412,7 +413,7 @@ def test_batch_resolves_uploads_only_in_media_columns():
 @pytest.mark.parametrize("limit", ["request", "upload", "pixels"])
 def test_serving_enforces_media_limits(endpoint, limit, monkeypatch):
     if limit == "request":
-        monkeypatch.setattr(serve, "MAX_REQUEST_BYTES", 64)
+        monkeypatch.setattr(serving_limits, "MAX_REQUEST_BYTES", 64)
     elif limit == "upload":
         monkeypatch.setattr(serve, "MAX_UPLOAD_BYTES", 32)
     else:
@@ -435,7 +436,7 @@ def test_serving_enforces_media_limits(endpoint, limit, monkeypatch):
 
 
 def test_serving_limits_streamed_form_without_content_length(monkeypatch):
-    monkeypatch.setattr(serve, "MAX_REQUEST_BYTES", 12)
+    monkeypatch.setattr(serving_limits, "MAX_REQUEST_BYTES", 12)
     model = _media_model("image")
     response = TestClient(server(model)).post(
         "/predict",
@@ -507,13 +508,49 @@ def test_long_audio_is_rejected(limit, monkeypatch):
     model.predict.assert_not_called()
 
 
-@pytest.mark.parametrize("sampling_rate", [1, 47999, 400000])
+@pytest.mark.parametrize("sampling_rate", [1, 47999, 383975, 400000])
 def test_unusual_sampling_rates_are_rejected(sampling_rate):
-    model = _media_model("audio")
+    model = _media_model("audio", sampling_rate_in_hz=48000)
     response = _post_batch(model, ["a.wav"], {"a.wav": _wav_bytes(torch.zeros(1, 1600), sampling_rate)})
     assert response.status_code == 400
     assert "sampling rate" in response.json()["error"]
     model.predict.assert_not_called()
+
+
+@pytest.mark.parametrize("sampling_rate, target", [(5512, 16000), (22255, 16000), (44100, 48000), (47999, None)])
+def test_other_sampling_rates_are_accepted(sampling_rate, target):
+    model = _answering(_media_model("audio", sampling_rate_in_hz=target))
+    uploads = {"a.wav": _wav_bytes(torch.zeros(1, 1600), sampling_rate)}
+    assert _post_batch(model, ["a.wav"], uploads).status_code == 200
+
+
+def test_work_to_convert_sampling_rates_is_limited(monkeypatch):
+    monkeypatch.setattr(serving_media, "MAX_BATCH_FILTER_COEFFICIENTS", 2 * 160 * 147)
+    model = _answering(_media_model("audio", sampling_rate_in_hz=48000))
+    uploads = {"a.wav": _wav_bytes(torch.zeros(1, 1600), 44100)}
+    assert _post_batch(model, ["a.wav"] * 2, uploads).status_code == 200
+    assert _post_batch(model, ["a.wav"] * 3, uploads).status_code == 413
+
+
+@pytest.mark.parametrize(
+    "start, is_audio",
+    [
+        (b"\xff\xfb\x90", True),  # MP3
+        (bytes(500) + b"\xff\xfb\x90", True),
+        (b"\xff\xf1\x50", True),  # AAC
+        (b"\x00\x00\x00\x20ftypM4A ", True),
+        (b".snd\x00\x00\x00\x18", True),
+        ((b"\x47" + bytes(187)) * 3, True),
+        (b"\xff\xe0\n", False),
+        (b"s=abftypjp2 ", False),
+        (b"\x47" + bytes(600), False),
+        (b"", False),
+    ],
+)
+def test_audio_containers(start, is_audio):
+    assert serving_media._is_audio_container(start) == is_audio
+    # FFmpeg finds descriptions of network streams behind other contents.
+    assert not serving_media._is_audio_container(start + b"\nv=0\nc=IN IP4 127.0.0.1\nm=audio 9 RTP/AVP 0\n")
 
 
 @pytest.mark.parametrize("filename", ["a.wav", "a.m3u8"])
@@ -549,9 +586,109 @@ def test_audio_uploads_keep_their_samples(container, tmp_path):
 
     with ExitStack() as files:
         upload = UploadFile(io.BytesIO(path.read_bytes()), filename="x")
-        converted, _ = serve._read_media_upload(upload, "audio", files, serving_media.MediaBudget())
+        converted, _ = serve._read_media_upload(upload, serve._Input("audio"), files, serving_media.MediaBudget())
         samples, sampling_rate = torchaudio.load(converted)
 
     assert sampling_rate == expected_rate
     torch.testing.assert_close(samples, expected, atol=0, rtol=0)
     assert not os.path.exists(converted)
+
+
+def _png_bytes(color, mode="RGB", size=(16, 16)) -> bytes:
+    file = io.BytesIO()
+    Image.new(mode, size, color).save(file, format="PNG")
+    return file.getvalue()
+
+
+@pytest.mark.parametrize("mode, color", [("L", 7), ("LA", (7, 9)), ("RGB", (1, 2, 3)), ("RGBA", (1, 2, 3, 4))])
+def test_image_uploads_keep_their_pixels(mode, color):
+    seen = []
+
+    def predict(dataset):
+        seen.extend(Image.open(path).copy() for path in dataset["media"])
+        return pd.DataFrame({"result": [1]}), None
+
+    model = _media_model("image")
+    model.predict.side_effect = predict
+    assert _post_batch(model, ["a"], {"a": _png_bytes(color, mode)}).status_code == 200
+    assert (seen[0].mode, seen[0].getpixel((3, 5))) == (mode, color)
+
+
+def test_photos_with_added_pictures_are_accepted():
+    file = io.BytesIO()
+    pictures = [Image.new("RGB", (8, 8), color) for color in ("red", "blue")]
+    pictures[0].save(file, format="MPO", save_all=True, append_images=pictures[1:])
+    model = _answering(_media_model("image"))
+    assert _post_batch(model, ["a.jpg"], {"a.jpg": file.getvalue()}).status_code == 200
+
+
+@pytest.mark.parametrize("mode", ["lazy", "lazy_cached", "eager"])
+def test_each_upload_gets_its_own_answer(mode, tmp_path, monkeypatch):
+    """The first image that a server got used to be the input of all following predictions."""
+    monkeypatch.setattr("ludwig.data.lazy_utils.get_default_lazy_cache_dir", lambda: tmp_path)
+    colors = {"red": (255, 0, 0), "blue": (0, 0, 255)}
+    rows = []
+    for index in range(40):
+        color = "red" if index % 2 else "blue"
+        path = tmp_path / f"{index}.png"
+        path.write_bytes(_png_bytes(colors[color]))
+        rows.append({"photo": str(path), "color": color})
+    preprocessing = {"height": 16, "width": 16, "num_channels": 3, "mode": mode}
+    config = {
+        "input_features": [
+            {
+                "name": "photo",
+                "type": "image",
+                "encoder": {"type": "stacked_cnn", "output_size": 8},
+                "preprocessing": preprocessing,
+            }
+        ],
+        "output_features": [{"name": "color", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 16},
+    }
+    model = LudwigModel(config, backend=LocalTestBackend())
+    model.train(dataset=pd.DataFrame(rows), skip_save_processed_input=True, output_directory=str(tmp_path / "results"))
+    files_after_training = set(tmp_path.rglob("*"))
+    client = TestClient(server(model))
+
+    def predict(color):
+        response = client.post("/predict", files={"photo": ("a.png", _png_bytes(colors[color]), "image/png")})
+        return response.json()["color_probabilities"]
+
+    def predict_from_path(color):
+        predictions, _ = model.predict(dataset=pd.DataFrame(rows).query("color == @color").head(1))
+        return predictions["color_probabilities"].iloc[0]
+
+    answers = {color: predict(color) for color in ("red", "blue")}
+    assert answers["red"] != answers["blue"]
+    for color, answer in answers.items():
+        np.testing.assert_allclose(answer, predict_from_path(color), rtol=1e-5)
+    assert set(tmp_path.rglob("*")) == files_after_training  # uploads do not stay on the disk
+
+
+def test_models_that_use_a_media_column_twice_are_refused():
+    """The last feature decided how a column was read, so the server opened the path or URL that a client sent."""
+    model = _media_model("image")
+    model.config["input_features"].append({"name": "kind", "column": "media", "type": "category"})
+    with pytest.raises(ValueError, match="'media' is the input of features of different types"):
+        server(model)
+
+
+@pytest.mark.parametrize(
+    "dataset",
+    [
+        {"columns": ["x"], "data": {"x": [1] * 5}},
+        {"columns": ["x"], "data": [1, 2]},
+        {"columns": ["x"], "data": [[1, 2]]},
+        {"columns": ["x"], "data": [[1]], "index": [1, 2]},
+        {"columns": "x", "data": [[1]]},
+        [],
+        None,
+    ],
+)
+def test_batches_have_to_be_tables(dataset):
+    """An object of columns got around the limit on rows."""
+    model = Mock(config={"input_features": [{"name": "x", "column": "x", "type": "number"}], "output_features": []})
+    data = {"dataset": json.dumps(dataset)} if dataset is not None else {"other": "1"}
+    assert TestClient(server(model)).post("/batch_predict", data=data).status_code == 400
+    model.predict.assert_not_called()

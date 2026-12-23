@@ -1919,6 +1919,13 @@ def preprocess_for_prediction(
         "output_features": output_features + (preference_features if include_outputs else []),
     }
 
+    # The decoded media only speed up the following epochs of a training. Here they would stay on the disk for nothing.
+    training_set_metadata = {
+        name: {**metadata, "mode": "lazy"}
+        if isinstance(metadata, dict) and metadata.get("mode") == "lazy_cached"
+        else metadata
+        for name, metadata in training_set_metadata.items()
+    }
     with backend.storage.cache.use_credentials() if cached else contextlib.nullcontext():
         dataset = backend.dataset_manager.create(
             dataset,

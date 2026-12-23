@@ -23,7 +23,7 @@ class InferRequest:
                 name=name,
                 shape=list(np.shape(data)),
                 datatype="FP32" if isinstance(data, np.ndarray) else "BYTES",
-                data=data,
+                data=data.ravel().tolist() if isinstance(data, np.ndarray) else data,
                 as_numpy=lambda data=data: data,
             )
             for name, data in inputs
@@ -122,6 +122,7 @@ def test_kserve_infer_request(predictor, from_grpc):
     "payload",
     [
         InferRequest(("x", np.ones(3))),
+        InferRequest(("x", np.ones((1, 10**7, 0)))),
         InferRequest(),
         {"instances": [{"x": 1}] * 3},
         [1, 2],

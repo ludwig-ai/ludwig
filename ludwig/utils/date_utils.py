@@ -23,6 +23,8 @@ from ludwig.api_annotations import DeveloperAPI
 MAX_TIMESTAMP_S = 1e10
 # 0001-01-01, which some systems store if there is no date. Its value in seconds would be taken for milliseconds.
 EMPTY_DATE_S = -62135596800
+# Parsing takes quadratic time, and written dates are much shorter.
+MAX_DATE_LENGTH = 256
 
 
 @DeveloperAPI
@@ -55,6 +57,8 @@ def parse_datetime(timestamp: float | int | str) -> datetime:
     Returns:
         A datetime representation of `timestamp`.
     """
+    if isinstance(timestamp, str) and len(timestamp) > MAX_DATE_LENGTH:
+        raise ValueError(f"A date has up to {MAX_DATE_LENGTH} characters, found {len(timestamp)}.")
     try:
         dt = parse(timestamp)
     except (OverflowError, ParserError, TypeError):

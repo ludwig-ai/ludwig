@@ -16,7 +16,9 @@ means:
 
 from __future__ import annotations
 
+import hashlib
 import os
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -254,6 +256,46 @@ def is_lazy_column(col) -> bool:
 def is_cached_lazy_column(col) -> bool:
     """Return True if *col* is a ``CachedLazyColumn`` instance."""
     return isinstance(col, CachedLazyColumn)
+
+
+def cache_media_file(
+    cache_dir: Path, feature_name: str, contents: list[bytes], suffix: str, write: Callable[[str], object]
+) -> str:
+    """Write a media file to the cache, under a name made of its contents, unless it is there already.
+
+    Names must not depend on the position in the dataset: another dataset with a feature of the same name would then
+    get the files of the first one.
+
+    Args:
+        cache_dir: Existing directory of the feature.
+        feature_name: Prefix of the file name.
+        contents: What identifies the file, such as its samples and their shape.
+        suffix: Extension of the file.
+        write: Writes the file to the path it is given.
+
+    Returns:
+        The path of the file.
+
+    Example:
+        >>> cache_media_file(cache_dir, "photo", [image.tobytes()], ".png", image.save)  # doctest: +SKIP
+        '/home/user/.cache/ludwig/lazy_media/photo/photo_3f0a.png'
+    """
+    digest = hashlib.sha256()
+    for part in contents:
+        digest.update(len(part).to_bytes(8, "big"))
+        digest.update(part)
+    path = cache_dir / f"{feature_name}_{digest.hexdigest()[:40]}{suffix}"
+    if not path.is_file():
+        # A process that stops while it writes must not leave half a file under the final name.
+        descriptor, temporary_path = tempfile.mkstemp(dir=cache_dir, suffix=suffix)
+        os.close(descriptor)
+        try:
+            write(temporary_path)
+            os.replace(temporary_path, path)
+        except BaseException:
+            os.unlink(temporary_path)
+            raise
+    return str(path)
 
 
 def get_default_lazy_cache_dir() -> Path:

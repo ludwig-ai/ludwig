@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import logging
 import os
 from collections.abc import Iterable
@@ -35,6 +37,7 @@ from ludwig.distributed import DistributedStrategy
 from ludwig.features.base_feature import BaseFeature
 from ludwig.utils.dataframe_utils import from_numpy_dataset, to_numpy_dataset, to_scalar_df
 from ludwig.utils.defaults import default_random_seed
+from ludwig.utils.fs_utils import has_remote_protocol
 from ludwig.utils.misc_utils import get_proc_features
 
 if TYPE_CHECKING:
@@ -124,6 +127,17 @@ def _load_dataset(dataset):
     return dataset
 
 
+def _get_file_version(path: object) -> tuple[int, int] | None:
+    """Return the modification time and size of a local file, or None for anything else."""
+    if not isinstance(path, str) or has_remote_protocol(path):
+        return None
+    try:
+        status = os.stat(path)
+    except OSError:  # such files are replaced by a default when they are decoded
+        return None
+    return status.st_mtime_ns, status.st_size
+
+
 class PandasDataset(Dataset):
     def __init__(self, dataset, features, data_cache_fp, training_set_metadata=None):
         self.features = features
@@ -166,14 +180,20 @@ class PandasDataset(Dataset):
 
         self.size = len(list(self.dataset.values())[0])
 
-    def _decoded_cache_path(self, proc_col: str, n: int, sample_shape: tuple) -> str:
+    def _decoded_cache_path(self, proc_col: str, paths: np.ndarray, sample_shape: tuple, decode_params: dict) -> str:
         """Return the path for the decoded numpy memmap file for a given column.
+
+        The name depends on the media files, their versions and how they are decoded, because the splits of a dataset and
+        other datasets can have the same feature and number of rows.
 
         Placed next to the Parquet cache when ``data_cache_fp`` is set, otherwise
         falls back to ``~/.cache/ludwig/lazy_media/``.
         """
         flat_shape = "_".join(str(d) for d in sample_shape)
-        fname = f"{proc_col}_decoded_n{n}_{flat_shape}_f32.npy"
+        digest = hashlib.sha256(json.dumps(decode_params, sort_keys=True, default=str).encode())
+        for path in paths:
+            digest.update(repr((path, _get_file_version(path))).encode())
+        fname = f"{proc_col}_decoded_n{len(paths)}_{flat_shape}_{digest.hexdigest()[:16]}_f32.npy"
         if self.data_cache_fp:
             return os.path.join(os.path.dirname(self.data_cache_fp), fname)
         from ludwig.data.lazy_utils import get_default_lazy_cache_dir
@@ -224,7 +244,7 @@ class PandasDataset(Dataset):
                 if mode == "lazy_cached":
                     # decode_fn returns (max_length, feature_dim) — match that order.
                     sample_shape = (p["max_length"], p["feature_dim"])
-                    cache_path = self._decoded_cache_path(proc_col, len(paths), sample_shape)
+                    cache_path = self._decoded_cache_path(proc_col, paths, sample_shape, p)
                     self.dataset[proc_col] = CachedLazyColumn(
                         paths, decode_fn, cache_path, sample_shape, max_workers=_audio_workers
                     )
@@ -254,7 +274,7 @@ class PandasDataset(Dataset):
 
                 if mode == "lazy_cached":
                     sample_shape = tuple(p["default_image_shape"])
-                    cache_path = self._decoded_cache_path(proc_col, len(paths), sample_shape)
+                    cache_path = self._decoded_cache_path(proc_col, paths, sample_shape, p)
                     self.dataset[proc_col] = CachedLazyColumn(paths, decode_fn, cache_path, sample_shape)
                 else:
                     self.dataset[proc_col] = LazyColumn(paths, decode_fn)

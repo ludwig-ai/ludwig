@@ -161,6 +161,52 @@ class TestCacheAudioToDisk:
             _cache_audio_column_to_disk(["not_a_dict_or_tensor"], tmp_path, "audio")
 
 
+def _constant_image(value):
+    return np.full((8, 8, 3), value, dtype=np.uint8)
+
+
+def _constant_audio(value):
+    return {"array": np.full(4_000, value, dtype=np.float32), "sampling_rate": 16_000}
+
+
+@pytest.mark.parametrize("media", ["image", "audio"])
+def test_other_datasets_do_not_get_the_files_of_the_first_one(media: str, tmp_path: Path) -> None:
+    """Files used to be named by position, so a second dataset with the same feature got the media of the first one."""
+    from ludwig.features.audio_feature import _cache_audio_column_to_disk
+    from ludwig.features.image_feature import _cache_image_column_to_disk
+
+    make, cache = {
+        "image": (_constant_image, _cache_image_column_to_disk),
+        "audio": (_constant_audio, _cache_audio_column_to_disk),
+    }[media]
+    first, second = (cache([make(value) for value in values], tmp_path, "x") for values in ((0, 1), (1, 0.5)))
+    assert first[1] == second[0]
+    assert len({*first, *second}) == len(list(tmp_path.iterdir())) == (3 if media == "audio" else 2)
+
+
+@pytest.mark.parametrize("change", ["nothing", "paths", "contents", "parameters"])
+def test_decoded_media_are_only_reused_for_the_same_files(change: str, tmp_path: Path) -> None:
+    """The splits of a dataset with the same number of rows used to share their decoded media."""
+    from ludwig.data.dataset.pandas import PandasDataset
+
+    paths = [str(tmp_path / name) for name in ("a.png", "b.png")]
+    for path in paths:
+        Path(path).write_bytes(b"1")
+    dataset = PandasDataset.__new__(PandasDataset)
+    dataset.data_cache_fp = str(tmp_path / "training.parquet")
+
+    def get_path(paths, **params):
+        return dataset._decoded_cache_path("photo", np.array(paths, dtype=object), (3, 8, 8), params)
+
+    before = get_path(paths, resize_method="crop")
+    if change == "contents":
+        Path(paths[0]).write_bytes(b"22")
+    after = get_path(
+        paths[::-1] if change == "paths" else paths, resize_method="pad" if change == "parameters" else "crop"
+    )
+    assert (before == after) == (change == "nothing")
+
+
 # ---------------------------------------------------------------------------
 # Image caching tests
 # ---------------------------------------------------------------------------
