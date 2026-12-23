@@ -32,6 +32,7 @@ calls ``sync_context()`` again it raises::
 See ``test_double_sync_raises`` below for a regression test that pins this behaviour.
 """
 
+import math
 from unittest.mock import patch
 
 import pytest
@@ -39,9 +40,11 @@ import torch
 import torch.distributed
 from torchmetrics.utilities.exceptions import TorchMetricsUserError
 
+from ludwig.constants import IGNORE_INDEX_TOKEN_ID, LOGITS, PROBABILITIES
 from ludwig.distributed import init_dist_strategy
 from ludwig.modules import metric_modules
 from ludwig.modules.metric_modules import RMSEMetric
+from ludwig.modules.metric_registry import get_metric_tensor_input
 from ludwig.schema.features.loss.loss import (
     BWCEWLossConfig,
     SigmoidCrossEntropyLossConfig,
@@ -168,6 +171,55 @@ def test_token_accuracy_metric(preds: torch.Tensor, target: torch.Tensor, output
     with metric.sync_context():
         metric.update(preds, target)
         assert torch.allclose(metric.compute(), output)
+
+
+@pytest.mark.parametrize("name, shift", [("perplexity", 0), ("next_token_perplexity", 1)])
+def test_perplexity_is_exp_of_cross_entropy(name: str, shift: int):
+    torch.manual_seed(0)
+    logits = 5 * torch.randn(4, 9, 50)
+    target = torch.randint(1, 50, (4, 9))
+    # The output feature passes each metric the tensor it was registered with.
+    predictions = {LOGITS: logits, PROBABILITIES: torch.softmax(logits, -1)}
+    metric = metric_modules.get_metric_cls(name)()
+    metric.update(predictions[get_metric_tensor_input(name)], target)
+    cross_entropy = torch.nn.functional.cross_entropy(logits[:, : 9 - shift].flatten(0, 1), target[:, shift:].flatten())
+    assert metric.compute().item() == pytest.approx(cross_entropy.exp().item(), rel=1e-3)
+
+
+@pytest.mark.parametrize("name, shift", [("perplexity", 0), ("next_token_perplexity", 1)])
+def test_perplexity_of_several_batches_is_exp_of_mean_loss(name: str, shift: int):
+    torch.manual_seed(0)
+    metric = metric_modules.get_metric_cls(name)()
+    losses = []
+    for scale in (1, 5, 10):
+        logits = scale * torch.randn(4, 9, 50)
+        target = torch.randint(1, 50, (4, 9))
+        metric.update(logits, target)
+        losses.append(
+            torch.nn.functional.cross_entropy(logits[:, : 9 - shift].flatten(0, 1), target[:, shift:].flatten())
+        )
+    assert metric.compute().item() == pytest.approx(torch.stack(losses).mean().exp().item(), rel=1e-3)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("name", ["perplexity", "next_token_perplexity"])
+def test_perplexity_of_confident_mistakes_is_finite(name: str, dtype: torch.dtype):
+    logits = torch.zeros(1, 4, 50, dtype=dtype)
+    logits[..., 0] = 120
+    metric = metric_modules.get_metric_cls(name)()
+    metric.update(logits, torch.ones(1, 4, dtype=torch.long))
+    assert metric.compute().item() == pytest.approx(math.exp(120), rel=1e-3)
+
+
+def test_perplexity_ignores_masked_targets():
+    torch.manual_seed(0)
+    logits = torch.randn(2, 6, 10)
+    target = torch.randint(1, 10, (2, 6))
+    target[:, 4:] = IGNORE_INDEX_TOKEN_ID
+    metric = metric_modules.get_metric_cls("perplexity")()
+    metric.update(logits, target)
+    expected = torch.nn.functional.cross_entropy(logits[:, :4].flatten(0, 1), target[:, :4].flatten()).exp()
+    assert metric.compute().item() == pytest.approx(expected.item(), rel=1e-3)
 
 
 def test_sequence_accuracy_metric():
