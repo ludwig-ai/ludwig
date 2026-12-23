@@ -21,6 +21,7 @@ from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM, Pr
 from ludwig.api import LudwigModel
 from ludwig.constants import IGNORE_INDEX_TOKEN_ID
 from ludwig.data.preprocessing import preprocess_for_prediction
+from ludwig.models.llm import LLM
 from ludwig.modules.dpo_loss import compute_token_log_probs
 from ludwig.trainers.trainer import Trainer
 from ludwig.trainers.trainer_dpo import AlignmentTrainer, DPOTrainer, KTOTrainer
@@ -372,6 +373,84 @@ def test_evaluate_reports_the_metrics_of_training(tmp_path, base_model_path, tra
     assert all(torch.equal(evaluated_weights[name], weight) for name, weight in weights.items())
     loaded = LudwigModel.load(str(next(tmp_path.glob("*/model"))), backend={"type": "local"})
     _evaluate_like_training(loaded, dataset, train_stats, response_column)
+
+
+def _continue_training(path: str, dataset: pd.DataFrame, output_directory) -> tuple[LudwigModel, object, str]:
+    model = LudwigModel.load(path, backend={"type": "local"})
+    train_stats, _, run_directory = model.train(
+        dataset=dataset, output_directory=str(output_directory), skip_save_processed_input=True
+    )
+    return model, train_stats, run_directory
+
+
+@pytest.mark.parametrize("adapter", ["merged", "full"])
+@pytest.mark.parametrize("trainer_type", ["dpo", "kto"])
+def test_evaluate_uses_the_reference_of_continued_training(tmp_path, base_model_path, trainer_type, adapter):
+    """The reference is the model that the last training started from, which is no longer the base model."""
+    adapter_config = (
+        {**ADAPTER, "postprocessor": {"merge_adapter_into_base_model": True}} if adapter == "merged" else None
+    )
+    config = _config(
+        base_model_path, trainer_type, adapter_config, train_steps=4, steps_per_checkpoint=4, eval_batch_size=4
+    )
+    config["generation"] = {"max_new_tokens": 2}
+    dataset = _dataset(trainer_type, True)
+    _train(config, dataset, tmp_path / "first")
+    model, train_stats, _ = _continue_training(
+        str(next((tmp_path / "first").glob("*/model"))), dataset, tmp_path / "second"
+    )
+    response_column = config["output_features"][0]["name"]
+
+    _evaluate_like_training(model, dataset, train_stats, response_column)
+
+    model.save(str(tmp_path / "copy"))
+    for path in (next((tmp_path / "second").glob("*/model")), tmp_path / "copy"):
+        loaded = LudwigModel.load(str(path), backend={"type": "local"})
+        _evaluate_like_training(loaded, dataset, train_stats, response_column)
+
+
+def test_models_trained_from_the_base_model_do_not_store_it(tmp_path, base_model_path):
+    config = _config(base_model_path, "dpo", adapter=None, train_steps=2)
+    model, _ = _train(config, _pairs(True), tmp_path)
+    assert not list(tmp_path.glob("**/starting_weights"))
+
+    # Saving over a model that had other starting weights must not leave them there.
+    (tmp_path / "saved" / "starting_weights").mkdir(parents=True)
+    model.save(str(tmp_path / "saved"))
+    assert not (tmp_path / "saved" / "starting_weights").exists()
+
+
+@pytest.mark.parametrize("trainer_type", ["finetune", "dpo"])
+def test_resumed_adapter_training_keeps_the_merged_weights_under_it(
+    tmp_path, base_model_path, trainer_type, monkeypatch
+):
+    """Checkpoints only hold the adapter, so the weights that an earlier adapter was merged into have to be restored."""
+    adapter = {**ADAPTER, "postprocessor": {"merge_adapter_into_base_model": True}}
+    config = _config(base_model_path, trainer_type, adapter, train_steps=6)
+    _train(config, _pairs(True), tmp_path / "first")
+    model, _, run_directory = _continue_training(
+        str(next((tmp_path / "first").glob("*/model"))), _pairs(True), tmp_path / "second"
+    )
+    trained = model.model.model.cpu().state_dict()
+
+    restore_starting_weights = LLM.restore_starting_weights
+    trainable = []
+
+    def record_trainable(llm):
+        parameters = dict(llm.model.named_parameters())
+        restore_starting_weights(llm)
+        restored = dict(llm.model.named_parameters())
+        assert all(restored[name] is parameter for name, parameter in parameters.items())
+        trainable.extend(name for name, parameter in restored.items() if parameter.requires_grad)
+
+    monkeypatch.setattr(LLM, "restore_starting_weights", record_trainable)
+    # All steps are done already, so resuming only restores the model.
+    resumed = LudwigModel(config, logging_level=logging.WARN)
+    resumed.train(dataset=_pairs(True), model_resume_path=run_directory, skip_save_processed_input=True)
+
+    assert trainable and all("lora_" in name for name in trainable)
+    for name, weight in resumed.model.model.cpu().state_dict().items():
+        assert torch.allclose(weight, trained[name], atol=1e-5), name
 
 
 @pytest.mark.parametrize("split", ["full", "test"])

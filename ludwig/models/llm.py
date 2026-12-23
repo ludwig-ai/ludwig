@@ -1,6 +1,9 @@
 import contextlib
+import copy
+import inspect
 import logging
 import os
+import shutil
 from typing import Any
 
 import numpy as np
@@ -9,7 +12,6 @@ from transformers import AutoConfig, GenerationConfig
 
 from ludwig.accounting.used_tokens import get_used_tokens_for_llm
 from ludwig.constants import (
-    IGNORE_INDEX_TOKEN_ID,
     LLM_ADAPTER_TRAINER_TYPES,
     LOGITS,
     MODEL_LLM,
@@ -19,8 +21,9 @@ from ludwig.constants import (
 )
 from ludwig.features.base_feature import NonPropertyModuleWrapper, OutputFeature
 from ludwig.features.text_feature import TextOutputFeature
-from ludwig.globals import MODEL_HYPERPARAMETERS_FILE_NAME, MODEL_WEIGHTS_FILE_NAME
+from ludwig.globals import MODEL_HYPERPARAMETERS_FILE_NAME, MODEL_WEIGHTS_FILE_NAME, STARTING_WEIGHTS_DIR_NAME
 from ludwig.models.base import BaseModel
+from ludwig.modules.metric_registry import get_metric_tensor_input
 from ludwig.modules.training_hooks import NEFTuneHook
 from ludwig.schema.features.base import BaseOutputFeatureConfig, FeatureCollection
 from ludwig.schema.model_types.llm import LLMModelConfig
@@ -28,18 +31,21 @@ from ludwig.utils.augmentation_utils import AugmentationPipelines
 from ludwig.utils.data_utils import clear_data_cache
 from ludwig.utils.llm_quantization_utils import convert_quantized_linear_to_linear
 from ludwig.utils.llm_utils import (
-    add_left_padding,
+    align_generated_ids_with_targets,
     generate_merged_ids,
+    generate_merged_ids_packed,
     get_context_len,
-    get_realigned_target_and_prediction_tensors_for_inference,
+    get_effective_generation_settings,
     initialize_adapter,
     load_pretrained_from_config,
-    pad_target_tensor_for_fine_tuning,
+    locate_targets,
     remove_left_padding,
+    shift_targets_to_logits,
     to_device,
 )
 from ludwig.utils.logging_utils import log_once
 from ludwig.utils.output_feature_utils import set_output_feature_tensor
+from ludwig.utils.sequence_packing import keeps_packed_sequences_apart
 from ludwig.utils.tokenizers import HFTokenizer
 from ludwig.utils.torch_utils import reg_loss
 
@@ -99,6 +105,11 @@ class LLM(BaseModel):
         self._random_seed = random_seed
         self._adapter_initialized = False
         self._is_adapter_merged = False
+        self._is_base_model_modified = False
+        self._is_packing_checked = False
+        # What training started from, if it was not the base model: in memory, or where it is saved.
+        self._starting_model = None
+        self._starting_weights_path = None
 
         self.model_name = self.config_obj.base_model
         self.model_config = AutoConfig.from_pretrained(
@@ -144,6 +155,8 @@ class LLM(BaseModel):
         # access to the joint model inputs (input_ids and target_ids) when computing metrics. In particular, the target
         # ids are needed to correctly compute next token softmax cross entropy loss.
         self.model_inputs = None
+        # The tokens of `model_inputs` that belong to a target, at the same positions, and -100 everywhere else.
+        self.model_targets = None
 
         # ================ Outputs ================
         self.output_feature_type = self.config_obj.output_features[0].type
@@ -185,7 +198,7 @@ class LLM(BaseModel):
         """Sets the generation config for the model."""
         # Save the original generation config so that we can reset it if/when we change it when self.generation gets is
         # dynamically mutated during 1-off predict calls after fine-tuning.
-        original_generation_config_dict = self.generation.to_dict()
+        original_generation_config_dict = self._generation_settings
         try:
             # no-op if generation_config is None
             if generation_config_dict is not None:
@@ -197,7 +210,8 @@ class LLM(BaseModel):
             self._set_generation_config(original_generation_config_dict)
 
     def _set_generation_config(self, new_generation_config_dict: dict[str, Any]):
-        self.generation = GenerationConfig(**new_generation_config_dict)
+        self._generation_settings = new_generation_config_dict
+        self.generation = GenerationConfig(**get_effective_generation_settings(new_generation_config_dict))
         # We need to manually set the pad_token_id to the tokenizer's pad_token_id for certain models like GPT and
         # CodeLlama to avoid getting an error. This workaround can be found here:
         # (https://github.com/huggingface/transformers/issues/25353#issuecomment-1669339754)
@@ -375,29 +389,34 @@ class LLM(BaseModel):
         input_ids, target_ids = self._unpack_inputs(inputs)
 
         # Generate merged input_id, target_id pairs for the model, and create corresponding attention masks.
-        # If packing is enabled, multiple sequences are packed into each batch entry with block-diagonal
-        # attention masks preventing cross-sequence attention (2-4x throughput improvement).
-        packing_enabled = (
-            hasattr(self.config_obj, "trainer")
-            and hasattr(self.config_obj.trainer, "packing")
-            and self.config_obj.trainer.packing
-            and self.training
-            and target_ids is not None
-        )
-        if packing_enabled:
-            from ludwig.utils.llm_utils import generate_merged_ids_packed
-
-            max_per_pack = getattr(self.config_obj.trainer, "packing_max_sequences_per_pack", 8)
-            self.model_inputs, self.attention_masks = generate_merged_ids_packed(
-                input_ids, target_ids, self.tokenizer, self.global_max_sequence_length, max_per_pack
+        # If packing is enabled, multiple sequences are packed into each batch entry. Then the position ids take the
+        # place of the attention mask.
+        model_kwargs = {}
+        if self.training and getattr(self.config_obj.trainer, "packing", False):
+            self._check_packing_support()
+            packed = generate_merged_ids_packed(
+                input_ids,
+                target_ids,
+                self.tokenizer,
+                self.global_max_sequence_length,
+                self.config_obj.trainer.packing_max_sequences_per_pack,
             )
+            self.model_inputs, self.model_targets = packed.input_ids, packed.target_ids
+            self.attention_masks = None
+            # Transformers only looks for several sequences per row if there is neither a mask nor a cache.
+            model_kwargs = {"position_ids": packed.position_ids, "use_cache": False}
         else:
             self.model_inputs, self.attention_masks = generate_merged_ids(
                 input_ids, target_ids, self.tokenizer, self.global_max_sequence_length
             )
+            self.model_targets = locate_targets(
+                self.model_inputs, input_ids, target_ids, self.tokenizer, self.global_max_sequence_length
+            )
 
         # TODO (jeffkinnison): Determine why the 8-bit `SCB` and `CB` matrices are deleted in the forward pass
-        model_outputs = self.model(input_ids=self.model_inputs, attention_mask=self.attention_masks).get(LOGITS)
+        model_outputs = self.model(
+            input_ids=self.model_inputs, attention_mask=self.attention_masks, **model_kwargs
+        ).get(LOGITS)
 
         if self.output_feature_type != TEXT:
             # Pass generated tokens through decoder after averaging the token probabilities
@@ -539,6 +558,7 @@ class LLM(BaseModel):
             # Without its adapter the model is a plain one again, so training it further needs a new adapter.
             self._adapter_initialized = False
             self._is_adapter_merged = True
+            self.mark_base_model_as_modified()
         else:
             raise ValueError("This operation requires an LLM model trained with a LoRA adapter.")
 
@@ -585,46 +605,72 @@ class LLM(BaseModel):
         """Returns the output ids for the text feature output."""
         return outputs[self.config_obj.output_features[0].name].type(torch.int32)
 
-    def update_metrics(self, targets, predictions):
-        """Updates the model's metrics given targets and predictions for zero- shot/few-shot."""
+    def update_generation_metrics(self, targets, predictions, next_token_predictions=None):
+        """Updates the metrics of a model that generated a response for every prompt.
+
+        Args:
+            targets: Output feature name -> left-padded token ids of the expected responses.
+            predictions: Output feature name -> output of ``generate``. Metrics like the token accuracy compare what was
+                generated with the expected response.
+            next_token_predictions: Output feature name -> output of ``forward`` for the same prompts and targets.
+                The loss and the perplexity need it: they measure how likely the model finds the expected response,
+                while the logits of ``predictions`` are conditioned on what the model generated instead. Not used for
+                other outputs than text.
+        """
         for of_name, of_obj in self.output_features.items():
-            if isinstance(of_obj, TextOutputFeature):
-                # Align the target length with the predictions length to enable text metric evaluation.
-                _targets, _predictions = get_realigned_target_and_prediction_tensors_for_inference(
-                    targets, predictions, of_name, self.tokenizer
-                )
-                of_obj.update_metrics(_targets[of_name], _predictions[of_name], self.tokenizer)
-            else:
+            if not isinstance(of_obj, TextOutputFeature):
                 of_obj.update_metrics(targets[of_name], predictions[of_name])
-
-        # HACK (Tim): get the device of the targets to transfer self.eval_loss_metric to the same device
-        target_device = list(targets.values())[0].device
-
-        eval_loss, additional_losses = self.eval_loss(targets, predictions)
-        self.eval_loss_metric = self.eval_loss_metric.to(target_device)
-        self.eval_loss_metric.update(eval_loss)
-        self.eval_additional_losses_metrics.update(additional_losses)
-
-    def update_metrics_finetune_llm(self, targets, predictions):
-        """Updates the model's metrics given targets and predictions for fine- tuning."""
-        _targets, _predictions = targets, predictions
-        for of_name, of_obj in self.output_features.items():
-            if isinstance(of_obj, TextOutputFeature):
-                # Update the target tensor to enable text metric evaluation. This pads the target tensor with -100s
-                # to match the prediction length and depends on how much of the target tensor was included in the
-                # forward pass.
-                _targets = self._update_target_tensor_for_finetuning(_targets, _predictions, of_name)
-                if isinstance(of_obj, TextOutputFeature):
-                    of_obj.update_metrics(_targets[of_name], _predictions[of_name], self.tokenizer)
-                else:
-                    of_obj.update_metrics(_targets[of_name], _predictions[of_name])
+                self._update_without_loss(predictions[of_name][LOGITS].device)
                 continue
 
-            of_obj.update_metrics(_targets[of_name], _predictions[of_name])
+            compares_logits = {name for name in of_obj.metric_names if get_metric_tensor_input(name) == LOGITS}
+            generated_ids, target_ids = align_generated_ids_with_targets(
+                predictions[of_name][PREDICTIONS], targets[of_name], self.tokenizer
+            )
+            of_obj.update_metrics(
+                target_ids, {PREDICTIONS: generated_ids}, self.tokenizer, set(of_obj.metric_names) - compares_logits
+            )
+            self._update_next_token_metrics(next_token_predictions, of_name, compares_logits)
 
-        eval_loss, additional_losses = self.eval_loss(_targets, _predictions)
-        self.eval_loss_metric.update(eval_loss)
-        self.eval_additional_losses_metrics.update(additional_losses)
+        self._update_additional_losses()
+
+    def update_metrics(self, targets, predictions):
+        """Updates the metrics given the targets and the output of ``forward`` for the prompts and these targets."""
+        for of_name, of_obj in self.output_features.items():
+            if isinstance(of_obj, TextOutputFeature):
+                self._update_next_token_metrics(predictions, of_name, set(of_obj.metric_names))
+            else:
+                of_obj.update_metrics(targets[of_name], predictions[of_name])
+                self._update_without_loss(predictions[of_name][LOGITS].device)
+
+        self._update_additional_losses()
+
+    def _update_next_token_metrics(self, predictions, of_name: str, metric_names: set[str]) -> None:
+        """Updates the loss of the model and the given metrics of a text feature from the output of ``forward``."""
+        of_obj = self.output_features[of_name]
+        target_ids = self.model_targets
+        next_target_ids = shift_targets_to_logits(target_ids)
+
+        shifting = {name for name in metric_names if of_obj.get_metric_function(name).shifts_targets}
+        of_obj.update_metrics(target_ids, predictions[of_name], self.tokenizer, shifting)
+        of_obj.update_metrics(next_target_ids, predictions[of_name], self.tokenizer, metric_names - shifting)
+
+        loss = of_obj.eval_loss(
+            target_ids if of_obj.eval_loss_metric.shifts_targets else next_target_ids, predictions[of_name]
+        )
+        self.eval_loss_metric = self.eval_loss_metric.to(loss.device)
+        self.eval_loss_metric.update(of_obj.loss.weight * loss)
+
+    def _update_without_loss(self, device: torch.device) -> None:
+        # HACK(geoffrey): we need a non-empty loss, so we just fill it with zeros
+        self.eval_loss_metric = self.eval_loss_metric.to(device)
+        self.eval_loss_metric.update(torch.tensor(0.0, device=device))
+
+    def _update_additional_losses(self) -> None:
+        additional_losses = self.losses()
+        self.eval_additional_losses_metrics.update(
+            torch.sum(torch.stack(additional_losses)) if additional_losses else 0
+        )
 
     def train_loss(
         self,
@@ -648,23 +694,18 @@ class LLM(BaseModel):
         train_loss = 0
         of_train_losses = {}
         for of_name, of_obj in self.output_features.items():
-            _targets, _predictions = targets, predictions
             if isinstance(of_obj, TextOutputFeature):
-                _predictions = {of_name: _predictions}
+                shifts_targets = getattr(of_obj.train_loss_function, "shifts_targets", False)
+                target_ids = self.model_targets if shifts_targets else shift_targets_to_logits(self.model_targets)
+                feature_predictions = predictions
+            else:
+                target_ids, feature_predictions = targets[of_name], predictions[of_name]
 
-                # Update the target tensor to enable text metric evaluation. This pads the target tensor with -100s
-                # to match the prediction length and depends on how much of the target tensor was included in the
-                # forward pass.
-                _targets = self._update_target_tensor_for_finetuning(_targets, _predictions, of_name)
+            named_predictions = {}
+            for key, tensor in feature_predictions.items():
+                set_output_feature_tensor(named_predictions, of_name, key, tensor)
 
-            # TODO(Arnav): Seems like doing this again and going between these format types in unnecessary, but
-            # refactor so that we don't have to do this at a later point.
-            predictions = {}
-            for key, _ in _predictions[of_name].items():
-                set_output_feature_tensor(predictions, of_name, key, _predictions[of_name][key])
-            _predictions = predictions
-
-            of_train_loss = of_obj.train_loss(_targets[of_name], _predictions, of_name)
+            of_train_loss = of_obj.train_loss(target_ids, named_predictions, of_name)
             train_loss += of_obj.loss.weight * of_train_loss
             of_train_losses[of_name] = of_train_loss
 
@@ -677,37 +718,6 @@ class LLM(BaseModel):
             train_loss += reg_loss(self, regularization_type, l1=regularization_lambda, l2=regularization_lambda)
 
         return train_loss, of_train_losses
-
-    def eval_loss(self, targets, predictions):
-        """Computes all evaluation losses for the model given targets and predictions.
-
-        Args:
-            targets: A dictionary of target names to target tensors.
-            predictions: A dictionary of output names to output tensors.
-
-        Returns:
-            A tuple of loss values for eval losses and additional losses.
-        """
-        eval_loss = 0
-        for of_name, of_obj in self.output_features.items():
-            if isinstance(of_obj, TextOutputFeature):
-                # Align the target length with the predictions length to enable text metric evaluation.
-                _targets, _predictions = get_realigned_target_and_prediction_tensors_for_inference(
-                    targets, predictions, of_name, self.tokenizer
-                )
-                of_eval_loss = of_obj.eval_loss(_targets[of_name], _predictions[of_name])
-            else:
-                # HACK(geoffrey): we need a non-empty loss, so we just fill it with zeros
-                of_eval_loss = torch.tensor(0.0).to(predictions[of_name][LOGITS].device)
-
-            eval_loss += of_obj.loss.weight * of_eval_loss
-
-        additional_loss = 0
-        additional_losses = self.losses()
-        if additional_losses:
-            additional_loss = torch.sum(torch.stack(additional_losses))  # other losses
-
-        return eval_loss, additional_loss
 
     def outputs_to_predictions(self, outputs: dict[str, torch.Tensor]) -> dict[str, dict[str, torch.Tensor]]:
         """Returns the model's predictions for each output feature."""
@@ -728,6 +738,7 @@ class LLM(BaseModel):
             # We initialize the model's generation configuration; otherwise, we get a validation error.
             self.model.generation_config = self.generation
             self.model.save_pretrained(weights_save_path)
+            self.save_starting_weights(save_path)
         else:
             logger.info("Skipped saving LLM without weight adjustments.")
 
@@ -774,6 +785,7 @@ class LLM(BaseModel):
         # tokenizer to HuggingFace Hub is to provide access to models fine-tuned and persisted to HuggingFace Hub
         # using Ludwig at a later time, with the ability to perform inference, independently of Ludwig itself.
         self.tokenizer.save_pretrained(weights_save_path)
+        self.save_starting_weights(save_path)
 
     def save_dequantized_base_model(self, save_path: str) -> None:
         """Upscales quantized weights of a model to fp16 and saves the result in a folder specified by save_path.
@@ -827,6 +839,7 @@ class LLM(BaseModel):
         """Loads the model from the given path."""
         weights_save_path = os.path.join(save_path, MODEL_WEIGHTS_FILE_NAME)
         is_trained = self.config_obj.trainer.type != "none"
+        self.find_starting_weights(save_path)
         if not os.path.exists(weights_save_path):
             if is_trained:
                 # Without this check, loading would look for the path on the Hugging Face Hub, again and again.
@@ -858,10 +871,12 @@ class LLM(BaseModel):
                 # so load as a regular pretrained model.
                 logger.info("Loading merged LoRA weights (no adapter_config.json found).")
                 self._is_adapter_merged = True
+                self.mark_base_model_as_modified()
                 self.model = load_pretrained_from_config(
                     self.config_obj, model_config=self.model_config, weights_save_path=weights_save_path
                 )
         elif is_trained:
+            self.mark_base_model_as_modified()
             self.model = load_pretrained_from_config(
                 self.config_obj, model_config=self.model_config, weights_save_path=weights_save_path
             )
@@ -940,20 +955,137 @@ class LLM(BaseModel):
             )
         return active
 
-    def load_base_model(self) -> torch.nn.Module:
-        """Loads the model that training started from again, for example to compare the trained model with it.
+    def _check_packing_support(self) -> None:
+        """Raises an error, before the first training step, if the model would mix the sequences of a packed row."""
+        if self._is_packing_checked:
+            return
+        base_model = self.model.get_base_model() if self.has_adapter else self.model
+        is_supported = "position_ids" in inspect.signature(base_model.forward).parameters
+        if is_supported:
+            was_training = self.model.training
+            self.model.eval()  # dropout would change the outputs too
+            with torch.no_grad():
+                is_supported = keeps_packed_sequences_apart(
+                    lambda token_ids, position_ids: (
+                        self.model(input_ids=token_ids, position_ids=position_ids, use_cache=False).logits
+                    ),
+                    next(self.model.parameters()).device,
+                )
+            self.model.train(was_training)
+        if not is_supported:
+            raise ValueError(
+                f"`trainer.packing` does not work with `{self.model_name}`: `{type(base_model).__name__}` does not keep "
+                "the sequences of a row apart. Set `trainer.packing` to false."
+            )
+        self._is_packing_checked = True
 
-        Returns:
-            The base model of the config, without adapter, on the device of this model.
+    def mark_base_model_as_modified(self) -> None:
+        """Records that the weights under any adapter are no longer those of the base model of the config."""
+        self._is_base_model_modified = True
+
+    def prepare_starting_weights(self, save_path: str | None = None) -> None:
+        """Keeps the weights that training starts from, unless they are those of the base model.
+
+        They are needed to compare the trained model with them, and to resume training of an adapter. The base model can
+        be loaded again at any time, so nothing is kept in the usual case.
+
+        Args:
+            save_path: Directory of the model to save them in. By default, they are kept in memory.
 
         Example:
-            >>> base_model = llm.load_base_model()
-            >>> logits = base_model(input_ids).logits
+            >>> llm.prepare_starting_weights("results/run/model")
         """
-        base_model = load_pretrained_from_config(self.config_obj, model_config=self.model_config)
-        if not self.config_obj.quantization:  # quantized models are placed when they are loaded
-            base_model = base_model.to(next(self.model.parameters()).device)
-        return base_model
+        self.discard_starting_weights()
+        if not self._is_base_model_modified:
+            return
+        # A second copy may not fit in the memory of the device. Quantized models cannot be moved, but are small.
+        device = next(self.model.parameters()).device
+        is_movable = not self.config_obj.quantization
+        if is_movable:
+            self.model.to("cpu")
+        starting_model = copy.deepcopy(self.model)
+        if is_movable:
+            self.model.to(device)
+        if self.has_adapter:
+            starting_model = starting_model.unload()
+        self._starting_model = NonPropertyModuleWrapper(starting_model.eval().requires_grad_(False))
+        if save_path:
+            self.save_starting_weights(save_path)
+            self._starting_model = None
+
+    def discard_starting_weights(self) -> None:
+        """Forgets what an earlier training started from."""
+        self._starting_model, self._starting_weights_path = None, None
+
+    def save_starting_weights(self, save_path: str) -> None:
+        """Saves the weights that training started from in the directory of a model, if they are not the base model's."""
+        path = os.path.join(save_path, STARTING_WEIGHTS_DIR_NAME)
+        if self._starting_model is not None:
+            self._starting_model.module.generation_config = self.generation
+            self._starting_model.module.save_pretrained(path)
+        elif self._starting_weights_path is None:
+            shutil.rmtree(path, ignore_errors=True)  # of another model that was saved here before
+            return
+        elif os.path.abspath(self._starting_weights_path) != os.path.abspath(path):
+            shutil.rmtree(path, ignore_errors=True)
+            shutil.copytree(self._starting_weights_path, path)
+        self._starting_weights_path = path
+
+    def find_starting_weights(self, save_path: str) -> bool:
+        """Uses the starting weights saved in the directory of a model, and returns whether there are any."""
+        path = os.path.join(save_path, STARTING_WEIGHTS_DIR_NAME)
+        self._starting_weights_path = path if os.path.isdir(path) else None
+        return self._starting_weights_path is not None
+
+    def load_starting_model(self) -> torch.nn.Module:
+        """Loads the model that training started from, for example to compare the trained model with it.
+
+        Returns:
+            The model without adapter, on the device of this model.
+
+        Example:
+            >>> starting_model = llm.load_starting_model()
+            >>> logits = starting_model(input_ids).logits
+        """
+        device = next(self.model.parameters()).device
+        if self._starting_model is not None:
+            starting_model = self._starting_model.module
+            return starting_model if self.config_obj.quantization else starting_model.to(device)
+        starting_model = load_pretrained_from_config(
+            self.config_obj, model_config=self.model_config, weights_save_path=self._starting_weights_path
+        )
+        quantization = self.config_obj.quantization
+        if quantization and quantization.backend == "torchao" and quantization.qat:
+            from ludwig.utils.quantization import prepare_qat_model
+
+            starting_model = prepare_qat_model(starting_model, quantization.mode)
+        if not quantization or quantization.backend == "torchao":  # bitsandbytes places models when it loads them
+            starting_model = starting_model.to(device)
+        return starting_model
+
+    @property
+    def has_starting_weights(self) -> bool:
+        """Whether training started from other weights than those of the base model, and they are available."""
+        return self._starting_model is not None or self._starting_weights_path is not None
+
+    def restore_starting_weights(self) -> None:
+        """Puts the saved starting weights under the adapter, in place, to resume its training.
+
+        Checkpoints only hold the weights that are trained.
+        """
+        layers = dict(self.model.get_base_model().named_modules())
+        for name, starting_parameter in self.load_starting_model().named_parameters():
+            layer_name, _, parameter_name = name.rpartition(".")
+            layer = layers[layer_name]
+            # Layers with an adapter hold the original one.
+            layer = getattr(layer, "base_layer", getattr(layer, "original_module", layer))
+            parameter = getattr(layer, parameter_name)
+            if type(parameter) is torch.nn.Parameter:
+                # Keep the parameter itself: it may be tied to another one, frozen, or known to the optimizer.
+                parameter.data = starting_parameter.data.to(parameter)
+            else:  # quantized parameters hold more than their data, and are always frozen
+                setattr(layer, parameter_name, starting_parameter.requires_grad_(False))
+        self.mark_base_model_as_modified()
 
     def get_args(self):
         """Returns init arguments for constructing this model."""
@@ -962,62 +1094,6 @@ class LLM(BaseModel):
             self.config_obj.output_features.to_list(),
             self._random_seed,
         )
-
-    def _update_target_tensor_for_finetuning(
-        self, targets: dict[str, torch.Tensor], predictions: dict[str, torch.Tensor], of_name: str
-    ) -> dict[str, torch.Tensor]:
-        """Update target tensor for fine-tuning.
-
-        This method removes left padding from target tensors, adds a eos token to the end of the target tensors,
-        and pads the target tensors with -100 to ensure equal length for loss computation. It then realigns the
-        target tensors with the prediction tensors.
-
-        Args:
-            targets (Dict[str, torch.Tensor]): A dictionary containing the target tensors.
-            predictions (Dict[str, torch.Tensor]): A dictionary containing the predicted tensors.
-            of_name (str): The name of the target tensor.
-
-        Returns:
-            Dict[str, torch.Tensor]: A dictionary containing the updated target tensors aligned with predictions.
-        """
-        # Remove left padding from target tensors since we also do this for the model's forward pass when we
-        # concatenate the input_ids with the target_ids. We also need to add the pad token to the end of the
-        # target tensors.
-        targets_without_padding = []
-        lengths = []
-
-        eos_token_tensor = torch.tensor([self.tokenizer.eos_token_id])
-        for target in targets[of_name]:
-            target = remove_left_padding(target, self.tokenizer)[0]
-            target = torch.cat([target, eos_token_tensor.to(device=target.device)], dim=-1).unsqueeze(0)
-            targets_without_padding.append(target)
-            lengths.append(target.shape[1])
-
-        # We need all target tensors to have the same length for the loss computation. We pad the target
-        # tensors with -100 since we want to negate all tokens that are not target_ids during the softmax
-        # cross entropy loss computation. This ensures that the loss is computed only for the target tokens.
-        max_length = max(lengths)
-        for i, target in enumerate(targets_without_padding):
-            targets_without_padding[i] = add_left_padding(
-                targets_without_padding[i][0],
-                max_length,
-                IGNORE_INDEX_TOKEN_ID,
-            )
-
-        targets[of_name] = torch.stack(targets_without_padding, dim=0).to(
-            dtype=targets[of_name].dtype,
-            device=targets[of_name].device,
-        )
-
-        # Re-align target tensors without padding to have equal length before realigning with the prediction
-        # tensors. Padding left with -100 to match the length of the target tensor masks the input ids during
-        # softmax cross entropy loss computation. This ensures that the loss is computed only for the target
-        # token IDs. Examples:
-        # BERTLMHead: https://github.com/huggingface/transformers/blob/v4.29.1/src/transformers/models/bert/modeling_bert.py#L1216-L1219
-        # GPTNeoForCausalLM: https://github.com/huggingface/transformers/blob/v4.29.1/src/transformers/models/gpt_neo/modeling_gpt_neo.py#L736
-        _targets = pad_target_tensor_for_fine_tuning(targets, predictions, self.model_inputs, of_name)
-
-        return _targets
 
     def _activate_forward_hooks(self):
         """Activates/registers forward hooks for the model."""

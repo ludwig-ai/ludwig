@@ -21,12 +21,15 @@ import asyncio
 import logging
 from typing import Any
 
-from ludwig.utils.serving_limits import run_bounded, WorkersBusy
+from ludwig.utils.serving_limits import (
+    check_batch_rows,
+    MAX_CONCURRENT_PREDICTIONS,
+    PREDICTION_TIMEOUT,
+    run_bounded,
+    WorkersBusy,
+)
 
 logger = logging.getLogger(__name__)
-
-MAX_BATCH_ROWS = 256
-PREDICTION_TIMEOUT = 30.0
 
 
 def _import_kserve():
@@ -49,7 +52,7 @@ def _build_model_class():
             self.model_path = model_path
             self.ready = False
             self._model = None
-            self._prediction_slots = asyncio.Semaphore(2)
+            self._prediction_slots = asyncio.Semaphore(MAX_CONCURRENT_PREDICTIONS)
 
         def load(self) -> bool:
             from ludwig.api import LudwigModel
@@ -81,7 +84,7 @@ def _build_model_class():
                     records = _v2_inputs_to_records(payload["inputs"])
                 else:
                     records = payload if isinstance(payload, list) else [payload]
-                    _check_batch_rows(len(records))
+                    check_batch_rows(len(records))
             except (KeyError, TypeError, ValueError) as exc:
                 raise HTTPException(status_code=400, detail="Invalid or oversized prediction batch.") from exc
 
@@ -129,16 +132,11 @@ def _v2_inputs_to_records(inputs: list[dict]) -> list[dict]:
     names = [inp["name"] for inp in inputs]
     datas = [inp["data"] for inp in inputs]
     lengths = [len(d) for d in datas]
-    _check_batch_rows(max(lengths))
+    check_batch_rows(max(lengths))
     if len(set(lengths)) != 1:
         raise ValueError(f"v2 inputs have inconsistent lengths: {dict(zip(names, lengths))}")
     n = lengths[0]
     return [{name: data[i] for name, data in zip(names, datas)} for i in range(n)]
-
-
-def _check_batch_rows(length: int) -> None:
-    if length > MAX_BATCH_ROWS:
-        raise ValueError(f"Prediction batch exceeds {MAX_BATCH_ROWS} rows.")
 
 
 def serve_ludwig_model(model_name: str, model_path: str, http_port: int = 8080) -> None:

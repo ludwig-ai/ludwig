@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import copy
 import logging
 import os
 import tempfile
-from typing import TYPE_CHECKING, Union
+from collections.abc import Sequence
+from typing import Any, TYPE_CHECKING, Union
 
 import torch
 import torch.nn.functional as F
@@ -17,7 +17,7 @@ except ImportError:
     BnbEmbedding = None
 from transformers import AutoModelForCausalLM, TextStreamer
 
-from ludwig.constants import IGNORE_INDEX_TOKEN_ID, LOGITS, PREDICTIONS, PROBABILITIES
+from ludwig.constants import IGNORE_INDEX_TOKEN_ID, PREDICTIONS
 from ludwig.schema.trainer import LLMTrainerConfig
 from ludwig.utils.error_handling_utils import default_retry
 from ludwig.utils.logging_utils import log_once
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
     from ludwig.schema.encoders.text_encoders import LLMEncoderConfig
     from ludwig.schema.model_types.llm import LLMModelConfig
+    from ludwig.utils.sequence_packing import PackedSequences
 
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,9 @@ logger = logging.getLogger(__name__)
 transformers_436 = version.parse(transformers.__version__) >= version.parse("4.36.0")
 
 FALLBACK_CONTEXT_LEN = 2048
+
+# Marks positions without a generated token when comparing token ids. No tokenizer has this id.
+NO_TOKEN_ID = -1
 
 _MODELS_WITH_DEVICE_MAP_AUTO_EXCLUSION = set()
 
@@ -503,104 +507,42 @@ def create_attention_mask(input_ids: torch.Tensor, tokenizer: PreTrainedTokenize
     return attention_mask
 
 
-def find_last_matching_index(tensor_a: torch.Tensor, tensor_b: torch.Tensor):
-    """Returns the last index of `tensor_a` that matches `tensor_b`. Specifically, this checks whether the tensor_b
-    is in the last tensor_b.shape[0] elements of tensor_a.
+def locate_targets(
+    merged_ids: torch.Tensor,
+    input_ids: Sequence[torch.Tensor],
+    target_ids: Sequence[torch.Tensor],
+    tokenizer: PreTrainedTokenizer,
+    max_sequence_length: int | None = None,
+) -> torch.Tensor:
+    """Returns the targets at their position in the output of ``generate_merged_ids``.
 
     Args:
-        tensor_a (torch.Tensor): The first tensor.
-        tensor_b (torch.Tensor): The second tensor.
+        merged_ids: [batch, length] merged prompts and targets, padded on the left.
+        input_ids: Token ids of each prompt that was merged, possibly with left padding.
+        target_ids: Token ids of each target that was merged, possibly with left padding.
+        tokenizer: Tokenizer of the model.
+        max_sequence_length: Length to which merged sequences were truncated.
 
     Returns:
-        int: The last index of `tensor_a` that matches `tensor_b`. Returns -1 if there is no matching index.
+        [batch, length] ids of the target tokens and the EOS token after them, IGNORE_INDEX_TOKEN_ID elsewhere. A target
+        that was truncated away completely has no token left.
 
     Example:
-        >>> import torch
-        >>> tensor_a = torch.tensor([1, 2, 3, 4, 5, 6, 7, 8])
-        >>> tensor_b = torch.tensor([6, 7, 8])
-        >>> last_matching_index = find_last_matching_index(tensor_a, tensor_b)
-        >>> last_matching_index
-        5
+        >>> merged_ids, _ = generate_merged_ids(input_ids, target_ids, tokenizer)  # [[0, 5, 7, 2]], EOS is 2
+        >>> locate_targets(merged_ids, input_ids, target_ids, tokenizer)
+        tensor([[-100, -100,    7,    2]])
     """
-    last_index = -1
-
-    tensor_a_length = tensor_a.shape[0]
-    tensor_b_length = tensor_b.shape[0]
-
-    # Get the last tensor_b_length elements of tensor_a.
-    tensor_a_truncated = tensor_a[-tensor_b_length:]
-
-    # Find the last matching index.
-    for i in range(tensor_b_length):
-        if torch.equal(tensor_a_truncated[i:], tensor_b[: tensor_b_length - i]):
-            last_index = tensor_a_length - tensor_b_length + i
-            break
-
-    return last_index
-
-
-def pad_target_tensor_for_fine_tuning(
-    targets: dict[str, torch.Tensor],
-    predictions: dict[str, torch.Tensor],
-    model_inputs: torch.Tensor,
-    of_name: str,
-) -> dict[str, torch.Tensor]:
-    """Pad and adjust target tensors for fine-tuning LLMS models.
-
-    This function is used to pad and adjust the target tensors with IGNORE_INDEX_TOKEN_ID based on the model inputs and
-    predictions during the fine-tuning process of Language Models. Here's what this function does:
-        1. If none of the tokens from the target were in the model inputs, we create a tensor of the length of model
-            inputs with value IGNORE_INDEX_TOKEN_IDs. This ignores this row from affecting loss.
-        2. If the target tokens were entirely inside the model inputs, we want to pad all the tokens in model_inputs
-            coming from the input with IGNORE_INDEX_TOKEN_IDs and leave the target tokens as is. This ensures that all
-            of the target tokens are used during loss computation.
-        3. In the scenario that only some part of the target tokens were in the model inputs, we want to pad the model
-            inputs until that point and only leave the partial tokens of the target as is. This ensures that we will
-            only compute loss on the target tokens that were in the model inputs.
-
-    Args:
-        targets (Dict[str, torch.Tensor]): A dictionary containing the target tensors.
-        predictions (Dict[str, torch.Tensor]): A dictionary containing the predicted tensors.
-        model_inputs (torch.Tensor): The input tensor passed into the model's forward pass.
-        of_name (str): The name of the target tensor to be padded and adjusted.
-
-    Returns:
-        Dict[str, torch.Tensor]: A dictionary containing the updated target
-        dictionaries.
-    """
-    target_length = targets.get(of_name).size()[1]
-    prediction_length = predictions[of_name].get(PREDICTIONS).size()[1]
-
-    if target_length == prediction_length:
-        return targets
-
-    updated_targets = []
-    for idx, target in enumerate(targets[of_name]):
-        # Remove any leading IGNORE_INDEX_TOKEN_IDs in the target that were temporarily added for alignment
-        end_index = (target != IGNORE_INDEX_TOKEN_ID).nonzero()[0]
-        target = target[end_index:]
-        target_device = target.device
-
-        # See if any part of the target was in the tensor passed into the model's forward pass
-        last_matching_index = find_last_matching_index(model_inputs[idx], target)
-
-        # If the last matching index is -1, it means that the input tensor passed into the model was truncated
-        # and did not contain the target tensor. In this case, we need to truncate the target tensors as well
-        # and just set it to a tensor of IGNORE_INDEX_TOKEN_ID so that we don't compute loss on this target tensor.
-        if last_matching_index == -1:
-            updated_targets.append(torch.full((prediction_length,), IGNORE_INDEX_TOKEN_ID).to(device=target_device))
-
-        # If the last matching index is not -1, it means that the input tensor passed into the model was not
-        # truncated and contained either a part of the target tensor or the entire target tensor. In this case,
-        # we need to set the target tensor to the part of the target tensor that was passed into the model while
-        # also padding it to the correct length with IGNORE_INDEX_TOKEN_ID.
-        else:
-            padding = torch.full((last_matching_index,), IGNORE_INDEX_TOKEN_ID).to(device=target_device)
-            updated_targets.append(torch.cat((padding, target), dim=-1)[:prediction_length])
-
-    targets[of_name] = torch.stack(updated_targets).to(device=targets.get(of_name).device, dtype=torch.int64)
-
-    return targets
+    merged_length = merged_ids.shape[1]
+    located = torch.full_like(merged_ids, IGNORE_INDEX_TOKEN_ID)
+    for row, (prompt, target) in enumerate(zip(input_ids, target_ids)):
+        prompt_length = remove_left_padding(prompt, tokenizer).shape[1]
+        row_length = prompt_length + remove_left_padding(target, tokenizer).shape[1] + 1  # + EOS
+        if max_sequence_length:
+            row_length = min(row_length, max_sequence_length)
+        start = merged_length - row_length + prompt_length
+        if start < merged_length:
+            located[row, start:] = merged_ids[row, start:]
+    return located
 
 
 def generate_merged_ids(
@@ -686,66 +628,56 @@ def _get_decoded_targets_and_predictions(
     return decoded_targets, decoded_predictions
 
 
-def get_realigned_target_and_prediction_tensors_for_inference(
-    targets: dict[str, torch.Tensor],
-    predictions: dict[str, dict[str, torch.Tensor]],
-    of_name: str,
-    tokenizer: PreTrainedTokenizer,
-    pad_value: int | None = None,
-) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-    """Realigns the target tensor with the predictions.
-
-    This is necessary for text metrics that require the target and prediction to be of the same length.
+def shift_targets_to_logits(target_ids: torch.Tensor) -> torch.Tensor:
+    """Moves each target to the position whose logits predict it, which is the one before.
 
     Args:
-        targets: The target tensor.
-        predictions: The prediction tensor.
-        of_name: The output feature's name.
-        tokenizer: The HF tokenizer.
-        pad_value: The token id used to pad the shorter tensor. If `None` or `0`, falls back to the tokenizer's pad
-            token id, or its eos token id if it has no pad token.
+        target_ids: [batch, length] token ids at their position in the model inputs.
 
     Returns:
-        Tuple of realigned (targets, predictions).
-        - targets is a map of feature name -> tensor of token ids.
-        - predictions is a map from output feature name -> map of tensors with the following items:
-            - "predictions": tensor of token ids.
-            - "probabilities": tensor of probabilities.
-            - "logits": tensor of logits.
+        [batch, length] token ids. Nothing follows the last position, so its target is ignored.
+
+    Example:
+        >>> shift_targets_to_logits(torch.tensor([[-100, 7, 8]]))
+        tensor([[   7,    8, -100]])
     """
-    target_length = targets.get(of_name).size()[1]
-    prediction_length = predictions[of_name].get(PREDICTIONS).size()[1]
+    return F.pad(target_ids[:, 1:], (0, 1), value=IGNORE_INDEX_TOKEN_ID)
 
-    if target_length == prediction_length:
-        return targets, predictions
 
-    if not pad_value:
-        pad_value = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+def align_generated_ids_with_targets(
+    generated_ids: torch.Tensor, target_ids: torch.Tensor, tokenizer: PreTrainedTokenizer
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Aligns generated responses with the expected ones, so that they can be compared token by token.
 
-    zeros_to_add = (
-        target_length - prediction_length if target_length > prediction_length else prediction_length - target_length
+    Generated responses start at position 0, while the expected ones are padded on the left. The model has to end its
+    response where the expected one ends, so the EOS token is compared too.
+
+    Args:
+        generated_ids: [batch, max_new_tokens] generated token ids, padded on the right.
+        target_ids: [batch, target_length] left-padded token ids of the expected responses.
+        tokenizer: Tokenizer of the model.
+
+    Returns:
+        Generated and expected token ids, both [batch, longest response + 1]. Positions after an expected response are
+        ignored, and a position without a generated token never matches.
+
+    Example:
+        >>> align_generated_ids_with_targets(torch.tensor([[7, 2]]), torch.tensor([[0, 7]]), tokenizer)  # EOS is 2
+        (tensor([[7, 2, -1]]), tensor([[   7,    2, -100]]))
+    """
+    eos = target_ids.new_tensor([tokenizer.eos_token_id])
+    responses = [torch.cat([remove_left_padding(row, tokenizer)[0], eos]) for row in target_ids]
+    # One more position than the longest response: there is always an ignored one, which tells metrics about the mask.
+    length = max(response.shape[0] for response in responses) + 1
+    aligned_targets = torch.stack(
+        [F.pad(response, (0, length - response.shape[0]), value=IGNORE_INDEX_TOKEN_ID) for response in responses]
     )
-
-    # We don't want to modify the original targets and predictions tensors, so we create a copy of them.
-    _targets = copy.deepcopy(targets)
-    _predictions = copy.deepcopy(predictions)
-
-    # Align target and prediction tensors for text to text metric computation
-    if target_length > prediction_length:
-        # Pad the predictions.
-        _predictions[of_name][PREDICTIONS] = F.pad(
-            _predictions[of_name][PREDICTIONS], (0, zeros_to_add), value=pad_value
-        ).to(torch.int64)
-
-        _predictions[of_name][PROBABILITIES] = F.pad(_predictions[of_name][PROBABILITIES], (0, 0, 0, zeros_to_add)).to(
-            torch.float32
-        )
-
-        _predictions[of_name][LOGITS] = F.pad(_predictions[of_name][LOGITS], (0, 0, 0, zeros_to_add)).to(torch.float32)
-    else:
-        _targets[of_name] = F.pad(_targets[of_name], (0, zeros_to_add), value=pad_value).to(torch.int64)
-
-    return _targets, _predictions
+    generated_ids = generated_ids[:, :length]
+    # What follows the EOS token is padding with 0, which may be the id of a real token.
+    is_eos = generated_ids == tokenizer.eos_token_id
+    generated_ids = generated_ids.masked_fill(is_eos.cumsum(dim=1) - is_eos.int() > 0, NO_TOKEN_ID)
+    aligned_ids = F.pad(generated_ids, (0, length - generated_ids.shape[1]), value=NO_TOKEN_ID)
+    return aligned_ids.to(aligned_targets), aligned_targets
 
 
 def update_embedding_layer(model: AutoModelForCausalLM, config_obj: LLMTrainerConfig) -> AutoModelForCausalLM:
@@ -799,55 +731,71 @@ def create_text_streamer(tokenizer: PreTrainedTokenizer) -> TextStreamer:
 
 
 def generate_merged_ids_packed(
-    input_ids: torch.tensor,
-    target_ids: torch.tensor,
-    tokenizer,
+    input_ids: Sequence[torch.Tensor],
+    target_ids: Sequence[torch.Tensor],
+    tokenizer: PreTrainedTokenizer,
     max_sequence_length: int | None = None,
     max_sequences_per_pack: int = 8,
-):
-    """Generate merged IDs with sequence packing for throughput improvement.
-
-    Instead of padding each sequence to the same length, packs multiple short
-    sequences into a single batch entry with block-diagonal attention masks
-    to prevent cross-sequence attention.
+) -> PackedSequences:
+    """Merges each prompt with its target, and puts several of them into each row instead of padding.
 
     Args:
-        input_ids: [batch, input_len] token IDs for prompts
-        target_ids: [batch, target_len] token IDs for completions
-        tokenizer: HuggingFace tokenizer
-        max_sequence_length: Maximum pack length
-        max_sequences_per_pack: Maximum sequences per pack
+        input_ids: Token ids of each prompt, possibly with left padding.
+        target_ids: Token ids of each target, possibly with left padding.
+        tokenizer: Tokenizer of the model.
+        max_sequence_length: Longest row. Longer sequences are truncated. By default, the longest sequence.
+        max_sequences_per_pack: Maximum number of sequences in a row.
 
     Returns:
-        packed_ids: [num_packs, max_seq_len] packed token IDs
-        packed_attention_mask: [num_packs, max_seq_len, max_seq_len] block-diagonal attention
+        The packed rows. No sequence attends to another one, so the loss is the same as without packing.
+
+    Example:
+        >>> packed = generate_merged_ids_packed(input_ids, target_ids, tokenizer, max_sequence_length=512)
+        >>> model(input_ids=packed.input_ids, position_ids=packed.position_ids, use_cache=False)
     """
     from ludwig.utils.sequence_packing import pack_sequences
 
-    # First, merge each input+target pair into a single sequence (without padding)
-    merged_sequences = []
-    eos_tensor = torch.tensor([tokenizer.eos_token_id]).to(target_ids[0].device)
-    pad_token_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
-
+    sequences, targets = [], []
     for input_id_sample, target_id_sample in zip(input_ids, target_ids):
-        input_no_pad = remove_left_padding(input_id_sample, tokenizer)[0]
-        target_no_pad = remove_left_padding(target_id_sample, tokenizer)[0]
-        target_no_pad = torch.cat((target_no_pad, eos_tensor), dim=-1)
-        merged = torch.cat((input_no_pad, target_no_pad), dim=-1)
-        if max_sequence_length and merged.shape[0] > max_sequence_length:
-            merged = merged[:max_sequence_length]
-        merged_sequences.append(merged)
+        merged, _ = generate_merged_ids([input_id_sample], [target_id_sample], tokenizer, max_sequence_length)
+        targets.append(locate_targets(merged, [input_id_sample], [target_id_sample], tokenizer, max_sequence_length)[0])
+        sequences.append(merged[0])
 
-    # Create dummy attention masks (all ones, actual masking done by block-diagonal)
-    attention_masks = [torch.ones(seq.shape[0]) for seq in merged_sequences]
-
-    # Pack sequences using greedy bin packing
-    packed_ids, packed_attn, _, _ = pack_sequences(
-        merged_sequences,
-        attention_masks,
-        max_length=max_sequence_length or max(s.shape[0] for s in merged_sequences),
-        pad_token_id=pad_token_id,
+    return pack_sequences(
+        sequences,
+        targets,
+        max_length=max_sequence_length or max(sequence.shape[0] for sequence in sequences),
+        pad_token_id=tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0,
         max_sequences_per_pack=max_sequences_per_pack,
     )
 
-    return packed_ids, packed_attn
+
+# Settings without effect in some decoding modes. Transformers refuses to save a model whose generation config has any.
+_SAMPLING_SETTINGS = ("temperature", "top_k", "top_p", "min_p", "typical_p", "epsilon_cutoff", "eta_cutoff")
+_BEAM_SEARCH_SETTINGS = ("early_stopping", "length_penalty")
+
+
+def get_effective_generation_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """Removes the generation settings that have no effect with the others.
+
+    Args:
+        settings: Parameters of ``transformers.GenerationConfig``.
+
+    Returns:
+        A copy of the settings. A temperature of 0 becomes greedy decoding, its limit.
+
+    Example:
+        >>> get_effective_generation_settings({"do_sample": False, "temperature": 0.1, "max_new_tokens": 8})
+        {'do_sample': False, 'temperature': None, 'max_new_tokens': 8}
+    """
+    settings = dict(settings)
+    if settings.get("temperature") == 0:
+        settings["do_sample"] = False
+    unused = []
+    if not settings.get("do_sample"):
+        unused.extend(_SAMPLING_SETTINGS)
+    if (settings.get("num_beams") or 1) == 1:
+        unused.extend(_BEAM_SEARCH_SETTINGS)
+    if settings.get("max_new_tokens"):
+        unused.append("max_length")
+    return {name: None if name in unused else value for name, value in settings.items()}

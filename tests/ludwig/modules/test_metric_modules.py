@@ -611,3 +611,17 @@ class TestDoubleSyncRegression:
             result = metric.compute()
 
         assert result == torch.tensor(6).float()
+
+
+def test_token_metrics_skip_masked_targets():
+    """LLMs mask targets with -100 on any side, and use the ids 0 and 2 for real tokens."""
+    target = torch.tensor([[-100, 0, 2], [5, 6, -100], [-100, -100, -100]])
+    preds = torch.tensor([[7, 0, 2], [5, 9, 9], [1, 1, 1]])
+
+    token_accuracy = metric_modules.TokenAccuracyMetric()
+    token_accuracy.update(preds, target)
+    sequence_accuracy = metric_modules.SequenceAccuracyMetric()
+    sequence_accuracy.update(preds, target)
+
+    assert token_accuracy.compute() == 0.75
+    assert sequence_accuracy.compute() == 0.5  # the last sequence has no target at all

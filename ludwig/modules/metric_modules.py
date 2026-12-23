@@ -111,6 +111,9 @@ logger = logging.getLogger(__name__)
 
 
 class LudwigMetric(Metric, ABC):
+    # Whether the metric compares the prediction of each position with the target of the next one by itself.
+    shifts_targets = False
+
     @classmethod
     def can_report(cls, feature: "OutputFeature") -> bool:  # noqa: F821
         return True
@@ -414,6 +417,8 @@ class SequenceSoftmaxCrossEntropyMetric(LossMetric):
 
 @register_metric("next_token_softmax_cross_entropy", [SEQUENCE, TEXT], MINIMIZE, LOGITS)
 class NextTokenSoftmaxCrossEntropyMetric(LossMetric):
+    shifts_targets = True
+
     def __init__(self, config: SequenceSoftmaxCrossEntropyLossConfig, **kwargs):
         super().__init__()
         self.next_token_softmax_cross_entropy_function = NextTokenSoftmaxCrossEntropyLoss(config)
@@ -439,6 +444,11 @@ class TokenAccuracyMetric(MeanMetric):
 
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
         target = target.type(preds.dtype)
+        is_ignored = target == IGNORE_INDEX_TOKEN_ID
+        if is_ignored.any():
+            # LLMs mask what is not part of the target, on any side. For them, the padding id of the other models is a
+            # token like any other.
+            return (preds == target)[~is_ignored].float().mean()
         target_sequence_length = sequence_length_2D(target)
         masked_correct_preds = masked_correct_predictions(target, preds, target_sequence_length)
         return torch.mean(masked_correct_preds)
@@ -450,7 +460,10 @@ class SequenceAccuracyMetric(MeanMetric):
         super().__init__()
 
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        return torch.sum(torch.all(preds == target, dim=1)) / target.size()[0]
+        is_ignored = target == IGNORE_INDEX_TOKEN_ID
+        is_correct = torch.all((preds == target) | is_ignored, dim=1)
+        # A sequence without any target, because the prompt filled the whole input, is neither right nor wrong.
+        return is_correct[~is_ignored.all(dim=1)].float().mean()
 
 
 def _exp_of_loss(loss: Tensor) -> Tensor:
@@ -481,6 +494,8 @@ class PerplexityMetric(Perplexity, LudwigMetric):
 
 @register_metric(NEXT_TOKEN_PERPLEXITY, [SEQUENCE, TEXT], MINIMIZE, LOGITS)
 class NextTokenPerplexityMetric(MeanMetric):
+    shifts_targets = True
+
     def __init__(self, **kwargs):
         super().__init__()
         self.next_token_softmax_cross_entropy_function = NextTokenSoftmaxCrossEntropyLoss({})

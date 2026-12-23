@@ -9,8 +9,8 @@ ray = pytest.importorskip("ray")
 
 from ray.train.torch import TorchConfig  # noqa
 
-from ludwig.backend import initialize_backend  # noqa
-from ludwig.backend.ray import get_trainer_kwargs, init_ray_local  # noqa
+from ludwig.backend import _has_ray, initialize_backend  # noqa
+from ludwig.backend.ray import get_trainer_kwargs, init_ray_local, initialize_ray  # noqa
 from ludwig.constants import AUTO, EXECUTOR, MAX_CONCURRENT_TRIALS, RAY  # noqa
 
 # Mark the entire module as distributed
@@ -129,3 +129,19 @@ def test_local_ray_does_not_export_its_metrics(user_setting, expected, monkeypat
 
     ray_init.assert_called_once()
     assert os.environ["RAY_enable_open_telemetry"] == expected  # noqa: SIM112 - the case matters to Ray
+
+
+@pytest.mark.parametrize("connect", ["initialize_ray", "_has_ray"])
+def test_joining_a_ray_cluster_does_not_export_its_metrics(connect, monkeypatch):
+    monkeypatch.setenv("RAY_enable_open_telemetry", "")
+    monkeypatch.delenv("RAY_enable_open_telemetry")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # `_has_ray` does nothing in tests
+    settings = []
+
+    def record_setting(*args, **kwargs):
+        settings.append((args, os.environ.get("RAY_enable_open_telemetry")))  # noqa: SIM112
+
+    with patch("ray.init", record_setting), patch("ray.is_initialized", return_value=False):
+        (initialize_ray if connect == "initialize_ray" else _has_ray)()
+
+    assert settings == [(("auto",), "false")]

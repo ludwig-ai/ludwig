@@ -2,20 +2,19 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from transformers import AutoConfig, AutoModelForCausalLM
+from transformers import AutoConfig, AutoModelForCausalLM, GenerationConfig
 
-from ludwig.constants import LOGITS, PREDICTIONS, PROBABILITIES
 from ludwig.modules.training_hooks import NEFTuneHook
 from ludwig.utils.llm_utils import (
     add_left_padding,
+    align_generated_ids_with_targets,
     create_attention_mask,
     FALLBACK_CONTEXT_LEN,
-    find_last_matching_index,
     generate_merged_ids,
     get_context_len,
-    get_realigned_target_and_prediction_tensors_for_inference,
+    get_effective_generation_settings,
     has_padding_token,
-    pad_target_tensor_for_fine_tuning,
+    locate_targets,
     remove_left_padding,
 )
 from ludwig.utils.tokenizers import HFTokenizer
@@ -139,22 +138,6 @@ def test_create_attention_mask(input_ids, expected_output, tokenizer):
     assert torch.equal(attention_mask, expected_output)
 
 
-@pytest.mark.parametrize(
-    "tensor_a, tensor_b, expected_index",
-    [
-        # Matching index at the end
-        (torch.tensor([1, 2, 3, 4, 5, 6, 7, 8]), torch.tensor([6, 7, 8]), 5),
-        # No matching index
-        (torch.tensor([1, 2, 3, 4, 5, 6, 7, 8]), torch.tensor([9, 10]), -1),
-        # Matching index in the middle. Fails because we're only checking the last X elements.
-        (torch.tensor([1, 2, 3, 4, 5, 6, 7, 8]), torch.tensor([4, 5, 6]), -1),
-    ],
-)
-def test_find_last_matching_index(tensor_a, tensor_b, expected_index):
-    last_matching_index = find_last_matching_index(tensor_a, tensor_b)
-    assert last_matching_index == expected_index
-
-
 def test_generate_merged_ids_with_target(tokenizer, input_ids, target_ids):
     # Test case when target_ids is not None
     merged_ids, attention_masks = generate_merged_ids(input_ids, target_ids, tokenizer)
@@ -187,6 +170,7 @@ def test_generate_merged_ids_without_pad_token_falls_back_to_zero():
 
 # A tokenizer that reuses EOS as PAD, like Llama and Mistral once Ludwig fills in their missing pad token.
 PAD_IS_EOS_TOKENIZER = SimpleNamespace(pad_token_id=2, bos_token_id=1, eos_token_id=2)
+PAD_IS_ZERO_TOKENIZER = SimpleNamespace(pad_token_id=0, bos_token_id=1, eos_token_id=2)
 
 
 def test_remove_left_padding_keeps_eos_when_pad_is_eos():
@@ -244,107 +228,65 @@ def test_generate_merged_ids_returns_tensor(tokenizer, input_ids, target_ids):
     assert isinstance(attention_masks, torch.Tensor)
 
 
-def test_pad_target_tensor_for_fine_tuning():
-    of_name = "out_1"
-    prediction = {
-        of_name: {PREDICTIONS: torch.tensor([[764, 764, 764, 764, 764, 764, 764, 578, 619, 841, 182, 905, 483, 764]])}
-    }
+def test_locate_targets_at_any_length():
+    """Rows with a prompt longer or shorter than the target, with and without left padding."""
+    input_ids = torch.tensor([[0, 0, 5], [6, 7, 8]])
+    target_ids = torch.tensor([[7, 9], [0, 8]])
+    merged_ids, _ = generate_merged_ids(input_ids, target_ids, PAD_IS_ZERO_TOKENIZER)
 
-    # Scenario 1: Entire target tensor was passed into model inputs
-    model_input = torch.tensor([[0, 0, 24, 52, 654, 529, 221, 78, 79, 504, 76, 397, 84, 0]])
-    target = {of_name: torch.tensor([[78, 79, 504, 76, 397, 84, 0]])}
-    expected_target = {of_name: torch.tensor([[-100, -100, -100, -100, -100, -100, -100, 78, 79, 504, 76, 397, 84, 0]])}
-    updated_targets = pad_target_tensor_for_fine_tuning(target, prediction, model_input, of_name)
-    assert torch.equal(expected_target[of_name], updated_targets[of_name])
+    located = locate_targets(merged_ids, input_ids, target_ids, PAD_IS_ZERO_TOKENIZER)
 
-    # Scenario 2: Entire target tensor was not passed into model inputs
-    model_input = torch.tensor([[13, 24, 395, 13, 46, 57, 52, 41, 45, 37, 51, 14, 380, 435]])
-    target = {of_name: torch.tensor([[78, 79, 504, 76, 397, 84, 0]])}
-    expected_target = {
-        of_name: torch.tensor([[-100, -100, -100, -100, -100, -100, -100, -100, -100, -100, -100, -100, -100, -100]])
-    }
-    updated_targets = pad_target_tensor_for_fine_tuning(target, prediction, model_input, of_name)
-    assert torch.equal(expected_target[of_name], updated_targets[of_name])
-
-    # Scenario 3: Partial target tensor was passed into model inputs
-    model_input = torch.tensor([[0, 0, 24, 52, 654, 529, 221, 78, 79, 504, 76, 78, 79, 504]])
-    target = {of_name: torch.tensor([[78, 79, 504, 76, 397, 84, 0]])}
-    expected_target = {
-        of_name: torch.tensor([[-100, -100, -100, -100, -100, -100, -100, -100, -100, -100, -100, 78, 79, 504]])
-    }
-    updated_targets = pad_target_tensor_for_fine_tuning(target, prediction, model_input, of_name)
-    assert torch.equal(expected_target[of_name], updated_targets[of_name])
+    # The target of the second row is the last token of its prompt too, which must stay masked.
+    assert merged_ids.tolist() == [[0, 5, 7, 9, 2], [6, 7, 8, 8, 2]]
+    assert located.tolist() == [[-100, -100, 7, 9, 2], [-100, -100, -100, 8, 2]]
 
 
-def test_get_realigned_target_and_prediction_tensors_for_inference(tokenizer):
-    of_name = "out_1"
-    vocab_size = 8
+@pytest.mark.parametrize(
+    "max_sequence_length, expected",
+    [(4, [[-100, -100, -100, 8]]), (3, [[-100, -100, -100]]), (2, [[-100, -100]])],
+)
+def test_locate_truncated_targets(max_sequence_length, expected):
+    input_ids, target_ids = torch.tensor([[6, 7, 8]]), torch.tensor([[8, 9]])
+    merged_ids, _ = generate_merged_ids(input_ids, target_ids, PAD_IS_ZERO_TOKENIZER, max_sequence_length)
+    located = locate_targets(merged_ids, input_ids, target_ids, PAD_IS_ZERO_TOKENIZER, max_sequence_length)
+    assert located.tolist() == expected
 
-    # Scenario 1: Prediction and target tensors have the same length, so nothing should change
-    targets = {of_name: torch.tensor([[78, 79, 504, 76, 397, 84, 0]])}
-    predictions = {
-        of_name: {
-            PREDICTIONS: torch.tensor([[78, 79, 504, 76, 397, 84, 0]], dtype=torch.int64),
-            PROBABILITIES: torch.randn(1, 7, vocab_size).to(torch.float32),
-            LOGITS: torch.randn(1, 7, vocab_size).to(torch.float32),
-        }
-    }
-    updated_targets, updated_predictions = get_realigned_target_and_prediction_tensors_for_inference(
-        targets, predictions, of_name, tokenizer
-    )
 
-    assert targets == updated_targets
-    assert predictions == updated_predictions
-    assert predictions[of_name][PREDICTIONS].shape[1] == targets[of_name].shape[1]
-    assert predictions[of_name][PROBABILITIES].shape[1] == targets[of_name].shape[1]
-    assert predictions[of_name][LOGITS].shape[1] == targets[of_name].shape[1]
+def test_align_generated_ids_with_targets():
+    targets = torch.tensor([[0, 0, 7], [7, 8, 9]])
+    # The first response goes on after the expected end, the second one ends too early and is padded with 0.
+    generated = torch.tensor([[7, 5], [2, 0]])
 
-    # Scenario 2: Prediction length is longer than the target tensor, so we need to realign the target tensor
-    targets = {of_name: torch.tensor([[78, 79, 504, 76, 397, 84, 0]])}
-    predictions = {
-        of_name: {
-            PREDICTIONS: torch.tensor([[98, 47, 78, 79, 504, 76, 397, 84, 0]], dtype=torch.int64),
-            PROBABILITIES: torch.randn(1, 9, vocab_size).to(torch.float32),
-            LOGITS: torch.randn(1, 9, vocab_size).to(torch.float32),
-        }
-    }
-    updated_targets, updated_predictions = get_realigned_target_and_prediction_tensors_for_inference(
-        targets, predictions, of_name, tokenizer
-    )
+    aligned, aligned_targets = align_generated_ids_with_targets(generated, targets, PAD_IS_ZERO_TOKENIZER)
 
-    for key in updated_predictions.keys():
-        assert torch.equal(updated_predictions[key][PREDICTIONS], predictions[key][PREDICTIONS])
-        assert torch.equal(updated_predictions[key][PROBABILITIES], predictions[key][PROBABILITIES])
-        assert torch.equal(updated_predictions[key][LOGITS], predictions[key][LOGITS])
+    assert aligned_targets.tolist() == [[7, 2, -100, -100, -100], [7, 8, 9, 2, -100]]
+    assert aligned.tolist() == [[7, 5, -1, -1, -1], [2, -1, -1, -1, -1]]
 
-    assert torch.equal(updated_targets[of_name], torch.tensor([[78, 79, 504, 76, 397, 84, 0, 1, 1]]))
 
-    # Scenario 3: Target length is longer than the prediction tensor, so we need to realign them
-    targets = {of_name: torch.tensor([[98, 47, 78, 79, 504, 76, 397, 84, 0]])}
-    predictions = {
-        of_name: {
-            PREDICTIONS: torch.tensor([[78, 79, 504, 76, 397, 84, 0]], dtype=torch.int64),
-            PROBABILITIES: torch.randn(1, 7, vocab_size).to(torch.float32),
-            LOGITS: torch.randn(1, 7, vocab_size).to(torch.float32),
-        }
-    }
-    updated_targets, updated_predictions = get_realigned_target_and_prediction_tensors_for_inference(
-        targets, predictions, of_name, tokenizer
-    )
-
-    assert torch.equal(updated_targets[of_name], targets[of_name])
-
-    assert torch.equal(updated_predictions[of_name][PREDICTIONS], torch.tensor([[78, 79, 504, 76, 397, 84, 0, 1, 1]]))
-    assert updated_predictions[of_name][PROBABILITIES].shape[1] == targets[of_name].shape[1]
-    assert updated_predictions[of_name][LOGITS].shape[1] == targets[of_name].shape[1]
-
-    assert torch.equal(updated_predictions[of_name][PROBABILITIES][0][-1], torch.zeros(vocab_size))
-    assert torch.equal(updated_predictions[of_name][PROBABILITIES][0][-2], torch.zeros(vocab_size))
-    assert not torch.equal(updated_predictions[of_name][PROBABILITIES][0][-3], torch.zeros(vocab_size))
-
-    assert torch.equal(updated_predictions[of_name][LOGITS][0][-1], torch.zeros(vocab_size))
-    assert torch.equal(updated_predictions[of_name][LOGITS][0][-2], torch.zeros(vocab_size))
-    assert not torch.equal(updated_predictions[of_name][LOGITS][0][-3], torch.zeros(vocab_size))
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        (
+            {"do_sample": False, "temperature": 0.1, "top_k": 20},
+            {"do_sample": False, "temperature": None, "top_k": None},
+        ),
+        ({"do_sample": True, "temperature": 0.0}, {"do_sample": False, "temperature": None}),
+        ({"do_sample": True, "temperature": 0.1}, {"do_sample": True, "temperature": 0.1}),
+        (
+            {"num_beams": 1, "length_penalty": 2.0, "early_stopping": True},
+            {"length_penalty": None, "early_stopping": None},
+        ),
+        (
+            {"num_beams": 2, "length_penalty": 2.0, "early_stopping": True},
+            {"length_penalty": 2.0, "early_stopping": True},
+        ),
+        ({"max_new_tokens": 8, "max_length": 32}, {"max_new_tokens": 8, "max_length": None}),
+    ],
+)
+def test_effective_generation_settings_can_be_saved(tmp_path, settings, expected):
+    effective = get_effective_generation_settings(settings)
+    assert expected.items() <= effective.items()
+    GenerationConfig(**effective).save_pretrained(tmp_path)  # raises an error if settings contradict each other
 
 
 def _setup_models_for_neftune():

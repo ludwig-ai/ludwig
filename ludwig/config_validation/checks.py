@@ -778,6 +778,17 @@ def check_preference_trainer_config(config: "ModelConfig") -> None:
 
 
 @register_config_check
+def check_llm_packing(config: "ModelConfig") -> None:
+    """Sequence packing only works for the loss of single tokens, which does not need to tell the sequences apart."""
+    if config.model_type != MODEL_LLM or not getattr(config.trainer, "packing", False):
+        return
+    if config.trainer.type != "finetune":
+        raise ConfigValidationError(
+            f"`trainer.packing` is only supported by the `finetune` trainer, found `{config.trainer.type}`."
+        )
+
+
+@register_config_check
 def check_grpo_requires_text_output(config: "ModelConfig") -> None:
     """GRPO trainer requires a text output feature."""
     if config.model_type != MODEL_LLM:

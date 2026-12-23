@@ -88,13 +88,13 @@ viz = [
 distributed = [
     "dask[dataframe]>=2026.1.2",
     "pyarrow>=14.0",
-    "ray[default,data,serve,tune]>=2.9",
+    "ray[default,data,serve,tune]>=2.10",
     "GPUtil",
     "tblib",
     "awscli",
 ]
 hyperopt = [
-    "ray[default,tune]>=2.9",
+    "ray[default,tune]>=2.10",
     "hyperopt",
     "future<1.0",
     "optuna",

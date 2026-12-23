@@ -22,7 +22,7 @@ from torch.nn import MSELoss as _MSELoss
 from torchmetrics.functional import mean_absolute_percentage_error
 
 import ludwig.utils.loss_utils as utils
-from ludwig.constants import LOGITS
+from ludwig.constants import IGNORE_INDEX_TOKEN_ID, LOGITS
 from ludwig.modules.loss_implementations.corn import corn_loss
 from ludwig.schema.features.loss.loss import (
     BaseLossConfig,
@@ -213,12 +213,24 @@ class SequenceSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
             preds: Tensor of shape [batch x sequence_length x vocab_size]
             target: Tensor of shape [batch x sequence_length], where each element is integral between 0 and vocab_size.
         """
-        target = target.long()
-        return self.loss_fn(preds.reshape(-1, preds.size(-1)), target.reshape(-1))
+        target = target.long().reshape(-1)
+        # LLMs mask what is not part of the target. For them, the padding id of the other models is a token like any
+        # other, and often the one that ends a response.
+        is_masked = (target == IGNORE_INDEX_TOKEN_ID).any()
+        return F.cross_entropy(
+            preds.reshape(-1, preds.size(-1)),
+            target,
+            weight=self.loss_fn.weight,
+            ignore_index=IGNORE_INDEX_TOKEN_ID if is_masked else self.loss_fn.ignore_index,
+        )
 
 
 @register_loss(NextTokenSoftmaxCrossEntropyLossConfig)
 class NextTokenSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
+    # Compares the logits of each position with the target of the next one. Other losses need targets that are shifted
+    # already if they are used for next token predictions.
+    shifts_targets = True
+
     def __init__(self, config: NextTokenSoftmaxCrossEntropyLossConfig):
         super().__init__()
         self.loss_fn = nn.CrossEntropyLoss()

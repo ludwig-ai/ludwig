@@ -596,3 +596,26 @@ def test_preference_trainers_reject_misconfiguration(trainer_type, overrides, er
 def test_preference_trainers_reject_zero_beta(trainer_type, parameter):
     with pytest.raises(ConfigValidationError):
         ModelConfig.from_dict(_preference_config(trainer_type, **{parameter: 0}))
+
+
+def _packing_config(trainer_type: str) -> dict:
+    return {
+        "model_type": "llm",
+        "base_model": "facebook/opt-350m",
+        "input_features": [{"name": "prompt", "type": "text"}],
+        "output_features": [{"name": "answer", "type": "text"}],
+        "trainer": {"type": trainer_type, "packing": True, "packing_max_sequences_per_pack": 4},
+    }
+
+
+def test_packing_is_a_fine_tuning_option():
+    trainer = ModelConfig.from_dict(_packing_config("finetune")).trainer
+    assert trainer.packing and trainer.packing_max_sequences_per_pack == 4
+
+
+@pytest.mark.parametrize("trainer_type", ["dpo", "orpo"])
+def test_packing_is_refused_by_the_alignment_trainers(trainer_type):
+    with pytest.raises(
+        ConfigValidationError, match=f"only supported by the `finetune` trainer, found `{trainer_type}`"
+    ):
+        ModelConfig.from_dict(_packing_config(trainer_type))

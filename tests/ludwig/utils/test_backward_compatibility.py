@@ -26,6 +26,7 @@ from ludwig.constants import (
 from ludwig.schema.model_config import ModelConfig
 from ludwig.schema.trainer import ECDTrainerConfig
 from ludwig.utils.backward_compatibility import (
+    _remove_packing_of_inference_only_trainer,
     _update_backend_cache_credentials,
     _upgrade_encoder_decoder_params,
     _upgrade_feature,
@@ -862,3 +863,9 @@ def test_type_removed_from_defaults_config():
 
     for feature_type in config_obj.get("defaults"):
         assert "type" not in config_obj["defaults"][feature_type]
+
+
+@pytest.mark.parametrize("trainer_type, is_kept", [("none", False), ("finetune", True)])
+def test_packing_of_inference_only_trainer_is_removed(trainer_type, is_kept):
+    trainer = {"type": trainer_type, "packing": True, "packing_max_sequences_per_pack": 8}
+    assert ("packing" in _remove_packing_of_inference_only_trainer(trainer)) is is_kept

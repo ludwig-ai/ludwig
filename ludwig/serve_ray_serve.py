@@ -23,10 +23,24 @@ through the HTTP endpoint that Ray Serve spins up automatically.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
+from ludwig.utils.serving_limits import (
+    check_batch_rows,
+    MAX_CONCURRENT_PREDICTIONS,
+    PREDICTION_TIMEOUT,
+    read_json,
+    RequestTooLarge,
+    run_bounded,
+    WorkersBusy,
+)
+
 logger = logging.getLogger(__name__)
+
+# Requests that wait for a replica in each HTTP proxy. Ray Serve answers further ones with status 503.
+MAX_QUEUED_REQUESTS = 100
 
 
 def _import_ray_serve():
@@ -38,6 +52,12 @@ def _import_ray_serve():
             "Ray Serve is required for ludwig.serve_ray_serve. Install with: pip install 'ludwig[distributed]'"
         ) from exc
     return serve
+
+
+def _format_predictions(predictions: list[dict], is_batch: bool) -> dict:
+    if is_batch:
+        return {"predictions": predictions}
+    return predictions[0] if predictions else {}
 
 
 def make_ludwig_deployment_class(num_replicas: int = 1, ray_actor_options: dict | None = None):
@@ -57,43 +77,67 @@ def make_ludwig_deployment_class(num_replicas: int = 1, ray_actor_options: dict 
     """
     serve = _import_ray_serve()
 
-    @serve.deployment(num_replicas=num_replicas, ray_actor_options=ray_actor_options or {})
+    @serve.deployment(
+        num_replicas=num_replicas,
+        ray_actor_options=ray_actor_options or {},
+        max_ongoing_requests=MAX_CONCURRENT_PREDICTIONS,
+        max_queued_requests=MAX_QUEUED_REQUESTS,
+    )
     class LudwigDeployment:
         def __init__(self, model_path: str) -> None:
             from ludwig.api import LudwigModel
 
             self._model = LudwigModel.load(model_path)
+            self._slots = asyncio.Semaphore(MAX_CONCURRENT_PREDICTIONS)
             logger.info("Ray Serve replica loaded Ludwig model from %s", model_path)
 
         async def __call__(self, request: Any) -> Any:
-            # Accept either a single dict record or a list of dict records.
-            import pandas as pd
+            """Answers an HTTP request, or a call through a handle, with one record or a list of them."""
+            if not hasattr(request, "stream"):
+                records = await self.predict(request)
+                return _format_predictions(records, is_batch=isinstance(request, list))
 
-            is_http_request = hasattr(request, "json")
-            payload = await request.json() if is_http_request else request
-            records = payload if isinstance(payload, list) else [payload]
-            frame = pd.DataFrame(records)
-            if is_http_request:
-                from starlette.responses import JSONResponse
+            from starlette.responses import JSONResponse
 
-                from ludwig.utils.server_utils import json_media_error
+            from ludwig.utils.server_utils import json_media_error
 
-                if error := json_media_error(self._model.config, frame.columns):
-                    return JSONResponse({"error": error}, status_code=400)
+            try:
+                payload = await read_json(request.stream())
+                records = payload if isinstance(payload, list) else [payload]
+                check_batch_rows(len(records))
+                if not all(isinstance(record, dict) for record in records):
+                    raise ValueError("Expected a JSON object or a list of them.")
+            except RequestTooLarge as exc:
+                return JSONResponse({"error": str(exc)}, status_code=413)
+            except ValueError as exc:
+                return JSONResponse({"error": f"Invalid request body: {exc}"}, status_code=400)
 
-            preds, _ = self._model.predict(dataset=frame)
-            if isinstance(payload, list):
-                return {"predictions": preds.to_dict(orient="records")}
-            records = preds.to_dict(orient="records")
-            return records[0] if records else {}
+            if error := json_media_error(self._model.config, {name for record in records for name in record}):
+                return JSONResponse({"error": error}, status_code=400)
 
-        async def predict(self, payload: dict | list[dict]) -> dict | list[dict]:
+            async def work():
+                return await asyncio.to_thread(self._predict_records, records)
+
+            try:
+                predictions = await run_bounded(self._slots, work, PREDICTION_TIMEOUT)
+            except WorkersBusy:
+                return JSONResponse({"error": "Prediction workers are busy."}, status_code=503)
+            except TimeoutError:
+                return JSONResponse({"error": "Prediction timed out."}, status_code=504)
+            return _format_predictions(predictions, is_batch=isinstance(payload, list))
+
+        async def predict(self, payload: dict | list[dict]) -> list[dict]:
             """Programmatic entry point for Ray Serve ``handle.predict.remote(...)`` calls."""
+            records = payload if isinstance(payload, list) else [payload]
+            # In a thread, so that the replica still answers the health checks of Ray Serve.
+            async with self._slots:
+                return await asyncio.to_thread(self._predict_records, records)
+
+        def _predict_records(self, records: list[dict]) -> list[dict]:
             import pandas as pd
 
-            records = payload if isinstance(payload, list) else [payload]
-            preds, _ = self._model.predict(dataset=pd.DataFrame(records))
-            return preds.to_dict(orient="records")
+            predictions, _ = self._model.predict(dataset=pd.DataFrame(records))
+            return predictions.to_dict(orient="records")
 
     return LudwigDeployment
 

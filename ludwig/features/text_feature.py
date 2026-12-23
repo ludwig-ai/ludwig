@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -326,6 +327,7 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
         targets: Tensor,
         predictions: dict[str, Tensor],
         tokenizer: PreTrainedTokenizer | None = None,
+        metric_names: Collection[str] | None = None,
     ) -> None:
         """Updates metrics with the given targets and predictions.
 
@@ -335,12 +337,17 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
         Args:
             targets: Tensor with target values for this output feature.
             predictions: Dict of tensors returned by predictions().
+            tokenizer: Tokenizer to decode the targets and predictions with.
+            metric_names: Metrics to update. By default all of them.
         """
-        if tokenizer is not None:
+        if metric_names is None:
+            metric_names = self._metric_functions
+        if tokenizer is not None and any(get_metric_tensor_input(name) == RESPONSE for name in metric_names):
             # Decode the targets and predictions to compute response-based metrics using the initialized tokenizer.
             decoded_targets, decoded_predictions = get_decoded_targets_and_predictions(targets, predictions, tokenizer)
 
-        for metric_name, metric_fn in self._metric_functions.items():
+        for metric_name in metric_names:
+            metric_fn = self._metric_functions[metric_name]
             prediction_key = get_metric_tensor_input(metric_name)
             try:
                 if prediction_key == RESPONSE:

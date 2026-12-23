@@ -1,151 +1,126 @@
 """Sequence packing for efficient LLM training.
 
-Packs multiple short sequences into a single batch entry to maximize GPU utilization.
-Instead of padding every sequence to max_length (wasting compute on pad tokens),
-packing concatenates multiple sequences and uses a block-diagonal attention mask
-to prevent cross-sequence attention.
-
-Two strategies:
-- "greedy": Simple first-fit decreasing (FFD) bin packing
-- "full": Pack all sequences without gaps (may split sequences)
+Puts several short sequences into each row of a batch, instead of padding every sequence to the longest one. Position ids
+that restart with each sequence keep them independent of each other: transformers derives the attention mask from them.
 
 Config:
     trainer:
+      type: finetune
       packing: true
-      packing_max_sequences_per_pack: 8  # max sequences in one pack
+      packing_max_sequences_per_pack: 8
 
 Based on: Krell et al., "Efficient Sequence Packing without Cross-contamination", 2021
 """
 
 import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 import torch
+
+from ludwig.constants import IGNORE_INDEX_TOKEN_ID
 
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class PackedSequences:
+    """Sequences packed into rows of the same length.
+
+    All tensors are [num_packs, length].
+    """
+
+    input_ids: torch.Tensor
+    target_ids: torch.Tensor
+    position_ids: torch.Tensor
+
+
+def _assign_to_packs(lengths: list[int], max_length: int, max_sequences_per_pack: int) -> list[list[int]]:
+    """Returns the indices of the sequences of each pack: the longest sequences first, each in the first that fits."""
+    packs: list[list[int]] = []
+    remaining: list[int] = []
+    for index in sorted(range(len(lengths)), key=lambda i: lengths[i], reverse=True):
+        for pack, space in enumerate(remaining):
+            if space >= lengths[index] and len(packs[pack]) < max_sequences_per_pack:
+                packs[pack].append(index)
+                remaining[pack] -= lengths[index]
+                break
+        else:
+            packs.append([index])
+            remaining.append(max_length - lengths[index])
+    return packs
+
+
 def pack_sequences(
-    input_ids_list: list[torch.Tensor],
-    attention_mask_list: list[torch.Tensor],
-    labels_list: list[torch.Tensor] | None = None,
-    max_length: int = 2048,
+    input_ids: Sequence[torch.Tensor],
+    target_ids: Sequence[torch.Tensor],
+    max_length: int,
     pad_token_id: int = 0,
     max_sequences_per_pack: int = 8,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
-    """Pack multiple variable-length sequences into fixed-length packs.
+) -> PackedSequences:
+    """Packs sequences of different lengths into rows.
 
     Args:
-        input_ids_list: List of 1D token ID tensors (unpadded).
-        attention_mask_list: List of 1D attention mask tensors.
-        labels_list: Optional list of 1D label tensors for loss computation.
-        max_length: Maximum pack length.
-        pad_token_id: Token ID used for padding.
-        max_sequences_per_pack: Maximum number of sequences in one pack.
+        input_ids: Token ids of each sequence, without padding.
+        target_ids: Targets of each sequence, as long as its token ids.
+        max_length: Maximum length of a row. Rows are only as long as the fullest one.
+        pad_token_id: Token id at the end of rows that are not full.
+        max_sequences_per_pack: Maximum number of sequences in a row.
 
     Returns:
-        Tuple of:
-        - packed_input_ids: [num_packs, max_length]
-        - packed_attention_mask: [num_packs, max_length, max_length] (2D block-diagonal)
-        - packed_labels: [num_packs, max_length] or None (with -100 for non-label tokens)
-        - sequence_ids: [num_packs, max_length] (which sequence each token belongs to)
+        The packed sequences.
+
+    Example:
+        >>> packed = pack_sequences([torch.tensor([5, 6]), torch.tensor([7])], [torch.tensor([-100, 6]),
+        ...                         torch.tensor([7])], max_length=8)
+        >>> packed.input_ids, packed.position_ids
+        (tensor([[5, 6, 7]]), tensor([[0, 1, 0]]))
     """
-    # Sort by length descending for greedy bin packing
-    lengths = [ids.shape[0] for ids in input_ids_list]
-    sorted_indices = sorted(range(len(lengths)), key=lambda i: lengths[i], reverse=True)
+    lengths = [sequence.shape[0] for sequence in input_ids]
+    if max(lengths) > max_length:
+        raise ValueError(f"Cannot pack a sequence of {max(lengths)} tokens into rows of at most {max_length} tokens.")
 
-    # Greedy first-fit decreasing bin packing
-    packs = []  # list of lists of (seq_index, start_pos)
-    pack_remaining = []  # remaining space in each pack
+    packs = _assign_to_packs(lengths, max_length, max_sequences_per_pack)
+    row_length = max(sum(lengths[index] for index in pack) for pack in packs)
+    shape, device = (len(packs), row_length), input_ids[0].device
+    packed_ids = torch.full(shape, pad_token_id, dtype=torch.long, device=device)
+    packed_targets = torch.full(shape, IGNORE_INDEX_TOKEN_ID, dtype=torch.long, device=device)
+    # Every padding token is a sequence of its own, so nothing attends to it.
+    position_ids = torch.zeros(shape, dtype=torch.long, device=device)
 
-    for idx in sorted_indices:
-        seq_len = lengths[idx]
-        if seq_len > max_length:
-            # Sequence too long, truncate it and put in its own pack
-            packs.append([(idx, 0)])
-            pack_remaining.append(0)
-            continue
+    for row, pack in enumerate(packs):
+        start = 0
+        for index in pack:
+            end = start + lengths[index]
+            packed_ids[row, start:end] = input_ids[index]
+            packed_targets[row, start:end] = target_ids[index]
+            position_ids[row, start:end] = torch.arange(lengths[index], device=device)
+            start = end
 
-        # Find first pack with enough space
-        placed = False
-        for pack_idx, remaining in enumerate(pack_remaining):
-            if remaining >= seq_len and len(packs[pack_idx]) < max_sequences_per_pack:
-                start = max_length - remaining
-                packs[pack_idx].append((idx, start))
-                pack_remaining[pack_idx] -= seq_len
-                placed = True
-                break
-
-        if not placed:
-            packs.append([(idx, 0)])
-            pack_remaining.append(max_length - seq_len)
-
-    # Build packed tensors
-    device = input_ids_list[0].device
-    num_packs = len(packs)
-
-    packed_input_ids = torch.full((num_packs, max_length), pad_token_id, dtype=torch.long, device=device)
-    packed_attention_mask = torch.zeros((num_packs, max_length, max_length), dtype=torch.bool, device=device)
-    sequence_ids = torch.full((num_packs, max_length), -1, dtype=torch.long, device=device)
-    packed_labels = None
-    if labels_list is not None:
-        packed_labels = torch.full((num_packs, max_length), -100, dtype=torch.long, device=device)
-
-    for pack_idx, pack_contents in enumerate(packs):
-        for seq_in_pack, (seq_idx, start_pos) in enumerate(pack_contents):
-            seq_len = min(lengths[seq_idx], max_length - start_pos)
-            end_pos = start_pos + seq_len
-
-            # Copy token IDs
-            packed_input_ids[pack_idx, start_pos:end_pos] = input_ids_list[seq_idx][:seq_len]
-
-            # Block-diagonal attention: each sequence attends only to itself
-            # This is a causal mask within each sequence block
-            for i in range(start_pos, end_pos):
-                for j in range(start_pos, i + 1):  # causal: attend to current and previous positions
-                    packed_attention_mask[pack_idx, i, j] = True
-
-            # Sequence IDs
-            sequence_ids[pack_idx, start_pos:end_pos] = seq_in_pack
-
-            # Labels
-            if packed_labels is not None and labels_list is not None:
-                packed_labels[pack_idx, start_pos:end_pos] = labels_list[seq_idx][:seq_len]
-
-    logger.debug(
-        f"Packed {len(input_ids_list)} sequences into {num_packs} packs "
-        f"({len(input_ids_list) / max(num_packs, 1):.1f}x packing ratio)"
-    )
-
-    return packed_input_ids, packed_attention_mask, packed_labels, sequence_ids
+    logger.debug(f"Packed {len(lengths)} sequences into {len(packs)} rows of {row_length} tokens.")
+    return PackedSequences(packed_ids, packed_targets, position_ids)
 
 
-def create_block_diagonal_mask(
-    sequence_lengths: list[int],
-    max_length: int,
-    causal: bool = True,
-    device: torch.device | None = None,
-) -> torch.Tensor:
-    """Create a block-diagonal attention mask for packed sequences.
+def keeps_packed_sequences_apart(
+    compute_logits: Callable[[torch.Tensor, torch.Tensor], torch.Tensor], device: torch.device
+) -> bool:
+    """Checks that a model does not mix the sequences of a row, by changing one and looking at the output of another.
+
+    Models with recurrent layers mix them, for example, because these layers do not use an attention mask.
 
     Args:
-        sequence_lengths: Length of each sequence in the pack.
-        max_length: Total pack length.
-        causal: If True, apply causal masking within each block.
-        device: Target device.
+        compute_logits: Returns the [batch, length, vocabulary] logits for token ids and position ids.
+        device: Device of the model.
 
     Returns:
-        [max_length, max_length] boolean attention mask.
+        Whether the logits of the second of two sequences are the same for two different first ones.
+
+    Example:
+        >>> keeps_packed_sequences_apart(lambda ids, positions: model(ids, position_ids=positions).logits, device)
+        True
     """
-    mask = torch.zeros(max_length, max_length, dtype=torch.bool, device=device)
-    offset = 0
-    for length in sequence_lengths:
-        end = min(offset + length, max_length)
-        if causal:
-            for i in range(offset, end):
-                mask[i, offset : i + 1] = True
-        else:
-            mask[offset:end, offset:end] = True
-        offset = end
-        if offset >= max_length:
-            break
-    return mask
+    token_ids = torch.tensor([[1, 2, 3, 4, 5, 6], [4, 3, 1, 4, 5, 6]], device=device)
+    position_ids = torch.tensor([[0, 1, 2, 0, 1, 2]] * 2, device=device)
+    logits, other_logits = compute_logits(token_ids, position_ids)[:, 3:]
+    # Kernels of some devices are not exactly reproducible.
+    return torch.allclose(logits, other_logits, rtol=0, atol=1e-3 * logits.abs().max().item())
