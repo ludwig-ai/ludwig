@@ -2,6 +2,7 @@ from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import H3
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.encoders.base import BaseEncoderConfig
+from ludwig.schema.encoders.sequence_encoders import UNUSED_RNN_PARAMETERS
 from ludwig.schema.encoders.utils import register_encoder_config
 from ludwig.schema.metadata import ENCODER_METADATA
 
@@ -205,6 +206,11 @@ class H3RNNConfig(BaseEncoderConfig):
     def module_name():
         return "H3RNN"
 
+    def __post_init__(self):
+        schema_utils.warn_about_unused_parameters(
+            self, {name: reason for name, reason in UNUSED_RNN_PARAMETERS.items() if name != "recurrent_dropout"}
+        )
+
     type: str = schema_utils.ProtectedString(
         "rnn",
         description=ENCODER_METADATA["H3RNN"]["type"].long_description,
@@ -239,12 +245,10 @@ class H3RNNConfig(BaseEncoderConfig):
     )
 
     cell_type: str = schema_utils.StringOptions(
-        ["rnn", "lstm", "lstm_block", "ln", "lstm_cudnn", "gru", "gru_block", "gru_cudnn"],
+        ["rnn", "lstm", "gru"],
         default="rnn",
-        description="The type of recurrent cell to use. Available values are: `rnn`, `lstm`, `lstm_block`, `lstm`, "
-        "`ln`, `lstm_cudnn`, `gru`, `gru_block`, `gru_cudnn`. For reference about the differences between "
-        "the cells please refer to PyTorch's documentation. We suggest to use the `block` variants on "
-        "CPU and the `cudnn` variants on GPU because of their increased speed. ",
+        description="The type of recurrent cell to use. Available values are: `rnn`, `lstm`, `gru`. For reference "
+        "about the differences between the cells please refer to PyTorch's documentation.",
         parameter_metadata=ENCODER_METADATA["H3RNN"]["cell_type"],
     )
 

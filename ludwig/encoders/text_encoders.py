@@ -26,6 +26,7 @@ from transformers import AutoConfig
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import ENCODER_OUTPUT, TEXT
 from ludwig.encoders.base import Encoder
+from ludwig.encoders.pretrained_utils import get_architecture, is_in_checkpoint, load_config_or_default
 from ludwig.encoders.registry import register_encoder
 from ludwig.encoders.types import EncoderOutputDict
 from ludwig.modules.reduction_modules import SequenceReducer
@@ -67,10 +68,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _cls_pooled_error_message(encoder: str):
-    # TODO(Arnav): Remove this once we have reduce_output options set for
-    # each encoder type in the schema
-    raise ValueError(f"reduce_output cannot be cls_pooled for {encoder}")
+def _get_pooled_output(transformer_outputs) -> torch.Tensor:
+    """Returns a vector for each text: the output of the pooling layer or, for models without one, such as DeBERTa, the
+    last hidden state of the first token, which is `[CLS]` in models of the BERT family."""
+    pooled_output = transformer_outputs.get("pooler_output")
+    return transformer_outputs["last_hidden_state"][:, 0] if pooled_output is None else pooled_output
 
 
 class HFTextEncoder(Encoder):
@@ -94,10 +96,19 @@ class HFTextEncoder(Encoder):
         final_hf_config_params = {k: v for k, v in transformer_config.items() if k in schema_keys}
         encoder_config_dict = encoder_config.to_dict()
         encoder_config_dict.update(final_hf_config_params)
+        if encoder_config.use_pretrained:
+            encoder_config_dict["architecture"] = get_architecture(
+                encoder_config.pretrained_model_name_or_path, transformer
+            )
         return self.get_schema_cls().from_dict(encoder_config_dict)
 
     def _init_transformer_from_scratch(
-        self, hf_model_cls: type, hf_config_cls: type, hf_config_params: dict[str, Any], vocab_size: int
+        self,
+        hf_model_cls: type,
+        hf_config_cls: type,
+        hf_config_params: dict[str, Any],
+        vocab_size: int,
+        encoder_config: SequenceEncoderConfig | None,
     ):
         """Initializes the transformer model from scratch. This is in contrast to loading a pre-trained model.
 
@@ -107,10 +118,29 @@ class HFTextEncoder(Encoder):
             hf_config_params: The HuggingFace config parameters exposed through the Ludwig schema.
             vocab_size: The vocab size of the dataset. Because we are training from scratch, we can resize the
                 token embeddings table freely.
+            encoder_config: The config of the encoder, which has the architecture if the model was trained before.
         Returns:
             The transformer model.
         """
         config = hf_config_cls(**hf_config_params)
+        # Only the weights are loaded later if the model is a pretrained one. All other models are defined by the
+        # parameters of the encoder.
+        if getattr(encoder_config, "use_pretrained", False):
+            model_name = encoder_config.pretrained_model_name_or_path
+            architecture = encoder_config.architecture
+            if architecture and architecture["model_name"] == model_name:
+                # The size of the vocabulary is part of the architecture.
+                return hf_model_cls(hf_config_cls.from_dict(architecture["config"]))
+
+            # Some encoders do not have parameters for the size of the model.
+            size_name = hf_config_cls.attribute_map.get("hidden_size", "hidden_size")
+            has_size = size_name in hf_config_params
+            # Ludwig 0.17.1 to 0.18.2 saved the defaults of DeBERTa instead of the size of the pretrained model.
+            if hf_config_cls.model_type == "deberta-v2" or (not has_size and model_name != self.DEFAULT_MODEL_NAME):
+                pretrained_config = load_config_or_default(hf_config_cls, model_name, config)
+                if pretrained_config is not config:
+                    # The vocabulary of the model can be larger than the one of its tokenizer.
+                    return hf_model_cls(pretrained_config)
         transformer = hf_model_cls(config)
         self._maybe_resize_token_embeddings(transformer, vocab_size)
         return transformer
@@ -183,13 +213,17 @@ class HFTextEncoderImpl(HFTextEncoder):
 
         vocab_size = kwargs["vocab_size"]
         hf_config_params = {k: v for k, v in kwargs.items() if k in schema_cls.get_hf_config_param_names()}
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 model_cls, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
-            transformer = self._init_transformer_from_scratch(model_cls, config_cls, hf_config_params, vocab_size)
+            transformer = self._init_transformer_from_scratch(
+                model_cls, config_cls, hf_config_params, vocab_size, encoder_config
+            )
 
         if encoder_config is not None:
             self.config = self._init_config(transformer, hf_config_params.keys(), encoder_config)
@@ -198,7 +232,9 @@ class HFTextEncoderImpl(HFTextEncoder):
 
         self.reduce_output = reduce_output
         if not self.reduce_output == "cls_pooled":
-            self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+            self.reduce_sequence = SequenceReducer(
+                reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size
+            )
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
         self.max_sequence_length = max_sequence_length
 
@@ -211,10 +247,10 @@ class HFTextEncoderImpl(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         if self.reduce_output == "cls_pooled":
-            hidden = transformer_outputs["pooler_output"]
+            hidden = _get_pooled_output(transformer_outputs)
         else:
             hidden = transformer_outputs["last_hidden_state"][:, 1:-1, :]  # bos + [sent] + sep
-            hidden = self.reduce_sequence(hidden, self.reduce_output)
+            hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @property
@@ -320,13 +356,17 @@ class ALBERTEncoder(HFTextEncoder):
             "eos_token_id": eos_token_id,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 AlbertModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
-            transformer = self._init_transformer_from_scratch(AlbertModel, AlbertConfig, hf_config_params, vocab_size)
+            transformer = self._init_transformer_from_scratch(
+                AlbertModel, AlbertConfig, hf_config_params, vocab_size, encoder_config
+            )
 
         if encoder_config is not None:
             self.config = self._init_config(transformer, hf_config_params.keys(), encoder_config)
@@ -335,7 +375,9 @@ class ALBERTEncoder(HFTextEncoder):
 
         self.reduce_output = reduce_output
         if not self.reduce_output == "cls_pooled":
-            self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+            self.reduce_sequence = SequenceReducer(
+                reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size
+            )
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
         self.max_sequence_length = max_sequence_length
 
@@ -351,7 +393,7 @@ class ALBERTEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]
-            hidden = self.reduce_sequence(hidden, self.reduce_output)
+            hidden = self.reduce_sequence(hidden)
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -448,7 +490,7 @@ class MT5Encoder(HFTextEncoder):
             "relative_attention_num_buckets": relative_attention_num_buckets,
             "dropout_rate": dropout_rate,
             "layer_norm_epsilon": layer_norm_epsilon,
-            "initializer_factor": initializer_factor,
+            "initializer_factor": float(initializer_factor),
             "feed_forward_proj": feed_forward_proj,
             "is_encoder_decoder": is_encoder_decoder,
             "use_cache": use_cache,
@@ -459,13 +501,17 @@ class MT5Encoder(HFTextEncoder):
             "decoder_start_token_id": decoder_start_token_id,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 MT5EncoderModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
-            transformer = self._init_transformer_from_scratch(MT5EncoderModel, MT5Config, hf_config_params, vocab_size)
+            transformer = self._init_transformer_from_scratch(
+                MT5EncoderModel, MT5Config, hf_config_params, vocab_size, encoder_config
+            )
 
         if encoder_config is not None:
             self.config = self._init_config(transformer, hf_config_params.keys(), encoder_config)
@@ -473,9 +519,7 @@ class MT5Encoder(HFTextEncoder):
             self.config = None
 
         self.reduce_output = reduce_output
-        if reduce_output == "cls_pooled":
-            _cls_pooled_error_message(self.__class__.__name__)
-        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size)
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
         self.max_sequence_length = max_sequence_length
 
@@ -487,7 +531,7 @@ class MT5Encoder(HFTextEncoder):
             attention_mask=mask,
         )
         hidden = transformer_outputs[0][:, 1:-1, :]
-        hidden = self.reduce_sequence(hidden, self.reduce_output)
+        hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -569,14 +613,16 @@ class XLMRoBERTaEncoder(HFTextEncoder):
             "type_vocab_size": type_vocab_size,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 XLMRobertaModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
             transformer = self._init_transformer_from_scratch(
-                XLMRobertaModel, XLMRobertaConfig, hf_config_params, vocab_size
+                XLMRobertaModel, XLMRobertaConfig, hf_config_params, vocab_size, encoder_config
             )
 
         if encoder_config is not None:
@@ -586,7 +632,9 @@ class XLMRoBERTaEncoder(HFTextEncoder):
 
         self.reduce_output = reduce_output
         if not self.reduce_output == "cls_pooled":
-            self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+            self.reduce_sequence = SequenceReducer(
+                reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size
+            )
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
         self.max_sequence_length = max_sequence_length
 
@@ -602,7 +650,7 @@ class XLMRoBERTaEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]
-            hidden = self.reduce_sequence(hidden, self.reduce_output)
+            hidden = self.reduce_sequence(hidden)
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -705,13 +753,17 @@ class BERTEncoder(HFTextEncoder):
             "classifier_dropout": classifier_dropout,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 BertModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
-            transformer = self._init_transformer_from_scratch(BertModel, BertConfig, hf_config_params, vocab_size)
+            transformer = self._init_transformer_from_scratch(
+                BertModel, BertConfig, hf_config_params, vocab_size, encoder_config
+            )
 
         if encoder_config is not None:
             self.config = self._init_config(transformer, hf_config_params.keys(), encoder_config)
@@ -720,7 +772,9 @@ class BERTEncoder(HFTextEncoder):
 
         self.reduce_output = reduce_output
         if not self.reduce_output == "cls_pooled":
-            self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+            self.reduce_sequence = SequenceReducer(
+                reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size
+            )
 
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
 
@@ -738,7 +792,7 @@ class BERTEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]
-            hidden = self.reduce_sequence(hidden, self.reduce_output)
+            hidden = self.reduce_sequence(hidden)
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -865,21 +919,23 @@ class XLMEncoder(HFTextEncoder):
             "bos_token_id": bos_token_id,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 XLMModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
-            transformer = self._init_transformer_from_scratch(XLMModel, XLMConfig, hf_config_params, vocab_size)
+            transformer = self._init_transformer_from_scratch(
+                XLMModel, XLMConfig, hf_config_params, vocab_size, encoder_config
+            )
 
         self.config = self._init_config(transformer, hf_config_params, encoder_config)
 
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
         self.reduce_output = reduce_output
-        if self.reduce_output == "cls_pooled":
-            _cls_pooled_error_message(self.__class__.__name__)
-        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size)
         self.max_sequence_length = max_sequence_length
 
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> EncoderOutputDict:
@@ -891,7 +947,7 @@ class XLMEncoder(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         hidden = transformer_outputs[0]
-        hidden = self.reduce_sequence(hidden, self.reduce_output)
+        hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -985,14 +1041,16 @@ class GPTEncoder(HFTextEncoder):
             "initializer_range": initializer_range,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 OpenAIGPTModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
             transformer = self._init_transformer_from_scratch(
-                OpenAIGPTModel, OpenAIGPTConfig, hf_config_params, vocab_size
+                OpenAIGPTModel, OpenAIGPTConfig, hf_config_params, vocab_size, encoder_config
             )
 
         if encoder_config is not None:
@@ -1001,9 +1059,7 @@ class GPTEncoder(HFTextEncoder):
             self.config = None
 
         self.reduce_output = reduce_output
-        if self.reduce_output == "cls_pooled":
-            _cls_pooled_error_message(self.__class__.__name__)
-        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size)
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
         self.max_sequence_length = max_sequence_length
 
@@ -1016,7 +1072,7 @@ class GPTEncoder(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         hidden = transformer_outputs[0]
-        hidden = self.reduce_sequence(hidden, self.reduce_output)
+        hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1082,6 +1138,7 @@ class GPT2Encoder(HFTextEncoder):
         initializer_range: float = 0.02,
         scale_attn_weights: bool = True,
         pretrained_kwargs: dict | None = None,
+        saved_weights_in_checkpoint: bool = False,
         encoder_config=None,
         **kwargs,
     ):
@@ -1106,13 +1163,17 @@ class GPT2Encoder(HFTextEncoder):
             "scale_attn_weights": scale_attn_weights,
         }
 
-        if use_pretrained:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 GPT2Model, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
-            transformer = self._init_transformer_from_scratch(GPT2Model, GPT2Config, hf_config_params, vocab_size)
+            transformer = self._init_transformer_from_scratch(
+                GPT2Model, GPT2Config, hf_config_params, vocab_size, encoder_config
+            )
 
         if encoder_config is not None:
             self.config = self._init_config(transformer, hf_config_params.keys(), encoder_config)
@@ -1122,9 +1183,7 @@ class GPT2Encoder(HFTextEncoder):
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
         self.max_sequence_length = max_sequence_length
         self.reduce_output = reduce_output
-        if self.reduce_output == "cls_pooled":
-            _cls_pooled_error_message(self.__class__.__name__)
-        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size)
 
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> EncoderOutputDict:
         if mask is not None:
@@ -1135,7 +1194,7 @@ class GPT2Encoder(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         hidden = transformer_outputs[0]
-        hidden = self.reduce_sequence(hidden, self.reduce_output)
+        hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1237,13 +1296,17 @@ class RoBERTaEncoder(HFTextEncoder):
             "type_vocab_size": type_vocab_size,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 RobertaModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
-            transformer = self._init_transformer_from_scratch(RobertaModel, RobertaConfig, hf_config_params, vocab_size)
+            transformer = self._init_transformer_from_scratch(
+                RobertaModel, RobertaConfig, hf_config_params, vocab_size, encoder_config
+            )
 
         if encoder_config is not None:
             self.config = self._init_config(transformer, hf_config_params.keys(), encoder_config)
@@ -1254,7 +1317,9 @@ class RoBERTaEncoder(HFTextEncoder):
         self.max_sequence_length = max_sequence_length
         self.reduce_output = reduce_output
         if not self.reduce_output == "cls_pooled":
-            self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+            self.reduce_sequence = SequenceReducer(
+                reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size
+            )
 
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> EncoderOutputDict:
         if mask is not None:
@@ -1268,7 +1333,7 @@ class RoBERTaEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]  # bos + [sent] + sep
-            hidden = self.reduce_sequence(hidden, self.reduce_output)
+            hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1387,13 +1452,17 @@ class XLNetEncoder(HFTextEncoder):
             "eos_token_id": eos_token_id,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 XLNetModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
-            transformer = self._init_transformer_from_scratch(XLNetModel, XLNetConfig, hf_config_params, vocab_size)
+            transformer = self._init_transformer_from_scratch(
+                XLNetModel, XLNetConfig, hf_config_params, vocab_size, encoder_config
+            )
 
         if encoder_config is not None:
             self.config = self._init_config(transformer, hf_config_params.keys(), encoder_config)
@@ -1402,9 +1471,7 @@ class XLNetEncoder(HFTextEncoder):
 
         self.max_sequence_length = max_sequence_length
         self.reduce_output = reduce_output
-        if self.reduce_output == "cls_pooled":
-            _cls_pooled_error_message(self.__class__.__name__)
-        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size)
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
 
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> EncoderOutputDict:
@@ -1416,7 +1483,7 @@ class XLNetEncoder(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         hidden = transformer_outputs[0]
-        hidden = self.reduce_sequence(hidden, self.reduce_output)
+        hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1505,14 +1572,16 @@ class DistilBERTEncoder(HFTextEncoder):
             "seq_classif_dropout": seq_classif_dropout,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 DistilBertModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
             transformer = self._init_transformer_from_scratch(
-                DistilBertModel, DistilBertConfig, hf_config_params, vocab_size
+                DistilBertModel, DistilBertConfig, hf_config_params, vocab_size, encoder_config
             )
 
         if encoder_config is not None:
@@ -1522,10 +1591,8 @@ class DistilBERTEncoder(HFTextEncoder):
 
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
         self.reduce_output = reduce_output
-        if self.reduce_output == "cls_pooled":
-            _cls_pooled_error_message(self.__class__.__name__)
         self.max_sequence_length = max_sequence_length
-        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size)
         self.last_inputs = None
         self.last_hidden = None
 
@@ -1540,7 +1607,7 @@ class DistilBERTEncoder(HFTextEncoder):
         hidden = transformer_outputs[0][:, 1:-1, :]
         self.last_inputs = inputs
         self.last_hidden = hidden
-        hidden = self.reduce_sequence(hidden, self.reduce_output)
+        hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1637,14 +1704,16 @@ class CamemBERTEncoder(HFTextEncoder):
             "classifier_dropout": classifier_dropout,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 CamembertModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
             transformer = self._init_transformer_from_scratch(
-                CamembertModel, CamembertConfig, hf_config_params, vocab_size
+                CamembertModel, CamembertConfig, hf_config_params, vocab_size, encoder_config
             )
 
         if encoder_config is not None:
@@ -1655,7 +1724,9 @@ class CamemBERTEncoder(HFTextEncoder):
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
         self.reduce_output = reduce_output
         if not self.reduce_output == "cls_pooled":
-            self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+            self.reduce_sequence = SequenceReducer(
+                reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size
+            )
         self.max_sequence_length = max_sequence_length
 
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> EncoderOutputDict:
@@ -1670,7 +1741,7 @@ class CamemBERTEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]
-            hidden = self.reduce_sequence(hidden, self.reduce_output)
+            hidden = self.reduce_sequence(hidden)
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -1741,7 +1812,7 @@ class T5Encoder(HFTextEncoder):
         relative_attention_num_buckets: int = 32,
         dropout_rate: float = 0.1,
         layer_norm_eps: float = 1e-6,
-        initializer_factor: float = 1,
+        initializer_factor: float = 1.0,
         feed_forward_proj: str = "relu",
         pretrained_kwargs: dict | None = None,
         encoder_config=None,
@@ -1762,17 +1833,21 @@ class T5Encoder(HFTextEncoder):
             "relative_attention_num_buckets": relative_attention_num_buckets,
             "dropout_rate": dropout_rate,
             "layer_norm_eps": layer_norm_eps,
-            "initializer_factor": initializer_factor,
+            "initializer_factor": float(initializer_factor),
             "feed_forward_proj": feed_forward_proj,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 T5Model, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
-            transformer = self._init_transformer_from_scratch(T5Model, T5Config, hf_config_params, vocab_size)
+            transformer = self._init_transformer_from_scratch(
+                T5Model, T5Config, hf_config_params, vocab_size, encoder_config
+            )
 
         if encoder_config is not None:
             self.config = self._init_config(transformer, hf_config_params.keys(), encoder_config)
@@ -1781,9 +1856,7 @@ class T5Encoder(HFTextEncoder):
 
         self.max_sequence_length = max_sequence_length
         self.reduce_output = reduce_output
-        if self.reduce_output == "cls_pooled":
-            _cls_pooled_error_message(self.__class__.__name__)
-        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size)
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
 
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> EncoderOutputDict:
@@ -1795,7 +1868,7 @@ class T5Encoder(HFTextEncoder):
             attention_mask=mask,
         )
         hidden = transformer_outputs[0][:, 0:-1, :]  # [eos token]
-        hidden = self.reduce_sequence(hidden, self.reduce_output)
+        hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1896,13 +1969,17 @@ class ELECTRAEncoder(HFTextEncoder):
             "classifier_dropout": classifier_dropout,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 ElectraModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
-            transformer = self._init_transformer_from_scratch(ElectraModel, ElectraConfig, hf_config_params, vocab_size)
+            transformer = self._init_transformer_from_scratch(
+                ElectraModel, ElectraConfig, hf_config_params, vocab_size, encoder_config
+            )
 
         if encoder_config is not None:
             self.config = self._init_config(transformer, hf_config_params.keys(), encoder_config)
@@ -1911,9 +1988,7 @@ class ELECTRAEncoder(HFTextEncoder):
 
         self.max_sequence_length = max_sequence_length
         self.reduce_output = reduce_output
-        if self.reduce_output == "cls_pooled":
-            _cls_pooled_error_message(self.__class__.__name__)
-        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size)
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
 
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> EncoderOutputDict:
@@ -1925,7 +2000,7 @@ class ELECTRAEncoder(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         hidden = transformer_outputs[0][:, 1:-1, :]
-        hidden = self.reduce_sequence(hidden, self.reduce_output)
+        hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1987,6 +2062,7 @@ class LongformerEncoder(HFTextEncoder):
         trainable: bool = False,
         adapter: BaseAdapterConfig | None = None,
         vocab_size: int = 50265,
+        architecture: dict | None = None,
         num_tokens: int | None = None,
         pretrained_kwargs: dict | None = None,
         encoder_config=None,
@@ -2003,14 +2079,16 @@ class LongformerEncoder(HFTextEncoder):
             **kwargs,
         )
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 LongformerModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
             transformer = self._init_transformer_from_scratch(
-                LongformerModel, LongformerConfig, hf_config_params, vocab_size
+                LongformerModel, LongformerConfig, hf_config_params, vocab_size, encoder_config
             )
 
         if encoder_config is not None:
@@ -2020,7 +2098,9 @@ class LongformerEncoder(HFTextEncoder):
 
         self.reduce_output = reduce_output
         if not self.reduce_output == "cls_pooled":
-            self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+            self.reduce_sequence = SequenceReducer(
+                reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size
+            )
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
         self.max_sequence_length = max_sequence_length
 
@@ -2036,7 +2116,7 @@ class LongformerEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]  # bos + [sent] + sep
-            hidden = self.reduce_sequence(hidden, self.reduce_output)
+            hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -2117,8 +2197,9 @@ class ModernBERTEncoder(HFTextEncoder):
 
         from transformers import ModernBertConfig, ModernBertModel
 
+        # The vocabulary size is not among these, because the padding token of ModernBERT would be outside of a small
+        # vocabulary. The embeddings are resized to it afterwards.
         hf_config_params = {
-            "vocab_size": vocab_size,
             "hidden_size": hidden_size,
             "num_hidden_layers": num_hidden_layers,
             "num_attention_heads": num_attention_heads,
@@ -2131,14 +2212,16 @@ class ModernBERTEncoder(HFTextEncoder):
             "pad_token_id": pad_token_id,
         }
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 ModernBertModel, pretrained_model_name_or_path, **pretrained_kwargs
             )
         else:
             transformer = self._init_transformer_from_scratch(
-                ModernBertModel, ModernBertConfig, hf_config_params, vocab_size
+                ModernBertModel, ModernBertConfig, hf_config_params, vocab_size, encoder_config
             )
 
         if encoder_config is not None:
@@ -2148,7 +2231,9 @@ class ModernBERTEncoder(HFTextEncoder):
 
         self.reduce_output = reduce_output
         if not self.reduce_output == "cls_pooled":
-            self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+            self.reduce_sequence = SequenceReducer(
+                reduce_mode=reduce_output, encoding_size=transformer.config.hidden_size
+            )
 
         self.transformer = self._wrap_transformer(transformer, adapter, trainable)
 
@@ -2166,7 +2251,7 @@ class ModernBERTEncoder(HFTextEncoder):
             hidden = transformer_outputs[0][:, 0, :]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]
-            hidden = self.reduce_sequence(hidden, self.reduce_output)
+            hidden = self.reduce_sequence(hidden)
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -2222,6 +2307,7 @@ class AutoTransformerEncoder(HFTextEncoder):
         self,
         pretrained_model_name_or_path: str,
         max_sequence_length: int,
+        saved_weights_in_checkpoint: bool = False,
         reduce_output: str = "sum",
         trainable: bool = False,
         adapter: BaseAdapterConfig | None = None,
@@ -2232,12 +2318,25 @@ class AutoTransformerEncoder(HFTextEncoder):
     ):
         super().__init__()
 
-        from transformers import AutoModel
+        from transformers import AutoConfig, AutoModel, CONFIG_MAPPING
 
-        pretrained_kwargs = pretrained_kwargs or {}
-        transformer, _ = load_pretrained_hf_model_with_hub_fallback(
-            AutoModel, pretrained_model_name_or_path, **pretrained_kwargs
+        architecture = getattr(encoder_config, "architecture", None)
+        # The architecture is not enough for models with their own code or with arguments for loading them.
+        can_build_model = (
+            architecture
+            and architecture["config"].get("model_type") in CONFIG_MAPPING
+            and "auto_map" not in architecture["config"]
+            and not pretrained_kwargs
         )
+        if can_build_model and is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
+        ):
+            transformer = AutoModel.from_config(AutoConfig.for_model(**architecture["config"]))
+        else:
+            pretrained_kwargs = pretrained_kwargs or {}
+            transformer, _ = load_pretrained_hf_model_with_hub_fallback(
+                AutoModel, pretrained_model_name_or_path, **pretrained_kwargs
+            )
         self._maybe_resize_token_embeddings(transformer, vocab_size)
 
         self.config = self._init_config(transformer, [], encoder_config)
@@ -2277,13 +2376,10 @@ class AutoTransformerEncoder(HFTextEncoder):
 
         transformer_outputs = self.transformer.module(**kwargs)
         if self.reduce_output == "cls_pooled":
-            # this works only if the user know that the specific model
-            # they want to use has the same outputs of
-            # the BERT base class call() function
-            hidden = transformer_outputs["pooler_output"]
+            hidden = _get_pooled_output(transformer_outputs)
         else:
             hidden = transformer_outputs["last_hidden_state"]
-            hidden = self.reduce_sequence(hidden, self.reduce_output)
+            hidden = self.reduce_sequence(hidden)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod

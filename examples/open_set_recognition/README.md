@@ -63,8 +63,8 @@ Expected output (approximate):
 Model                  | Max-prob (known) | Max-prob (unknown) | Norm known | Norm unknown
 -----------------------|-----------------|-------------------|------------|-------------
 CE Baseline            |           0.998  |              0.741 |      8.828 |        5.375
-Entropic Open-Set      |           0.974  |              0.273 |      6.254 |        0.637
-Objectosphere          |           0.874  |              0.363 |     13.843 |        2.361
+Entropic Open-Set      |           0.985  |              0.330 |      6.634 |        1.029
+Objectosphere          |           0.903  |              0.436 |     14.083 |        4.525
 ```
 
 ### Ludwig configuration

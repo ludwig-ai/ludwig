@@ -362,9 +362,30 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
             handle.deactivate_hook()
 
 
+@contextlib.contextmanager
+def use_fixed_initialization():
+    """Gives the layers that are created in this context the same weights every time.
+
+    Encoders with cached embeddings are created again for every dataset, and by every worker. Pretrained models can lack
+    weights, such as those of the pooling layer, and these would be different each time.
+
+    Example:
+        >>> with use_fixed_initialization():
+        ...     layer = torch.nn.Linear(2, 2)
+    """
+    random_state = torch.get_rng_state()
+    # Unlike `torch.manual_seed`, this does not change the generators of GPUs.
+    torch.default_generator.manual_seed(0)
+    try:
+        yield
+    finally:
+        torch.set_rng_state(random_state)
+
+
 def create_input_feature(feature_config: BaseInputFeatureConfig, encoder_obj: Encoder | None) -> InputFeature:
     input_feature_cls = get_from_registry(feature_config.type, get_input_type_registry())
-    input_feature = input_feature_cls(feature_config, encoder_obj=encoder_obj)
     if not feature_config.encoder.skip:
-        return input_feature
+        return input_feature_cls(feature_config, encoder_obj=encoder_obj)
+    with use_fixed_initialization():
+        input_feature = input_feature_cls(feature_config, encoder_obj=encoder_obj)
     return create_passthrough_input_feature(input_feature, feature_config)

@@ -27,6 +27,7 @@ from ludwig.constants import AUDIO, AUDIO_FEATURE_KEYS, COLUMN, NAME, PROC_COLUM
 from ludwig.data.lazy_utils import resolve_lazy_cache_dir
 from ludwig.features.base_feature import BasePreprocessingModule, FeaturePreprocessingMixin
 from ludwig.features.sequence_feature import SequenceInputFeature
+from ludwig.schema.encoders.audio_encoders import PretrainedAudioEncoderConfig
 from ludwig.schema.features.audio_feature import AudioInputFeatureConfig
 from ludwig.types import FeatureMetadataDict, ModelConfigDict, PreprocessingConfigDict, TrainingSetMetadataDict
 from ludwig.utils.audio_utils import (
@@ -226,6 +227,7 @@ class AudioFeatureMixin(FeaturePreprocessingMixin):
         else:
             _, sampling_rate_in_hz = torchaudio.load(first_audio_entry)
 
+        sampling_rate_in_hz = preprocessing_parameters.get("sampling_rate_in_hz") or sampling_rate_in_hz
         feature_dim = AudioFeatureMixin._get_feature_dim(preprocessing_parameters, sampling_rate_in_hz)
         audio_file_length_limit_in_s = preprocessing_parameters["audio_file_length_limit_in_s"]
         max_length = AudioFeatureMixin._get_max_length_feature(
@@ -352,6 +354,13 @@ class AudioFeatureMixin(FeaturePreprocessingMixin):
         normalization_type: str | None = None,
         type_key: str = TYPE,
     ):
+        if "sampling_rate_in_hz" in audio_feature_dict:
+            target_sampling_rate_in_hz = audio_feature_dict["sampling_rate_in_hz"]
+            assert torch.jit.isinstance(target_sampling_rate_in_hz, int)
+            if target_sampling_rate_in_hz != sampling_rate_in_hz:
+                audio = torchaudio.functional.resample(audio, int(sampling_rate_in_hz), target_sampling_rate_in_hz)
+                sampling_rate_in_hz = target_sampling_rate_in_hz
+
         feature_type: str = str(audio_feature_dict[type_key])
         if feature_type == "raw":
             audio_feature = torch.unsqueeze(audio[0], dim=-1)
@@ -559,12 +568,7 @@ class AudioFeatureMixin(FeaturePreprocessingMixin):
                 )
                 logger.info(f"Audio feature '{name}': caching in-memory audio to {cache_dir} for lazy decoding.")
                 raw_column = abs_path_column.tolist() if hasattr(abs_path_column, "tolist") else list(abs_path_column)
-                path_list = _cache_audio_column_to_disk(
-                    raw_column,
-                    cache_dir,
-                    name,
-                    sampling_rate=metadata[name].get("sampling_rate_in_hz", 16_000),
-                )
+                path_list = _cache_audio_column_to_disk(raw_column, cache_dir, name)
                 # Reconstruct a Series using the original index so that it aligns
                 # correctly with proc_df (which may have a non-0-based index after sampling).
                 if hasattr(abs_path_column, "compute"):  # Dask Series
@@ -651,6 +655,10 @@ class AudioInputFeature(AudioFeatureMixin, SequenceInputFeature):
         encoder_output = self.encoder_obj(inputs, mask=mask)
 
         return encoder_output
+
+    def update_config_after_module_init(self, feature_config):
+        if isinstance(feature_config.encoder, PretrainedAudioEncoderConfig):
+            feature_config.encoder.architecture = self.encoder_obj.architecture
 
     @property
     def input_shape(self) -> torch.Size:

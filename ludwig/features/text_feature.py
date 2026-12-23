@@ -279,7 +279,11 @@ class TextInputFeature(TextFeatureMixin, SequenceInputFeature):
         return torch.Size([self.encoder_obj.config.max_sequence_length])
 
     def update_config_after_module_init(self, feature_config):
-        feature_config.encoder = self.encoder_obj.config
+        encoder_config = self.encoder_obj.config
+        if encoder_config is not None and encoder_config.skip != feature_config.encoder.skip:
+            # Tied features share the encoder, but each has its own setting for cached embeddings.
+            encoder_config = encoder_config.model_copy(update={"skip": feature_config.encoder.skip})
+        feature_config.encoder = encoder_config
 
     @staticmethod
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):

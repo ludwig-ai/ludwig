@@ -47,7 +47,8 @@ class VersionTransformation:
         """Transforms the sepcified config, returns the transformed config."""
         prefixes = self.prefixes if self.prefixes else [""]
         for prefix in prefixes:
-            if prefix and (prefix not in config or not config[prefix]):
+            section = prefix.split(".", 1)[0]
+            if section and not config.get(section):
                 # If the prefix is non-empty (transformation applies to a specific section), but the section is either
                 # absent or empty, then skip.
                 continue

@@ -332,6 +332,35 @@ def test_sequence_combiner(
     assert tpc == upc, f"Failed to update parameters. Parameters not updated: {not_updated}"
 
 
+@pytest.mark.parametrize("encoder_type", ["mamba", "mamba2", "jamba"])
+@pytest.mark.parametrize("reduce_output", [None, "mean"])
+def test_sequence_combiner_state_space_encoders(encoder_type: str, reduce_output: str | None):
+    inputs = {"sequence": {ENCODER_OUTPUT: torch.randn(4, SEQ_SIZE, HIDDEN_SIZE)}}
+    config = load_config(
+        SequenceCombinerConfig,
+        encoder={TYPE: encoder_type, "d_model": 16, "output_size": OUTPUT_SIZE},
+        reduce_output=reduce_output,
+    )
+    combiner = SequenceCombiner(
+        {"sequence": PseudoInputFeature("sequence", [BATCH_SIZE, SEQ_SIZE, HIDDEN_SIZE])}, config=config
+    )
+    output = combiner(inputs)["combiner_output"]
+    assert output.shape[1:] == combiner.output_shape
+
+
+def test_sequence_combiner_uses_encoder_parameters():
+    config = load_config(
+        SequenceCombinerConfig, encoder={TYPE: "rnn", "cell_type": "gru", "num_layers": 3, "state_size": 16}
+    )
+    combiner = SequenceCombiner(
+        {"sequence": PseudoInputFeature("sequence", [BATCH_SIZE, SEQ_SIZE, HIDDEN_SIZE])}, config=config
+    )
+    (recurrent_layers,) = (module for module in combiner.modules() if isinstance(module, torch.nn.GRU))
+    assert recurrent_layers.input_size == HIDDEN_SIZE  # that of the inputs, not the default embedding size
+    assert recurrent_layers.num_layers == 3
+    assert recurrent_layers.hidden_size == 16
+
+
 @pytest.mark.parametrize(
     "feature_list",  # defines parameter for fixture features_to_test()
     [

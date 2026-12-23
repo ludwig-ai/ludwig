@@ -8,8 +8,7 @@ from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import ENCODER_OUTPUT, MODEL_ECD, NAME, PROC_COLUMN, TYPE
 from ludwig.features.feature_registries import get_input_type_registry
 from ludwig.features.feature_utils import LudwigFeatureDict
-from ludwig.models.base import BaseModel
-from ludwig.schema.features.base import BaseInputFeatureConfig, FeatureCollection
+from ludwig.models.base import BaseModel, use_fixed_initialization
 from ludwig.schema.features.utils import get_input_feature_cls
 from ludwig.types import FeatureConfigDict, TrainingSetMetadataDict
 from ludwig.utils.batch_size_tuner import BatchSizeEvaluator
@@ -42,9 +41,15 @@ class Embedder(LudwigModule):
 
             input_feature_configs.append(feature_obj)
 
-        feature_collection = FeatureCollection[BaseInputFeatureConfig](input_feature_configs)
+        # A feature that is tied to another one uses its encoder, which has to exist already.
+        input_feature_configs.sort(key=lambda feature_config: feature_config.tied is not None)
+        input_features = {}
+        for feature_config in input_feature_configs:
+            # The weights must not depend on the other features.
+            with use_fixed_initialization():
+                input_features[feature_config.name] = BaseModel.build_single_input(feature_config, input_features)
         try:
-            self.input_features.update(BaseModel.build_inputs(input_feature_configs=feature_collection))
+            self.input_features.update(input_features)
         except KeyError as e:
             raise KeyError(
                 f"An input feature has a name that conflicts with a class attribute of torch's ModuleDict: {e}"

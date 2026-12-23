@@ -223,3 +223,23 @@ def test_padding_does_not_change_the_output(encoder_cls, reduce_output):
     assert torch.allclose(padded, expected, atol=1e-5)
     assert not torch.allclose(other, expected, atol=1e-3)
     assert only_padding.isfinite().all()
+
+
+@pytest.mark.parametrize("encoder_class", [Mamba2Encoder, JambaEncoder])
+class TestEmbeddingParameters:
+    PARAMETERS = {"embedding_size": 16, "d_model": 16, "n_layers": 1, "num_heads": 4}
+
+    def test_frozen_embeddings(self, encoder_class):
+        encoder = encoder_class(vocab=["a", "b", "c"], embeddings_trainable=False, **self.PARAMETERS)
+        assert not encoder.embedding.weight.requires_grad
+
+    def test_sparse_representation(self, encoder_class):
+        encoder = encoder_class(vocab=["a", "b", "c"], representation="sparse", **self.PARAMETERS)
+        torch.testing.assert_close(encoder.embedding.weight.detach(), torch.eye(3))
+        assert encoder(torch.tensor([[0, 1, 2]]))["encoder_output"].shape == (1, 256)
+
+    def test_pretrained_embeddings(self, encoder_class, tmp_path):
+        path = tmp_path / "embeddings.txt"
+        path.write_text("\n".join(f"{word} " + " ".join(["0.5"] * 16) for word in "abc"))
+        encoder = encoder_class(vocab=["a", "b", "c"], pretrained_embeddings=str(path), **self.PARAMETERS)
+        torch.testing.assert_close(encoder.embedding.weight.detach(), torch.full((3, 16), 0.5))

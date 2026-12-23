@@ -6,12 +6,18 @@ can report the loss, whether the data reaches the encoder, or whether the saved 
 
 import logging
 import wave
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 import torch
+import transformers
 from PIL import Image
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
+from tokenizers.processors import TemplateProcessing
 from transformers import CLIPVisionConfig, CLIPVisionModel, SiglipVisionConfig, SiglipVisionModel
 
 from ludwig.api import LudwigModel
@@ -364,3 +370,179 @@ def test_other_outputs_select_the_model_if_all_validation_examples_are_anomalies
     statistics = results.train_stats["validation"]
     assert np.isnan(statistics["anomaly"]["loss"]).all()
     assert statistics["combined"]["loss"] == pytest.approx(statistics["y"]["loss"])
+
+
+def _train_and_load_without_pretrained_model(
+    config: dict, dataset: pd.DataFrame, pretrained: Path, tmp_path: Path, needs_weights: bool = False
+):
+    """Checks that a saved model has the same predictions, and does not need the pretrained model of its encoder.
+
+    With `needs_weights`, only the loading of the model works without the pretrained one.
+    """
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    results = model.train(dataset, output_directory=str(tmp_path / "results"), skip_save_processed_input=True)
+    expected, _ = model.predict(dataset)
+    (weights,) = pretrained.glob("*.safetensors")
+    weights.rename(tmp_path / "weights")
+    loaded_model = LudwigModel.load(f"{results.output_directory}/model", backend="local")
+    if needs_weights:
+        (tmp_path / "weights").rename(weights)
+    predictions, _ = loaded_model.predict(dataset)
+    pd.testing.assert_frame_equal(predictions, expected)
+
+
+@pytest.mark.parametrize("reduce_output", ["mean", None])
+def test_pretrained_audio_encoder(tmp_path, reduce_output):
+    sizes = {"hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2, "intermediate_size": 32}
+    pretrained = tmp_path / "pretrained"
+    model_config = transformers.Wav2Vec2Config(**sizes, conv_dim=[16] * 7, num_conv_pos_embeddings=16)
+    transformers.Wav2Vec2Model(model_config).save_pretrained(pretrained)
+
+    generator = np.random.default_rng(0)
+    paths = []
+    for index in range(16):
+        sampling_rate = [8_000, 22_050][index % 2]  # the encoder needs 16 kHz
+        path = tmp_path / f"{index}.wav"
+        with wave.open(str(path), "wb") as file:
+            file.setnchannels(1)
+            file.setsampwidth(2)
+            file.setframerate(sampling_rate)
+            file.writeframes(generator.integers(-9_000, 9_000, sampling_rate // 2, dtype=np.int16).tobytes())
+        paths.append(str(path))
+    dataset = pd.DataFrame({"audio": paths, "category": ["a", "b"] * 8})
+    encoder = {"type": "wav2vec2", "pretrained_model_name_or_path": str(pretrained), "reduce_output": reduce_output}
+    config = {
+        "input_features": [
+            {
+                "name": "audio",
+                "type": "audio",
+                "encoder": encoder,
+                "preprocessing": {"audio_file_length_limit_in_s": 0.5},
+            }
+        ],
+        "output_features": [{"name": "category", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    _train_and_load_without_pretrained_model(config, dataset, pretrained, tmp_path)
+
+
+def _save_word_tokenizer(path: Path, words: list[str]) -> int:
+    """Saves a tokenizer that splits texts into words, and returns the size of its vocabulary."""
+    vocab = ["<s>", "<pad>", "</s>", "<unk>", *words]
+    tokenizer = Tokenizer(WordLevel({word: index for index, word in enumerate(vocab)}, unk_token="<unk>"))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.post_processor = TemplateProcessing(single="<s> $A </s>", special_tokens=[("<s>", 0), ("</s>", 2)])
+    transformers.PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, bos_token="<s>", eos_token="</s>", pad_token="<pad>", unk_token="<unk>"
+    ).save_pretrained(path)
+    return len(vocab)
+
+
+@pytest.mark.parametrize(
+    "encoder_type,cache_embeddings",
+    [("roberta", False), ("roberta", True), ("auto_transformer", False), ("auto_transformer", True), ("gpt2", False)],
+)
+def test_pretrained_text_encoder_of_other_size(tmp_path, encoder_type, cache_embeddings):
+    # The configs of these encoders do not have parameters for the size of the model.
+    pretrained = tmp_path / "pretrained"
+    vocab_size = _save_word_tokenizer(pretrained, ["good", "bad", "movie"])
+    sizes = {"hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2, "intermediate_size": 32}
+    if encoder_type == "gpt2":
+        model_config = transformers.GPT2Config(n_embd=32, n_layer=1, n_head=2, vocab_size=vocab_size, n_positions=64)
+        transformers.GPT2Model(model_config).save_pretrained(pretrained)
+    else:
+        model_config = transformers.RobertaConfig(**sizes, vocab_size=vocab_size, max_position_embeddings=64)
+        transformers.RobertaModel(model_config).save_pretrained(pretrained)
+
+    dataset = pd.DataFrame({"text": ["good movie", "bad movie"] * 10, "category": ["a", "b"] * 10})
+    encoder = {"type": encoder_type, "pretrained_model_name_or_path": str(pretrained)}
+    encoder["trainable"] = not cache_embeddings
+    preprocessing = {"cache_encoder_embeddings": cache_embeddings}
+    config = {
+        "input_features": [{"name": "text", "type": "text", "encoder": encoder, "preprocessing": preprocessing}],
+        "output_features": [{"name": "category", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    # Ludwig computes the embeddings with the original model before it calls the trained one.
+    _train_and_load_without_pretrained_model(config, dataset, pretrained, tmp_path, needs_weights=cache_embeddings)
+
+
+def test_cached_embeddings_of_model_without_pooling_weights(tmp_path):
+    pretrained = tmp_path / "pretrained"
+    vocab_size = _save_word_tokenizer(pretrained, ["good", "bad", "movie"])
+    sizes = {"hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2, "intermediate_size": 32}
+    model_config = transformers.RobertaConfig(**sizes, vocab_size=vocab_size, max_position_embeddings=64)
+    transformers.RobertaModel(model_config, add_pooling_layer=False).save_pretrained(pretrained)
+
+    dataset = pd.DataFrame({"text": ["good movie", "bad movie"] * 10, "category": ["a", "b"] * 10})
+    dataset["other_text"] = dataset["text"]
+    feature = {
+        "type": "text",
+        "encoder": {
+            "type": "roberta",
+            "pretrained_model_name_or_path": str(pretrained),
+            "trainable": False,
+            "reduce_output": "cls_pooled",
+        },
+        "preprocessing": {"cache_encoder_embeddings": True},
+    }
+    config = {
+        "input_features": [{"name": "other_text", "tied": "text", **feature}, {"name": "text", **feature}],
+        "output_features": [{"name": "category", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    model.train(dataset, skip_save_training_description=True, output_directory=str(tmp_path / "results"))
+    predictions, _ = model.predict(dataset)
+    repeated_predictions, _ = model.predict(dataset)
+    pd.testing.assert_frame_equal(repeated_predictions, predictions)
+
+
+@pytest.mark.parametrize("is_first_cached,is_second_cached", [(True, False), (False, True), (True, True)])
+def test_tied_text_features_keep_their_own_caching(tmp_path, is_first_cached, is_second_cached):
+    pretrained = tmp_path / "pretrained"
+    vocab_size = _save_word_tokenizer(pretrained, ["good", "bad", "movie"])
+    sizes = {"hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2, "intermediate_size": 32}
+    model_config = transformers.BertConfig(**sizes, vocab_size=vocab_size, max_position_embeddings=64)
+    transformers.BertModel(model_config).save_pretrained(pretrained)
+
+    dataset = pd.DataFrame({"text": ["good movie", "bad movie"] * 10, "category": ["a", "b"] * 10})
+    dataset["other_text"] = dataset["text"].to_numpy()[::-1]
+    encoder = {"type": "bert", "pretrained_model_name_or_path": str(pretrained), "trainable": False}
+    config = {
+        "input_features": [
+            {
+                "name": "text",
+                "type": "text",
+                "encoder": encoder,
+                "preprocessing": {"cache_encoder_embeddings": is_first_cached},
+            },
+            {
+                "name": "other_text",
+                "type": "text",
+                "tied": "text",
+                "encoder": encoder,
+                "preprocessing": {"cache_encoder_embeddings": is_second_cached},
+            },
+        ],
+        "output_features": [{"name": "category", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    _train_and_load_without_pretrained_model(config, dataset, pretrained, tmp_path, needs_weights=True)
+
+
+def test_pretrained_text_encoder_with_half_precision(tmp_path):
+    pretrained = tmp_path / "pretrained"
+    vocab_size = _save_word_tokenizer(pretrained, ["good", "bad", "movie"])
+    sizes = {"hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2, "intermediate_size": 32}
+    model_config = transformers.BertConfig(**sizes, vocab_size=vocab_size, max_position_embeddings=64)
+    transformers.BertModel(model_config).half().save_pretrained(pretrained)
+
+    dataset = pd.DataFrame({"text": ["good movie", "bad movie"] * 10, "category": ["a", "b"] * 10})
+    encoder = {"type": "auto_transformer", "pretrained_model_name_or_path": str(pretrained), "trainable": True}
+    config = {
+        "input_features": [{"name": "text", "type": "text", "encoder": encoder}],
+        "output_features": [{"name": "category", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    _train_and_load_without_pretrained_model(config, dataset, pretrained, tmp_path)
