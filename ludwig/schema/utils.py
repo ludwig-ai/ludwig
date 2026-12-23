@@ -403,8 +403,9 @@ class LudwigBaseConfig(BaseModel, metaclass=_LudwigModelMeta):
                             data[fname] = mfield._deserialize(value, fname, data)
                         except Exception as e:
                             # Re-raise ConfigValidationError (from __post_init__) and
-                            # from _deserialize rather than swallowing them
-                            if isinstance(e, ConfigValidationError):
+                            # from _deserialize rather than swallowing them. An ImportError says which
+                            # package an option needs.
+                            if isinstance(e, (ConfigValidationError, ImportError)):
                                 raise
                             pass  # Let pydantic handle other validation errors
                     break
