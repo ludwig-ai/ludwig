@@ -17,18 +17,24 @@ import json
 import logging
 import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
 import pytest
+import torch
+import torchaudio
 from PIL import Image
+from scipy.io import wavfile
+from starlette.datastructures import UploadFile
 
 from ludwig import serve
 from ludwig.api import LudwigModel
 from ludwig.constants import BATCH_SIZE, DECODER, TRAINER
 from ludwig.serve import server
+from ludwig.utils import serving_media
 from ludwig.utils.data_utils import read_csv
 from tests.integration_tests.utils import (
     audio_feature,
@@ -334,6 +340,13 @@ def test_server_integration_with_audio(single_record, tmpdir):
         assert model_output == server_response
 
 
+def _wav_bytes(samples: torch.Tensor, sampling_rate: int = 16000) -> bytes:
+    """Contents of a 16 bit WAV file with the samples, which have a dimension for channels and one for time."""
+    file = io.BytesIO()
+    wavfile.write(file, sampling_rate, (samples.numpy().T * 32767).astype(np.int16))
+    return file.getvalue()
+
+
 def _media_model(feature_type, *, name="media"):
     return Mock(
         config={
@@ -367,10 +380,14 @@ def test_batch_resolves_uploads_only_in_media_columns():
         ]
     )
     paths = []
+    samples = torch.sin(torch.arange(1600) / 10)[None]
 
     def predict(dataset):
         paths.extend(Path(value) for value in dataset["media"])
-        assert [path.read_bytes() for path in paths] == [b"audio bytes", b"audio bytes"]
+        for path in paths:
+            decoded, sampling_rate = torchaudio.load(str(path))
+            assert sampling_rate == 16000
+            torch.testing.assert_close(decoded, samples, atol=1e-4, rtol=0)
         assert dataset["caption"].tolist() == ["upload.wav", "ordinary text"]
         assert dataset["embedding"].tolist() == [[1], [2]]
         return pd.DataFrame({"result": [1, 2]}), None
@@ -383,7 +400,7 @@ def test_batch_resolves_uploads_only_in_media_columns():
     response = TestClient(server(model)).post(
         "/batch_predict",
         data={"dataset": json.dumps(dataset)},
-        files={"file": ("upload.wav", b"audio bytes", "audio/wav")},
+        files={"file": ("upload.wav", _wav_bytes(samples), "audio/wav")},
     )
 
     assert response.status_code == 200
@@ -399,7 +416,7 @@ def test_serving_enforces_media_limits(endpoint, limit, monkeypatch):
     elif limit == "upload":
         monkeypatch.setattr(serve, "MAX_UPLOAD_BYTES", 32)
     else:
-        monkeypatch.setattr(serve, "MAX_IMAGE_PIXELS", 8)
+        monkeypatch.setattr(serving_media, "MAX_IMAGE_PIXELS", 8)
 
     image = io.BytesIO()
     Image.new("RGB", (4, 4)).save(image, format="PNG")
@@ -428,3 +445,113 @@ def test_serving_limits_streamed_form_without_content_length(monkeypatch):
 
     assert response.status_code == 413
     model.predict.assert_not_called()
+
+
+def _post_batch(model, filenames, uploads, **server_options):
+    """Sends a batch request with one row for each file name."""
+    dataset = {"columns": ["media"], "data": [[filename] for filename in filenames]}
+    files = [("file", (name, contents, "application/octet-stream")) for name, contents in uploads.items()]
+    return TestClient(server(model, **server_options)).post(
+        "/batch_predict", data={"dataset": json.dumps(dataset)}, files=files
+    )
+
+
+def _answering(model):
+    model.predict.side_effect = lambda dataset: (pd.DataFrame({"result": [1] * len(dataset)}), None)
+    return model
+
+
+def test_batch_rows_are_limited():
+    image = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(image, format="PNG")
+    model = _answering(_media_model("image"))
+    uploads = {"a.png": image.getvalue()}
+
+    assert _post_batch(model, ["a.png"] * 3, uploads, max_batch_rows=3).status_code == 200
+    model.predict.reset_mock()
+    response = _post_batch(model, ["a.png"] * 4, uploads, max_batch_rows=3)
+
+    assert response.status_code == 413
+    assert response.json() == {"error": "Prediction batch exceeds 3 rows."}
+    model.predict.assert_not_called()
+
+
+@pytest.mark.parametrize("feature_type", ["image", "audio"])
+def test_media_limits_count_each_row(feature_type, monkeypatch):
+    # One upload is decoded or resized again for each row that names it.
+    monkeypatch.setattr(serving_media, "MAX_BATCH_PIXELS", 40)
+    monkeypatch.setattr(serving_media, "MAX_BATCH_AUDIO_SECONDS", 0.25)
+    image = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(image, format="PNG")
+    contents = {"image": image.getvalue(), "audio": _wav_bytes(torch.zeros(1, 1600))}[feature_type]
+    model = _answering(_media_model(feature_type))
+
+    assert _post_batch(model, ["a"] * 2, {"a": contents}).status_code == 200
+    model.predict.reset_mock()
+    assert _post_batch(model, ["a"] * 3, {"a": contents}).status_code == 413
+    model.predict.assert_not_called()
+
+
+@pytest.mark.parametrize("limit", ["MAX_AUDIO_SECONDS", "MAX_BATCH_AUDIO_SAMPLES"])
+def test_long_audio_is_rejected(limit, monkeypatch):
+    model = _answering(_media_model("audio"))
+    uploads = {"a.wav": _wav_bytes(torch.zeros(2, 16000))}
+    assert _post_batch(model, ["a.wav"], uploads).status_code == 200
+    model.predict.reset_mock()
+
+    monkeypatch.setattr(serving_media, limit, 0.5 if limit == "MAX_AUDIO_SECONDS" else 16000)
+    response = _post_batch(model, ["a.wav"], uploads)
+
+    assert response.status_code == 413
+    assert response.json() == {"error": "Uploaded audio exceeds the length limit."}
+    model.predict.assert_not_called()
+
+
+@pytest.mark.parametrize("sampling_rate", [1, 47999, 400000])
+def test_unusual_sampling_rates_are_rejected(sampling_rate):
+    model = _media_model("audio")
+    response = _post_batch(model, ["a.wav"], {"a.wav": _wav_bytes(torch.zeros(1, 1600), sampling_rate)})
+    assert response.status_code == 400
+    assert "sampling rate" in response.json()["error"]
+    model.predict.assert_not_called()
+
+
+@pytest.mark.parametrize("filename", ["a.wav", "a.m3u8"])
+@pytest.mark.parametrize("prefix", [b"", b"ID3\x04\x00\x00\x00\x00\x00\x00"])
+@pytest.mark.parametrize(
+    "contents", ["ffconcat version 1.0\nfile {name}\n", "#EXTM3U\n#EXTINF:1,\n{path}\n#EXT-X-ENDLIST\n"]
+)
+def test_audio_uploads_cannot_refer_to_other_files(filename, prefix, contents, tmp_path):
+    other = tmp_path / "other.wav"
+    other.write_bytes(_wav_bytes(torch.zeros(1, 1600)))
+    model = _media_model("audio")
+    upload = prefix + contents.format(name=other.name, path=other).encode()
+
+    response = _post_batch(model, [filename], {filename: upload})
+
+    assert response.status_code == 400
+    assert response.json() == {"error": "Upload a supported audio file."}
+    model.predict.assert_not_called()
+
+
+@pytest.mark.parametrize("container", ["wav", "mp3", "flac", "ogg", "tagged mp3"])
+def test_audio_uploads_keep_their_samples(container, tmp_path):
+    from torchcodec.encoders import AudioEncoder
+
+    path = tmp_path / f"original.{container.split()[-1]}"
+    # The rate is one that the encoders of all formats support.
+    AudioEncoder(torch.stack([torch.sin(torch.arange(24000) / n) / 2 for n in (10, 20)]), sample_rate=48000).to_file(
+        path
+    )
+    if container == "tagged mp3":
+        path.write_bytes(b"ID3\x04\x00\x00\x00\x00\x01\x00" + bytes(128) + path.read_bytes())
+    expected, expected_rate = torchaudio.load(str(path))
+
+    with ExitStack() as files:
+        upload = UploadFile(io.BytesIO(path.read_bytes()), filename="x")
+        converted, _ = serve._read_media_upload(upload, "audio", files, serving_media.MediaBudget())
+        samples, sampling_rate = torchaudio.load(converted)
+
+    assert sampling_rate == expected_rate
+    torch.testing.assert_close(samples, expected, atol=0, rtol=0)
+    assert not os.path.exists(converted)

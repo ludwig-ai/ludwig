@@ -7,8 +7,8 @@ minor release. We do not backport fixes to older minor versions.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.17.x  | :white_check_mark: |
-| < 0.17  | :x:                |
+| 0.18.x  | :white_check_mark: |
+| < 0.18  | :x:                |
 
 If you are running an older version, please upgrade before reporting an issue,
 so we can confirm it still reproduces on a supported release.

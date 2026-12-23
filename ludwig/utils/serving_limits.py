@@ -19,17 +19,20 @@ class WorkersBusy(Exception):
     """All inference slots are occupied."""
 
 
-def check_batch_rows(num_rows: int) -> None:
+def check_batch_rows(num_rows: int, max_rows: int | None = None) -> None:
     """Raises `RequestTooLarge` if a batch has too many rows.
 
     Args:
         num_rows: Number of rows to predict.
+        max_rows: Number of rows that are allowed, by default `MAX_BATCH_ROWS`.
 
     Example:
         >>> check_batch_rows(2)
     """
-    if num_rows > MAX_BATCH_ROWS:
-        raise RequestTooLarge(f"Prediction batch exceeds {MAX_BATCH_ROWS} rows.")
+    if max_rows is None:
+        max_rows = MAX_BATCH_ROWS
+    if num_rows > max_rows:
+        raise RequestTooLarge(f"Prediction batch exceeds {max_rows} rows.")
 
 
 async def read_json(stream: AsyncIterable[bytes]) -> Any:

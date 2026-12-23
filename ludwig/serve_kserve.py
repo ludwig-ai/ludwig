@@ -8,21 +8,25 @@ This module provides a thin :class:`LudwigKServeModel` that wraps a trained
 
     python -m ludwig.serve_kserve --model_name=sentiment --model_path=/path/to/model
 
-or by constructing ``LudwigKServeModel`` manually and handing it to ``kserve.ModelServer``.
+or by calling :func:`serve_ludwig_model`.
 
 The shim keeps the Ludwig-side predict contract unchanged — input features are sent
-either as named inputs (v2 protocol) or as a dict-of-dicts in the request body, and
-predictions are returned in the v2 response envelope.
+either as named inputs (v2 protocol), or as one record, a list of records or
+``{"instances": [records]}`` in the request body (v1 protocol), and predictions are
+returned in the v2 response envelope. Image and audio inputs are refused, because a
+request can only hold their paths and not the files.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from typing import Any
 
 from ludwig.utils.serving_limits import (
     check_batch_rows,
+    LimitRequestSize,
     MAX_CONCURRENT_PREDICTIONS,
     PREDICTION_TIMEOUT,
     run_bounded,
@@ -62,7 +66,7 @@ def _build_model_class():
             logger.info("KServe loaded Ludwig model from %s", self.model_path)
             return self.ready
 
-        async def predict(self, payload: dict | Any, headers: dict | None = None) -> dict:
+        async def predict(self, payload: dict | Any, headers: dict | None = None) -> Any:
             async def work():
                 return await asyncio.to_thread(self._predict_sync, payload)
 
@@ -73,48 +77,88 @@ def _build_model_class():
             except TimeoutError as exc:
                 raise HTTPException(status_code=504, detail="Prediction timed out.") from exc
 
-        def _predict_sync(self, payload: dict | Any) -> dict:
+        def _predict_sync(self, payload: dict | Any) -> Any:
             import pandas as pd
 
             from ludwig.utils.server_utils import json_media_error
 
-            # v2 protocol: {"inputs": [{"name": ..., "shape": ..., "datatype": ..., "data": [...]}]}
+            is_infer_request = isinstance(payload, kserve.InferRequest)
             try:
-                if isinstance(payload, dict) and "inputs" in payload:
-                    records = _v2_inputs_to_records(payload["inputs"])
-                else:
-                    records = payload if isinstance(payload, list) else [payload]
-                    check_batch_rows(len(records))
-            except (KeyError, TypeError, ValueError) as exc:
+                records = _infer_request_to_records(payload) if is_infer_request else _payload_to_records(payload)
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
                 raise HTTPException(status_code=400, detail="Invalid or oversized prediction batch.") from exc
 
-            df = pd.DataFrame(records)
-            if error := json_media_error(self._model.config, df.columns):
+            columns = {name for record in records for name in record}
+            if error := json_media_error(self._model.config, columns):
                 raise HTTPException(status_code=400, detail=error)
-            preds, _ = self._model.predict(dataset=df)
-            pred_records = preds.to_dict(orient="records")
+            try:
+                preds, _ = self._model.predict(dataset=pd.DataFrame(records))
+            except Exception as exc:
+                logger.exception("Failed to run a prediction")
+                # The message can hold paths or values of the training data, so it is only logged.
+                raise HTTPException(status_code=500, detail="Could not run inference on the model.") from exc
 
-            # Emit v2 response envelope.
-            outputs = []
-            if pred_records:
-                for col in pred_records[0]:
-                    outputs.append(
-                        {
-                            "name": col,
-                            "shape": [len(pred_records)],
-                            # All outputs serialised as BYTES (string) for simplicity.
-                            # A future improvement could infer FP32/INT64 etc. from the
-                            # Ludwig output feature type to comply more strictly with v2.
-                            "datatype": "BYTES",
-                            "data": [str(rec.get(col)) for rec in pred_records],
-                        }
-                    )
-            return {
-                "model_name": self.name,
-                "outputs": outputs,
-            }
+            # All outputs serialised as BYTES (string) for simplicity.
+            # A future improvement could infer FP32/INT64 etc. from the
+            # Ludwig output feature type to comply more strictly with v2.
+            outputs = [
+                {
+                    "name": column,
+                    "shape": [len(preds)],
+                    "datatype": "BYTES",
+                    "data": [str(prediction) for prediction in preds[column]],
+                }
+                for column in preds.columns
+            ]
+            if not is_infer_request:
+                return {"model_name": self.name, "outputs": outputs}
+
+            if payload.from_grpc:
+                for output in outputs:
+                    output["data"] = [prediction.encode("utf-8") for prediction in output["data"]]
+            return kserve.InferResponse(
+                response_id=payload.id or str(uuid.uuid4()),
+                model_name=self.name,
+                infer_outputs=[kserve.InferOutput(**output) for output in outputs],
+            )
 
     return LudwigKServeModel
+
+
+def _payload_to_records(payload: Any) -> list[dict]:
+    """Reads the rows of a JSON body, and raises a `ValueError` if it is not a batch within the limits.
+
+    Example:
+        >>> _payload_to_records({"instances": [{"text": "hi"}]})
+        [{'text': 'hi'}]
+    """
+    if isinstance(payload, dict) and isinstance(payload.get("inputs"), list):
+        return _v2_inputs_to_records(payload["inputs"])
+    if isinstance(payload, dict) and isinstance(payload.get("instances"), list):
+        payload = payload["instances"]
+    records = payload if isinstance(payload, list) else [payload]
+    check_batch_rows(len(records))
+    if not records or not all(isinstance(record, dict) for record in records):
+        raise ValueError("Expected a JSON object or a list of them.")
+    return records
+
+
+def _infer_request_to_records(request: Any) -> list[dict]:
+    """Reads the rows of the `kserve.InferRequest` that KServe makes of v2 HTTP and gRPC requests."""
+    inputs = []
+    for infer_input in request.inputs:
+        if infer_input.shape:
+            check_batch_rows(infer_input.shape[0])
+        if infer_input.datatype == "BYTES":
+            values = [value.decode("utf-8") if isinstance(value, bytes) else value for value in infer_input.data]
+        else:
+            # Gives the rows of inputs with several dimensions, such as vectors, their shape.
+            values = infer_input.as_numpy().tolist()
+        inputs.append({"name": infer_input.name, "data": values})
+    records = _v2_inputs_to_records(inputs)
+    if not records:
+        raise ValueError("Expected at least one input with a row.")
+    return records
 
 
 def _v2_inputs_to_records(inputs: list[dict]) -> list[dict]:
@@ -149,6 +193,10 @@ def serve_ludwig_model(model_name: str, model_path: str, http_port: int = 8080) 
         http_port: HTTP port to bind. Default matches KServe's convention.
     """
     kserve = _import_kserve()
+    from kserve.model_server import app
+
+    # KServe reads whole bodies into memory before it calls the model.
+    app.add_middleware(LimitRequestSize)
     model_cls = _build_model_class()
     model = model_cls(model_name, model_path)
     model.load()

@@ -18,10 +18,18 @@ Usage:
 Requires: pip install vllm
 """
 
+import asyncio
 import logging
 import os
+from typing import Annotated
+
+from ludwig.utils.serving_limits import LimitRequestSize, MAX_BATCH_ROWS, run_bounded, WorkersBusy
 
 logger = logging.getLogger(__name__)
+
+# Requests that wait for the engine, or run on it. Further ones get status 503.
+MAX_PENDING_GENERATIONS = 32
+GENERATION_TIMEOUT = 600.0
 
 
 def create_vllm_app(
@@ -31,6 +39,7 @@ def create_vllm_app(
     gpu_memory_utilization: float = 0.9,
     quantization: str | None = None,
     tensor_parallel_size: int = 1,
+    generation_timeout: float = GENERATION_TIMEOUT,
 ):
     """Create a FastAPI app with OpenAI-compatible LLM serving backed by vLLM.
 
@@ -41,6 +50,7 @@ def create_vllm_app(
         gpu_memory_utilization: Fraction of GPU memory to use (0.0-1.0).
         quantization: Quantization method (awq, gptq, fp8, None).
         tensor_parallel_size: Number of GPUs for tensor parallelism.
+        generation_timeout: Seconds to wait for a generation before returning HTTP 504.
 
     Returns:
         FastAPI application with OpenAI-compatible endpoints.
@@ -53,8 +63,11 @@ def create_vllm_app(
             "Note: vLLM requires a GPU and CUDA toolkit."
         )
 
-    from fastapi import FastAPI
+    from fastapi import FastAPI, HTTPException
     from pydantic import BaseModel as PydanticBaseModel
+    from pydantic import Field
+
+    from ludwig.globals import LUDWIG_VERSION
 
     # Resolve the HuggingFace model path from Ludwig model directory
     # Ludwig stores the fine-tuned model in model/model_weights/
@@ -85,21 +98,46 @@ def create_vllm_app(
 
     class ChatCompletionRequest(PydanticBaseModel):
         model: str = model_name
-        messages: list[ChatMessage]
+        messages: list[ChatMessage] = Field(min_length=1)
         temperature: float = 1.0
         top_p: float = 1.0
-        max_tokens: int = 256
+        max_tokens: int = Field(default=256, ge=1)
         stop: list[str] | None = None
 
     class CompletionRequest(PydanticBaseModel):
         model: str = model_name
-        prompt: str | list[str]
+        prompt: str | Annotated[list[str], Field(min_length=1, max_length=MAX_BATCH_ROWS)]
         temperature: float = 1.0
         top_p: float = 1.0
-        max_tokens: int = 256
+        max_tokens: int = Field(default=256, ge=1)
         stop: list[str] | None = None
 
-    app = FastAPI(title="Ludwig LLM Server (vLLM)", version="0.12.0")
+    app = FastAPI(title="Ludwig LLM Server (vLLM)", version=LUDWIG_VERSION)
+    app.add_middleware(LimitRequestSize)
+
+    pending = asyncio.Semaphore(MAX_PENDING_GENERATIONS)
+    # `LLM.generate` cannot run in several threads at the same time.
+    engine = asyncio.Lock()
+
+    async def generate(prompts: list[str], request: ChatCompletionRequest | CompletionRequest) -> list:
+        """Generates one output for each prompt, and translates failures to HTTP errors."""
+        sampling_params = SamplingParams(
+            temperature=request.temperature,
+            top_p=request.top_p,
+            max_tokens=request.max_tokens,
+            stop=request.stop,
+        )
+
+        async def work():
+            async with engine:
+                return await asyncio.to_thread(llm.generate, prompts, sampling_params)
+
+        try:
+            return await run_bounded(pending, work, generation_timeout)
+        except WorkersBusy as exc:
+            raise HTTPException(status_code=503, detail="The server is busy.") from exc
+        except TimeoutError as exc:
+            raise HTTPException(status_code=504, detail="Generation timed out.") from exc
 
     @app.get("/")
     def health():
@@ -113,7 +151,7 @@ def create_vllm_app(
         }
 
     @app.post("/v1/chat/completions")
-    def chat_completions(request: ChatCompletionRequest):
+    async def chat_completions(request: ChatCompletionRequest):
         # Build prompt from messages
         prompt_parts = []
         for msg in request.messages:
@@ -125,14 +163,7 @@ def create_vllm_app(
                 prompt_parts.append(f"Assistant: {msg.content}")
         prompt = "\n".join(prompt_parts) + "\nAssistant:"
 
-        sampling_params = SamplingParams(
-            temperature=request.temperature,
-            top_p=request.top_p,
-            max_tokens=request.max_tokens,
-            stop=request.stop,
-        )
-
-        outputs = llm.generate([prompt], sampling_params)
+        outputs = await generate([prompt], request)
         generated_text = outputs[0].outputs[0].text
 
         return {
@@ -154,17 +185,10 @@ def create_vllm_app(
         }
 
     @app.post("/v1/completions")
-    def completions(request: CompletionRequest):
+    async def completions(request: CompletionRequest):
         prompts = [request.prompt] if isinstance(request.prompt, str) else request.prompt
 
-        sampling_params = SamplingParams(
-            temperature=request.temperature,
-            top_p=request.top_p,
-            max_tokens=request.max_tokens,
-            stop=request.stop,
-        )
-
-        outputs = llm.generate(prompts, sampling_params)
+        outputs = await generate(prompts, request)
         choices = []
         for i, output in enumerate(outputs):
             choices.append(
