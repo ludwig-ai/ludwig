@@ -6,6 +6,11 @@ on:
   push:
     branches: ["main", "release-*"]
 
+env:
+  # Ray's thread that exports metrics can log after its logger is destroyed, which crashes Python with a segmentation
+  # fault when it exits, after all tests have passed. The tests do not use these metrics.
+  RAY_enable_open_telemetry: "false"
+
 jobs:
   slow-pytest:
     name: py-slow
