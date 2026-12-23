@@ -8,7 +8,7 @@ from ludwig.data.cache.util import calculate_checksum
 from ludwig.data.dataset.base import DatasetManager
 from ludwig.utils import data_utils
 from ludwig.utils.defaults import default_random_seed
-from ludwig.utils.fs_utils import delete, path_exists
+from ludwig.utils.fs_utils import delete, has_remote_protocol, makedirs, path_exists
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +165,32 @@ class PreprocessedDataCache:
                 return tempfile.gettempdir()
             return dataset.get_cache_directory()
         return self._cache_dir
+
+    def create_directory(self) -> None:
+        """Create the configured cache directory if it is missing.
+
+        Object stores have no directories, and creating a bucket needs permissions that writing to it does not.
+
+        Example:
+            >>> LocalBackend(cache_dir="/data/cache").cache.create_directory()  # doctest: +SKIP
+        """
+        if self._cache_dir is not None and not has_remote_protocol(self._cache_dir):
+            makedirs(self._cache_dir, exist_ok=True)
+
+    def get_split_path(self, dataset_path: str) -> str:
+        """Return where the splits of a dataset file are written: the cache directory, or next to the dataset.
+
+        Args:
+            dataset_path: Path of the dataset.
+
+        Example:
+            >>> LocalBackend(cache_dir="/data/cache").cache.get_split_path("/shared/loans.csv")  # doctest: +SKIP
+            '/data/cache/loans.split.parquet'
+        """
+        split_path = data_utils.get_split_path(dataset_path)
+        if self._cache_dir is None:
+            return split_path
+        return os.path.join(self._cache_dir, os.path.basename(split_path))
 
     def can_cache(self, skip_save_processed_input: bool) -> bool:
         return self._dataset_manager.can_cache(skip_save_processed_input)

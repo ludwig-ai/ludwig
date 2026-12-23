@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from ludwig.api import LudwigModel
+from ludwig.backend.base import LocalBackend
 from ludwig.constants import CHECKSUM, META, TEST, TRAINING, VALIDATION
 from ludwig.data.cache.manager import alphanum, PreprocessedDataCache
 from ludwig.data.cache.types import CacheableDataframe, wrap
@@ -98,8 +99,7 @@ def test_cache_dataset(use_cache_dir, use_split, use_df, tmpdir, change_test_dir
     test_set = pd.DataFrame()
     validation_set = pd.DataFrame()
 
-    if use_cache_dir:
-        os.makedirs(cache_dir)
+    manager.create_directory()
     cache.put(training_set, test_set, validation_set, training_set_metadata)
 
     for cache_path in cache_map.values():
@@ -168,6 +168,33 @@ def test_split_depends_on_the_training_seed(tmpdir, keep_cache, has_missing_targ
     first_rows = get_test_rows(random_seed=1)
     assert get_test_rows(random_seed=2) != first_rows
     assert get_test_rows(random_seed=1) == first_rows
+
+
+def test_cache_directory_receives_everything_that_is_written(tmp_path):
+    """The directory had to exist, and the splits were written next to the dataset even if that is read-only."""
+    dataset_dir, cache_dir = tmp_path / "data", tmp_path / "new" / "cache"
+    dataset_dir.mkdir()
+    csv_path = dataset_dir / "data.csv"
+    pd.DataFrame({"x": np.arange(200.0), "y": np.arange(200.0)}).to_csv(csv_path, index=False)
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "number"}],
+    }
+
+    model = LudwigModel(config, backend=LocalBackend(cache_dir=str(cache_dir)))
+    model.preprocess(str(csv_path), skip_save_processed_input=False)
+
+    assert [path.name for path in dataset_dir.iterdir()] == ["data.csv"]
+    assert (cache_dir / "data.split.parquet").exists()
+    assert len(list(cache_dir.glob("*.meta.json"))) == 1
+
+
+def test_remote_cache_directories_are_not_created(monkeypatch):
+    """Creating a bucket needs permissions that writing to it does not."""
+    monkeypatch.setattr("ludwig.data.cache.manager.makedirs", lambda *args, **kwargs: pytest.fail("created"))
+    cache = PreprocessedDataCache(PandasDatasetManager(backend=LocalTestBackend()), cache_dir="s3://bucket/cache")
+    cache.create_directory()
+    assert cache.get_split_path("s3://data/loans.csv") == "s3://bucket/cache/loans.split.parquet"
 
 
 def test_loaded_model_uses_the_cache(tmpdir):
