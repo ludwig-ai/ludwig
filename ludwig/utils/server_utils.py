@@ -10,17 +10,33 @@ from starlette.datastructures import UploadFile
 from starlette.responses import JSONResponse
 
 from ludwig.constants import AUDIO, COLUMN, IMAGE, NAME, TYPE
-from ludwig.utils.data_utils import NumpyEncoder
+from ludwig.utils.data_utils import get_sanitized_feature_name, NumpyEncoder
 
 
 def json_media_error(config: dict, columns: Iterable[str]) -> str | None:
-    """JSON serving cannot supply trusted image or audio uploads."""
+    """Explains why a JSON request is refused, if it has values for image or audio inputs.
+
+    JSON serving cannot supply trusted image or audio uploads. Names are compared as preprocessing does, which replaces
+    some characters of the column names of a dataset.
+
+    Args:
+        config: Config of the served model.
+        columns: Names of the values in the request.
+
+    Returns:
+        The error message, or `None` if the request has no image or audio inputs.
+
+    Example:
+        >>> config = {"input_features": [{"name": "my_photo", "column": "my_photo", "type": "image"}]}
+        >>> json_media_error(config, ["my.photo"])
+        'JSON requests do not support image or audio inputs: my.photo.'
+    """
     media_columns = {
-        feature.get(COLUMN) or feature.get(NAME)
+        get_sanitized_feature_name(feature.get(COLUMN) or feature.get(NAME))
         for feature in config.get("input_features", [])
         if feature.get(TYPE) in (AUDIO, IMAGE)
     }
-    if supplied := media_columns.intersection(columns):
+    if supplied := {str(column) for column in columns if get_sanitized_feature_name(str(column)) in media_columns}:
         return f"JSON requests do not support image or audio inputs: {', '.join(sorted(supplied))}."
     return None
 

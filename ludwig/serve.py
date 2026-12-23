@@ -37,7 +37,7 @@ from ludwig.api import LudwigModel
 from ludwig.constants import AUDIO, COLUMN, IMAGE, TYPE
 from ludwig.contrib import add_contrib_callback_args
 from ludwig.globals import LUDWIG_VERSION
-from ludwig.utils.data_utils import numpy_to_python
+from ludwig.utils.data_utils import get_sanitized_feature_name, numpy_to_python
 from ludwig.utils.print_utils import get_logging_level_registry, print_ludwig
 from ludwig.utils.serving_limits import run_bounded, WorkersBusy
 
@@ -396,12 +396,17 @@ def _read_media_upload(upload: "UploadFile", feature_type: str, files: ExitStack
         raise InvalidMediaInput("Upload a supported image file.") from exc
 
 
+def _get_input_type(column: str, input_types: dict[str, str]) -> str | None:
+    """Type of the input feature that preprocessing reads from a column, which it finds by the sanitized name."""
+    return input_types.get(get_sanitized_feature_name(str(column)))
+
+
 def convert_input(form: "FormData", input_types: dict[str, str], files: ExitStack) -> dict:
     """Read media only from uploaded files and keep scalar form fields unchanged."""
     entry = {}
     pixel_budget = _ImageBudget()
     for column, value in form.multi_items():
-        feature_type = input_types.get(column)
+        feature_type = _get_input_type(column, input_types)
         if feature_type in (AUDIO, IMAGE):
             if not isinstance(value, UploadFile):
                 raise InvalidMediaInput(f"Upload a file for media input '{column}'.")
@@ -420,7 +425,7 @@ def convert_batch_input(form: "FormData", input_types: dict[str, str], files: Ex
     converted = {}
     pixel_budget = _ImageBudget()
     for i, column in enumerate(data["columns"]):
-        feature_type = input_types.get(column)
+        feature_type = _get_input_type(column, input_types)
         if feature_type not in (AUDIO, IMAGE):
             continue
         for row in data["data"]:

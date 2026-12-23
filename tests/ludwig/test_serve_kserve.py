@@ -71,3 +71,15 @@ def test_kserve_worker_stays_busy_after_timeout(predictor, monkeypatch):
                 await asyncio.sleep(0.01)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("column", ["my_photo", "my.photo"])
+@pytest.mark.parametrize("v2", [False, True])
+def test_kserve_rejects_media(predictor, v2, column):
+    # Preprocessing reads the value of both columns for the feature.
+    predictor._model.config = {"input_features": [{"name": "my_photo", "column": "my_photo", "type": "image"}]}
+    payload = {"inputs": [{"name": column, "data": ["attachment"]}]} if v2 else {column: "attachment"}
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(predictor.predict(payload))
+    assert error.value.status_code == 400
+    predictor._model.predict.assert_not_called()
