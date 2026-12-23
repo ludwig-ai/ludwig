@@ -111,6 +111,9 @@ logger = logging.getLogger(__name__)
 
 
 class LudwigMetric(Metric, ABC):
+    # Whether the metric compares the prediction of each position with the target of the next one by itself.
+    shifts_targets = False
+
     @classmethod
     def can_report(cls, feature: "OutputFeature") -> bool:  # noqa: F821
         return True
@@ -280,7 +283,11 @@ class MeanMetric(LudwigMetric):
         self.avg = _MeanMetric()
 
     def update(self, preds: Tensor, target: Tensor) -> None:
-        self.avg.update(self.get_current_value(preds, target))
+        value = torch.as_tensor(self.get_current_value(preds, target))
+        # Values of the examples, instead of their mean, count once each.
+        weight = torch.as_tensor(1 if value.ndim else self.get_weight(preds, target), dtype=torch.float32)
+        # The mean over nothing is not a number, but does not count either.
+        self.avg.update(torch.where(weight.to(value.device) == 0, 0.0, value), weight.to(value.device))
 
     def compute(self) -> Tensor:
         return self.avg.compute()
@@ -289,9 +296,33 @@ class MeanMetric(LudwigMetric):
         super().reset()
         self.avg.reset()
 
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
+        """Returns how many values `get_current_value` averages, so that batches count according to their size.
+
+        Args:
+            preds: Predictions of a batch.
+            target: Targets of a batch.
+
+        Returns:
+            By default, the number of examples.
+
+        Example:
+            >>> metric.get_weight(preds, target=torch.zeros(4))
+            4
+        """
+        return target.shape[0] if target.ndim else 1
+
     @abstractmethod
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
         raise NotImplementedError()
+
+
+def _count_targets(target: Tensor, padding_id: int | None = None) -> Tensor:
+    """Counts the tokens of sequences that have a target: LLMs mask the others, other models pad them."""
+    is_ignored = target == IGNORE_INDEX_TOKEN_ID
+    if padding_id is not None and not is_ignored.any():
+        is_ignored = target == padding_id
+    return (~is_ignored).sum()
 
 
 @register_metric(ROOT_MEAN_SQUARED_PERCENTAGE_ERROR, [NUMBER], MINIMIZE, PREDICTIONS)
@@ -411,15 +442,23 @@ class SequenceSoftmaxCrossEntropyMetric(LossMetric):
     def get_current_value(self, preds: Tensor, target: Tensor):
         return self.sequence_softmax_cross_entropy_function(preds, target)
 
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
+        return _count_targets(target, self.sequence_softmax_cross_entropy_function.loss_fn.ignore_index)
+
 
 @register_metric("next_token_softmax_cross_entropy", [SEQUENCE, TEXT], MINIMIZE, LOGITS)
 class NextTokenSoftmaxCrossEntropyMetric(LossMetric):
+    shifts_targets = True
+
     def __init__(self, config: SequenceSoftmaxCrossEntropyLossConfig, **kwargs):
         super().__init__()
         self.next_token_softmax_cross_entropy_function = NextTokenSoftmaxCrossEntropyLoss(config)
 
     def get_current_value(self, preds: Tensor, target: Tensor):
         return self.next_token_softmax_cross_entropy_function(preds, target)
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
+        return _count_targets(target[:, 1:])
 
 
 @register_metric("sigmoid_cross_entropy", [SET], MINIMIZE, LOGITS)
@@ -439,9 +478,19 @@ class TokenAccuracyMetric(MeanMetric):
 
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
         target = target.type(preds.dtype)
+        is_ignored = target == IGNORE_INDEX_TOKEN_ID
+        if is_ignored.any():
+            # LLMs mask what is not part of the target, on any side. For them, the padding id of the other models is a
+            # token like any other.
+            return (preds == target)[~is_ignored].float().mean()
         target_sequence_length = sequence_length_2D(target)
         masked_correct_preds = masked_correct_predictions(target, preds, target_sequence_length)
         return torch.mean(masked_correct_preds)
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
+        if (target == IGNORE_INDEX_TOKEN_ID).any():
+            return _count_targets(target)
+        return sequence_length_2D(target).sum()
 
 
 @register_metric(SEQUENCE_ACCURACY, [SEQUENCE, TEXT], MAXIMIZE, PREDICTIONS)
@@ -450,7 +499,13 @@ class SequenceAccuracyMetric(MeanMetric):
         super().__init__()
 
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        return torch.sum(torch.all(preds == target, dim=1)) / target.size()[0]
+        is_ignored = target == IGNORE_INDEX_TOKEN_ID
+        is_correct = torch.all((preds == target) | is_ignored, dim=1)
+        # A sequence without any target, because the prompt filled the whole input, is neither right nor wrong.
+        return is_correct[~is_ignored.all(dim=1)].float().mean()
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
+        return (target != IGNORE_INDEX_TOKEN_ID).any(dim=1).sum()
 
 
 def _exp_of_loss(loss: Tensor) -> Tensor:
@@ -481,6 +536,8 @@ class PerplexityMetric(Perplexity, LudwigMetric):
 
 @register_metric(NEXT_TOKEN_PERPLEXITY, [SEQUENCE, TEXT], MINIMIZE, LOGITS)
 class NextTokenPerplexityMetric(MeanMetric):
+    shifts_targets = True
+
     def __init__(self, **kwargs):
         super().__init__()
         self.next_token_softmax_cross_entropy_function = NextTokenSoftmaxCrossEntropyLoss({})
@@ -489,6 +546,9 @@ class NextTokenPerplexityMetric(MeanMetric):
         # We can't use torchmetrics perplexity because it calculates normal cross-entropy
         # loss as opposed to shifted cross entropy loss.
         return self.next_token_softmax_cross_entropy_function(preds.float(), target)
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
+        return _count_targets(target[:, 1:])
 
     def compute(self) -> Tensor:
         # The mean of the perplexities of the batches would be dominated by the worst batch.

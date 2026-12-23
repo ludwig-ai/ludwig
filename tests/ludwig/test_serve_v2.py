@@ -1,14 +1,17 @@
 """Tests for modernized serving."""
 
 import asyncio
+import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
+import pandas as pd
 import pytest
 from starlette.testclient import TestClient
 
 from ludwig import serve_ray_serve, serve_v2
 from ludwig.serve_v2 import build_request_schema, build_response_schema, ModelManager
+from ludwig.utils import serving_limits
 from ludwig.utils.data_utils import numpy_to_python
 
 
@@ -104,16 +107,106 @@ def test_json_media_is_rejected(endpoint, monkeypatch):
     model.predict.assert_not_called()
 
 
-def test_ray_serve_rejects_json_media(monkeypatch):
-    monkeypatch.setattr(
-        serve_ray_serve, "_import_ray_serve", lambda: SimpleNamespace(deployment=lambda **_: lambda cls: cls)
-    )
-    deployment_cls = serve_ray_serve.make_ludwig_deployment_class()
-    deployment = deployment_cls.__new__(deployment_cls)
-    deployment._model = _media_model("audio")
-    request = SimpleNamespace(json=AsyncMock(return_value=[{"media": "attachment"}]))
+@pytest.fixture
+def client(monkeypatch):
+    """Client of a server whose model returns the number `x` of each row."""
+    model = Mock(config={"input_features": [{"name": "x", "column": "x", "type": "number"}], "output_features": []})
+    model.predict.side_effect = lambda dataset, **_: (pd.DataFrame(dataset)[["x"]], None)
+    manager = serve_v2.ModelManager()
+    manager.model, manager.config, manager._input_features_set = model, model.config, {"x"}
+    monkeypatch.setattr(serve_v2, "model_manager", manager)
+    client = TestClient(serve_v2.create_app(prediction_timeout=0.2))
+    client.model = model
+    return client
 
-    response = asyncio.run(deployment(request))
+
+def test_predictions_within_the_limits(client):
+    assert client.post("/predict", json={"x": 1.5}).json() == {"x": 1.5}
+    assert client.post("/batch_predict", json=[{"x": 1}, {"x": 2}]).json()["data"] == [[1], [2]]
+
+
+@pytest.mark.parametrize("endpoint", ["/predict", "/batch_predict"])
+def test_too_large_requests_are_rejected(client, endpoint, monkeypatch):
+    monkeypatch.setattr(serving_limits, "MAX_REQUEST_BYTES", 32)
+    assert client.post(endpoint, json={"x": 1}).status_code == 200
+    client.model.predict.reset_mock()
+    assert client.post(endpoint, json={"x": 1, "padding": "a" * 32}).status_code == 413
+    client.model.predict.assert_not_called()
+
+
+def test_too_many_rows_are_rejected(client, monkeypatch):
+    monkeypatch.setattr(serving_limits, "MAX_BATCH_ROWS", 2)
+    response = client.post("/batch_predict", json=[{"x": 1}] * 3)
+    assert response.status_code == 413
+    client.model.predict.assert_not_called()
+
+
+def test_timed_out_predictions_keep_their_slot(client):
+    """They cannot be interrupted, so new ones are refused instead of piling up behind them."""
+    is_released = threading.Event()
+
+    def predict(dataset, **_):
+        is_released.wait(10)
+        return pd.DataFrame(dataset), None
+
+    client.model.predict.side_effect = predict
+    with client:  # one event loop for all requests
+        try:
+            statuses = [client.post("/predict", json={"x": 1}).status_code for _ in range(3)]
+        finally:
+            is_released.set()
+    assert statuses == [504, 504, 503]
+
+
+def test_errors_of_the_model_are_not_sent_to_the_client(client):
+    client.model.predict.side_effect = RuntimeError("secret path")
+    response = client.post("/predict", json={"x": 1})
+    assert response.status_code == 500
+    assert "secret" not in response.text
+
+
+def _ray_serve_deployment(monkeypatch, model):
+    options = {}
+
+    def deployment(**kwargs):
+        options.update(kwargs)
+        return lambda cls: cls
+
+    monkeypatch.setattr(serve_ray_serve, "_import_ray_serve", lambda: SimpleNamespace(deployment=deployment))
+    monkeypatch.setattr("ludwig.api.LudwigModel.load", lambda path: model)
+    return serve_ray_serve.make_ludwig_deployment_class()("model"), options
+
+
+def _http_request(body: bytes):
+    async def stream():
+        yield body
+
+    return SimpleNamespace(stream=stream)
+
+
+def test_ray_serve_rejects_json_media(monkeypatch):
+    model = _media_model("audio")
+    deployment, _ = _ray_serve_deployment(monkeypatch, model)
+
+    response = asyncio.run(deployment(_http_request(b'[{"media": "attachment"}]')))
 
     assert response.status_code == 400
-    deployment._model.predict.assert_not_called()
+    model.predict.assert_not_called()
+
+
+def test_ray_serve_limits(monkeypatch):
+    model = Mock(config={"input_features": [{"name": "x", "column": "x", "type": "number"}]})
+    model.predict.side_effect = lambda dataset: (dataset, None)
+    deployment, options = _ray_serve_deployment(monkeypatch, model)
+    monkeypatch.setattr(serving_limits, "MAX_BATCH_ROWS", 2)
+    monkeypatch.setattr(serving_limits, "MAX_REQUEST_BYTES", 40)
+
+    def call(request):
+        return asyncio.run(deployment(request))
+
+    assert call(_http_request(b'{"x": 1}')) == call({"x": 1}) == {"x": 1}
+    assert call(_http_request(b'[{"x": 1}]')) == call([{"x": 1}]) == {"predictions": [{"x": 1}]}
+    assert call(_http_request(b'[{"x": 1}, {"x": 1}, {"x": 1}]')).status_code == 413
+    assert call(_http_request(b'{"x": 1, "padding": "aaaaaaaaaaaaaaaaaaaaaaaaaaa"}')).status_code == 413
+    assert call(_http_request(b"[1")).status_code == call(_http_request(b"[1]")).status_code == 400
+    assert options["max_ongoing_requests"] == 2 and options["max_queued_requests"] > 0

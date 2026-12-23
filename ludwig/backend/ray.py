@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
 from ludwig.backend.base import Backend, BackendCapabilities, RemoteTrainingMixin
 from ludwig.backend.datasource import read_binary_files_with_index
+from ludwig.backend.utils.ray_environment import disable_ray_metrics_export
 from ludwig.constants import MODEL_ECD, MODEL_LLM, NAME, PREPROCESSING, PROC_COLUMN, TYPE
 from ludwig.data.dataframe.base import DataFrameEngine
 
@@ -1125,7 +1126,15 @@ class RayBackend(RemoteTrainingMixin, Backend):
 
 
 def initialize_ray():
+    """Connects to the Ray cluster of this machine, or starts one if there is none.
+
+    Example:
+        >>> initialize_ray()
+        >>> ray.is_initialized()
+        True
+    """
     if not ray.is_initialized():
+        disable_ray_metrics_export()
         try:
             ray.init("auto", ignore_reinit_error=True)
         except ConnectionError:
@@ -1141,8 +1150,5 @@ def init_ray_local():
         True
     """
     logger.info("Initializing new Ray cluster...")
-    # Ray exports its internal metrics from a thread that still runs while the process exits. If it logs a message after
-    # the logger was destroyed, the process crashes with a segmentation fault although everything succeeded. Ray reads
-    # the variable when it starts, also in the processes that it starts.
-    os.environ.setdefault("RAY_enable_open_telemetry", "false")
+    disable_ray_metrics_export()
     ray.init(ignore_reinit_error=True)

@@ -429,6 +429,15 @@ class OutputFeature(BaseFeature, LudwigModule, ABC):
         """Creates and returns a CalibrationModule that converts logits to a probability distribution."""
         return None
 
+    def get_metric_function(self, metric_name: str) -> LudwigMetric:
+        """Returns the metric that is reported under a name.
+
+        Example:
+            >>> output_feature.get_metric_function("loss") is output_feature.eval_loss_metric
+            True
+        """
+        return self._metric_functions[metric_name]
+
     @property
     def eval_loss_metric(self) -> LudwigMetric:
         return self._eval_loss_metric.module

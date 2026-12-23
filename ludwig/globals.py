@@ -17,6 +17,7 @@
 LUDWIG_VERSION = "0.18.2"
 
 MODEL_FILE_NAME = "model"
+STARTING_WEIGHTS_DIR_NAME = "starting_weights"
 MODEL_WEIGHTS_FILE_NAME = "model_weights"  # legacy pickle format
 MODEL_WEIGHTS_SAFETENSORS_FILE_NAME = "model_weights.safetensors"
 MODEL_HYPERPARAMETERS_FILE_NAME = "model_hyperparameters.json"

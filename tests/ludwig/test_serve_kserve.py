@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from ludwig import serve_kserve
+from ludwig.utils import serving_limits
 
 
 @pytest.fixture
@@ -25,7 +26,7 @@ def predictor(monkeypatch):
 
 @pytest.mark.parametrize("v2", [False, True])
 def test_kserve_batch_limit(predictor, monkeypatch, v2):
-    monkeypatch.setattr(serve_kserve, "MAX_BATCH_ROWS", 2)
+    monkeypatch.setattr(serving_limits, "MAX_BATCH_ROWS", 2)
     payload = {"inputs": [{"name": "x", "data": [1, 2, 3]}]} if v2 else [{"x": n} for n in range(3)]
     with pytest.raises(HTTPException) as error:
         asyncio.run(predictor.predict(payload))

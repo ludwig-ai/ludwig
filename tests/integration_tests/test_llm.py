@@ -1684,23 +1684,23 @@ def test_llm_used_tokens(tmpdir):
     ) as f:
         progress_tracker = json.load(f)
 
-    assert progress_tracker["cumulative_step_token_usage"]["11"] == progress_tracker["total_tokens_used"] == 621
+    assert progress_tracker["cumulative_step_token_usage"]["11"] == progress_tracker["total_tokens_used"] == 603
     assert progress_tracker["checkpoint_to_epoch"] == {"1": 1, "2": 1, "3": 2, "4": 2, "5": 3, "6": 3}
     assert progress_tracker["checkpoint_to_step"] == {"1": 4, "2": 4, "3": 8, "4": 8, "5": 12, "6": 12}
     assert progress_tracker["cumulative_checkpoint_token_usage"] == {
-        "1": 207,
-        "2": 207,
-        "3": 414,
-        "4": 414,
-        "5": 621,
-        "6": 621,
+        "1": 201,
+        "2": 201,
+        "3": 402,
+        "4": 402,
+        "5": 603,
+        "6": 603,
     }
     assert progress_tracker["incremental_checkpoint_token_usage"] == {
-        "1": 207,
+        "1": 201,
         "2": 0,
-        "3": 207,
+        "3": 201,
         "4": 0,
-        "5": 207,
+        "5": 201,
         "6": 0,
     }
 

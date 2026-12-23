@@ -899,3 +899,12 @@ def _upgrade_removed_text_encoders(feature: FeatureConfigDict) -> FeatureConfigD
         encoder[TYPE] = replacement
 
     return feature
+
+
+@register_config_transformation("0.18.3", ["trainer"])
+def _remove_packing_of_inference_only_trainer(trainer: TrainerConfigDict) -> TrainerConfigDict:
+    """Remove options that the config of LLMs without training had by mistake, instead of the fine-tuning one."""
+    if trainer.get(TYPE) == "none":
+        trainer.pop("packing", None)
+        trainer.pop("packing_max_sequences_per_pack", None)
+    return trainer

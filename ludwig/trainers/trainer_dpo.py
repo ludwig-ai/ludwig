@@ -26,6 +26,7 @@ from functools import cached_property
 
 import numpy as np
 import torch
+from transformers import GenerationConfig
 
 from ludwig.constants import (
     COMBINED,
@@ -46,7 +47,13 @@ from ludwig.trainers.registry import register_llm_trainer
 from ludwig.trainers.trainer_llm import FineTuneTrainer, MAX_EVALUATION_EXAMPLES
 from ludwig.types import FeatureConfigDict
 from ludwig.utils.batch_size_tuner import BatchSizeEvaluator, LLMFinetuneTrainerBatchSizeEvaluator
-from ludwig.utils.llm_utils import generate_merged_ids, remove_left_padding
+from ludwig.utils.llm_utils import (
+    generate_merged_ids,
+    get_effective_generation_settings,
+    get_remote_code_arguments,
+    locate_targets,
+    remove_left_padding,
+)
 from ludwig.utils.preference_data import get_preference_features
 from ludwig.utils.torch_utils import reg_loss
 from ludwig.utils.trainer_utils import append_metrics
@@ -57,8 +64,8 @@ logger = logging.getLogger(__name__)
 class AlignmentTrainer(FineTuneTrainer):
     """What the alignment trainers share: response log probs, a frozen reference model and the optimizer step.
 
-    With an adapter, the reference is the base model with the adapter disabled. Without one, it is a frozen copy of the
-    model as it is when training starts.
+    The reference is the model that training starts from. With an adapter, that is the model with the adapter disabled.
+    Without one, it is a frozen copy.
     """
 
     _reference_model = None
@@ -68,11 +75,16 @@ class AlignmentTrainer(FineTuneTrainer):
         """Whether the loss compares the policy with a frozen reference model."""
         return True
 
-    def train(self, *args, **kwargs):
+    @property
+    def keeps_starting_weights(self) -> bool:
+        return self.needs_reference_model or super().keeps_starting_weights
+
+    def _prepare_starting_weights(self, save_path: str | None) -> None:
+        super()._prepare_starting_weights(save_path)
         # Copy the model before the parent restores a checkpoint: a resumed run must keep the original reference.
         if self.needs_reference_model:
+            self._reference_model = None  # tuning the batch size may have copied other weights
             self._prepare_reference_model()
-        return super().train(*args, **kwargs)
 
     def _prepare_reference_model(self) -> None:
         hf_model = self.model.model
@@ -85,7 +97,8 @@ class AlignmentTrainer(FineTuneTrainer):
                 )
         elif self._reference_model is None:
             logger.info(f"{self.config.type.upper()}: no adapter, keeping a frozen copy of the model as reference.")
-            self._reference_model = copy.deepcopy(hf_model).eval().requires_grad_(False)
+            reference = self.model.load_starting_model() if self.model.has_starting_weights else copy.deepcopy(hf_model)
+            self._reference_model = reference.eval().requires_grad_(False)
 
     def _backward_and_step(self, loss: torch.Tensor, should_step: bool, profiler=None) -> None:
         """Backpropagates ``loss`` and, when ``should_step`` is set, applies one optimizer step.
@@ -137,34 +150,6 @@ class AlignmentTrainer(FineTuneTrainer):
             if sequence.shape[0]:
                 padded[row, -sequence.shape[0] :] = sequence.cpu()
         return padded
-
-    def _response_labels(
-        self, merged_ids: torch.Tensor, prompts: Sequence[torch.Tensor], responses: Sequence[torch.Tensor]
-    ) -> torch.Tensor:
-        """Labels over the merged sequences: response tokens plus the appended EOS, IGNORE_INDEX elsewhere.
-
-        Mirrors the layout generate_merged_ids builds: left padding, prompt, response, EOS, truncated on the right to
-        the global max sequence length.
-
-        Args:
-            merged_ids: [batch, merged_len] output of generate_merged_ids.
-            prompts: Token ids of each prompt, possibly left-padded.
-            responses: Token ids of each response, possibly left-padded.
-        """
-        tokenizer = self.model.tokenizer
-        max_sequence_length = self.model.global_max_sequence_length
-        merged_length = merged_ids.shape[1]
-        labels = torch.full_like(merged_ids, IGNORE_INDEX_TOKEN_ID)
-        for row, (prompt, response) in enumerate(zip(prompts, responses)):
-            prompt_length = remove_left_padding(prompt, tokenizer).shape[1]
-            response_length = remove_left_padding(response, tokenizer).shape[1]
-            row_length = prompt_length + response_length + 1  # + EOS appended by generate_merged_ids
-            if max_sequence_length:
-                row_length = min(row_length, max_sequence_length)
-            start = merged_length - row_length + prompt_length
-            if start < merged_length:
-                labels[row, start:] = merged_ids[row, start:]
-        return labels
 
     @staticmethod
     def _sequence_log_probs(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
@@ -305,10 +290,8 @@ class PreferenceTrainer(AlignmentTrainer):
         if not self._evaluation_only:
             super()._prepare_reference_model()
         elif not hasattr(self.model.model, "disable_adapter"):
-            # The trained weights replaced those of the reference. It was the base model, unless training continued from
-            # an already trained model.
-            logger.info(f"{self.config.type.upper()}: loading the base model as reference.")
-            self._reference_model = self.model.load_base_model().eval().requires_grad_(False)
+            logger.info(f"{self.config.type.upper()}: loading the model that training started from as reference.")
+            self._reference_model = self.model.load_starting_model().eval().requires_grad_(False)
 
     @cached_property
     def preference_feature(self) -> FeatureConfigDict:
@@ -482,7 +465,7 @@ class PreferenceTrainer(AlignmentTrainer):
         output_name = next(iter(self.model.output_features))
         outputs = self.dist_model(({input_name: prompt_ids}, {output_name: response_ids}))
         logits = next(value for key, value in outputs.items() if LOGITS in key)
-        labels = self._response_labels(self.model.model_inputs, prompt_ids, response_ids)
+        labels = self.model.model_targets
         token_counts = count_label_tokens(labels)
         if not self._warned_truncated_response and (token_counts == 0).any():
             logger.warning(
@@ -681,7 +664,9 @@ class KTOTrainer(PreferenceTrainer):
         merged_ids, attention_mask = generate_merged_ids(
             prompt_ids, mismatched_ids, self.model.tokenizer, self.model.global_max_sequence_length
         )
-        labels = self._response_labels(merged_ids, prompt_ids, mismatched_ids)
+        labels = locate_targets(
+            merged_ids, prompt_ids, mismatched_ids, self.model.tokenizer, self.model.global_max_sequence_length
+        )
         return estimate_kto_kl(
             self._score_without_gradients(self.model.model, merged_ids, attention_mask, labels),
             self._reference_log_probs(merged_ids, attention_mask, labels),
@@ -826,11 +811,15 @@ class GRPOTrainer(AlignmentTrainer):
         llm = self.model
         tokenizer = llm.tokenizer
         hf_model = llm.model
-        generation_config = copy.deepcopy(llm.generation)
-        generation_config.do_sample = True
-        generation_config.num_return_sequences = self.num_generations
-        if not generation_config.temperature:
-            generation_config.temperature = 1.0
+        # Not `llm.generation`, which has no sampling settings if the config asks for greedy decoding.
+        settings = llm.generation_settings
+        settings.update(do_sample=True, num_return_sequences=self.num_generations)
+        settings["temperature"] = settings.get("temperature") or 1.0
+        generation_config = GenerationConfig(**get_effective_generation_settings(settings))
+        generation_config.pad_token_id = llm.generation.pad_token_id
+        # Training ends each response with the token of the tokenizer, whatever tokens the config stops at.
+        stop_token_ids = list(dict.fromkeys([*llm.stop_token_ids, tokenizer.eos_token_id]))
+        generation_config.eos_token_id = stop_token_ids
         if generation_config.temperature < 0.5 and not self._warned_low_temperature:
             # Ludwig's default generation temperature (0.1) suits inference, but GRPO learns from differences between
             # the completions of a group: near-greedy samples barely differ, so their rewards and advantages are ~0.
@@ -854,12 +843,13 @@ class GRPOTrainer(AlignmentTrainer):
                         input_ids=prompt_no_padding,
                         attention_mask=torch.ones_like(prompt_no_padding),
                         generation_config=generation_config,
+                        **get_remote_code_arguments(generation_config, llm.config_obj.trust_remote_code),
                     )
                     new_tokens = sequences[:, prompt_no_padding.shape[1] :]
                     # Normalize like generate_merged_ids treats targets, so the labels line up with the merged ids.
                     completions.append(
                         [
-                            remove_left_padding(self._strip_after_eos(tokens, tokenizer.eos_token_id), tokenizer)[0]
+                            remove_left_padding(self._strip_after_eos(tokens, stop_token_ids), tokenizer)[0]
                             for tokens in new_tokens
                         ]
                     )
@@ -868,10 +858,8 @@ class GRPOTrainer(AlignmentTrainer):
         return completions
 
     @staticmethod
-    def _strip_after_eos(tokens: torch.Tensor, eos_token_id: int | None) -> torch.Tensor:
-        if eos_token_id is None:
-            return tokens
-        eos_positions = (tokens == eos_token_id).nonzero()
+    def _strip_after_eos(tokens: torch.Tensor, eos_token_ids: int | list[int]) -> torch.Tensor:
+        eos_positions = torch.isin(tokens, torch.tensor(eos_token_ids, device=tokens.device)).nonzero()
         return tokens[: eos_positions[0, 0]] if len(eos_positions) else tokens
 
     def _score_completions(
@@ -902,4 +890,7 @@ class GRPOTrainer(AlignmentTrainer):
     ) -> torch.Tensor:
         """Labels of the merged sequences, given one group of completions per prompt."""
         prompts = [prompt for prompt, group in zip(prompt_ids, completions) for _ in group]
-        return self._response_labels(merged_ids, prompts, [completion for group in completions for completion in group])
+        responses = [completion for group in completions for completion in group]
+        return locate_targets(
+            merged_ids, prompts, responses, self.model.tokenizer, self.model.global_max_sequence_length
+        )

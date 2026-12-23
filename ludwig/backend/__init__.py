@@ -20,6 +20,7 @@ import os
 
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.backend.base import Backend, LocalBackend
+from ludwig.backend.utils.ray_environment import disable_ray_metrics_export
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ def _has_ray():
     if ray.is_initialized():
         return True
 
+    disable_ray_metrics_export()
     try:
         ray.init("auto", ignore_reinit_error=True)
         return True

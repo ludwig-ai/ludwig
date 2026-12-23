@@ -44,3 +44,11 @@ def test_version_transformation_order():
     assert v1 < v2
     assert v1 < v3
     assert v2 < v3
+
+
+def test_transformations_of_patch_releases_are_applied():
+    registry = VersionTransformationRegistry()
+    registry.register(VersionTransformation(transform=lambda config: {**config, "is_updated": True}, version="0.18.3"))
+
+    for to_version, is_updated in [("0.18.2", False), ("0.18.3.dev0", True), ("0.18.3", True), ("0.19.0", True)]:
+        assert ("is_updated" in registry.update_config({}, from_version="0.18.1", to_version=to_version)) is is_updated

@@ -39,7 +39,8 @@ from ludwig.contrib import add_contrib_callback_args
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.utils.data_utils import get_sanitized_feature_name, numpy_to_python
 from ludwig.utils.print_utils import get_logging_level_registry, print_ludwig
-from ludwig.utils.serving_limits import run_bounded, WorkersBusy
+from ludwig.utils.serving_limits import MAX_CONCURRENT_PREDICTIONS, MAX_REQUEST_BYTES, run_bounded, WorkersBusy
+from ludwig.utils.serving_metrics import export_metrics, METRICS_AVAILABLE, record_error, record_success
 
 logger = logging.getLogger(__name__)
 
@@ -64,36 +65,10 @@ except ImportError as e:
     sys.exit(-1)
 
 # ---------------------------------------------------------------------------
-# Prometheus metrics (optional dependency)
-# ---------------------------------------------------------------------------
-try:
-    from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest, Histogram
-
-    _REQUEST_COUNT = Counter(
-        "ludwig_requests_total",
-        "Total prediction requests",
-        ["endpoint", "status"],
-    )
-    _REQUEST_LATENCY = Histogram(
-        "ludwig_request_latency_seconds",
-        "Request latency in seconds",
-        ["endpoint"],
-    )
-    _ERROR_COUNT = Counter(
-        "ludwig_errors_total",
-        "Total prediction errors",
-        ["endpoint"],
-    )
-    _PROMETHEUS_AVAILABLE = True
-except ImportError:
-    _PROMETHEUS_AVAILABLE = False
-
-# ---------------------------------------------------------------------------
 # Error constants
 # ---------------------------------------------------------------------------
 ALL_FEATURES_PRESENT_ERROR = {"error": "entry must contain all input features"}
 COULD_NOT_RUN_INFERENCE_ERROR = {"error": "Unexpected Error: could not run inference on model"}
-MAX_REQUEST_BYTES = 64 * 1024 * 1024
 MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 MAX_IMAGE_PIXELS = 16_000_000
 MAX_BATCH_PIXELS = 32_000_000
@@ -168,21 +143,6 @@ def build_response_schema(config: dict) -> type[BaseModel]:
 
 
 # ---------------------------------------------------------------------------
-# Prometheus helpers
-# ---------------------------------------------------------------------------
-def _record_success(endpoint: str, latency: float) -> None:
-    if _PROMETHEUS_AVAILABLE:
-        _REQUEST_COUNT.labels(endpoint=endpoint, status="success").inc()
-        _REQUEST_LATENCY.labels(endpoint=endpoint).observe(latency)
-
-
-def _record_error(endpoint: str) -> None:
-    if _PROMETHEUS_AVAILABLE:
-        _REQUEST_COUNT.labels(endpoint=endpoint, status="error").inc()
-        _ERROR_COUNT.labels(endpoint=endpoint).inc()
-
-
-# ---------------------------------------------------------------------------
 # Structured logging helpers
 # ---------------------------------------------------------------------------
 def _log_request(endpoint: str, feature_names: list[str], batch_size: int) -> None:
@@ -229,7 +189,7 @@ def server(
         middleware=middleware,
     )
 
-    slots = asyncio.Semaphore(2)
+    slots = asyncio.Semaphore(MAX_CONCURRENT_PREDICTIONS)
     config = model.config
     input_types = {feature[COLUMN]: feature[TYPE] for feature in config["input_features"]}
     output_feature_names = [f.get("name", f.get(COLUMN, "")) for f in config.get("output_features", [])]
@@ -251,13 +211,14 @@ def server(
     # ------------------------------------------------------------------ #
     # Prometheus metrics                                                   #
     # ------------------------------------------------------------------ #
-    if _PROMETHEUS_AVAILABLE:
+    if METRICS_AVAILABLE:
 
         @app.get("/metrics")
         def metrics():
             from starlette.responses import Response
 
-            return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+            content, media_type = export_metrics()
+            return Response(content=content, media_type=media_type)
 
     def predict_form(form: FormData, endpoint: str) -> dict:
         with ExitStack() as files:
@@ -311,15 +272,15 @@ def server(
             error = exc.detail
         except Exception:
             logger.exception("Failed to run %s", endpoint)
-            _record_error(endpoint)
+            record_error(endpoint)
             return JSONResponse(COULD_NOT_RUN_INFERENCE_ERROR, status_code=500)
         else:
             latency = time.monotonic() - start
             _log_response(endpoint, output_feature_names, latency)
-            _record_success(endpoint, latency)
+            record_success(endpoint, latency)
             return JSONResponse(response)
 
-        _record_error(endpoint)
+        record_error(endpoint)
         return JSONResponse({"error": error}, status_code=status)
 
     @app.post(

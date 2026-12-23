@@ -12,7 +12,7 @@ import psutil
 import torch
 from torch import nn
 
-from ludwig.constants import COMBINED, LAST_HIDDEN, LOGITS, MODEL_ECD, MODEL_LLM
+from ludwig.constants import COMBINED, LAST_HIDDEN, LOGITS, MODEL_ECD, MODEL_LLM, TEXT
 from ludwig.data.dataset.base import Dataset
 from ludwig.data.utils import convert_to_dict
 from ludwig.distributed.base import DistributedStrategy, LocalStrategy
@@ -264,7 +264,7 @@ class Predictor(BasePredictor):
 
                     outputs = self._predict_on_inputs(inputs)
                     preds = self.model.outputs_to_predictions(outputs)
-                    self.model.update_metrics(targets, preds)
+                    self._update_metrics(inputs, targets, preds)
 
                     # accumulate predictions from batch for each output feature
                     if collect_predictions:
@@ -374,6 +374,9 @@ class Predictor(BasePredictor):
     def _predict_on_inputs(self, inputs: dict) -> dict:
         return self.dist_model(inputs)
 
+    def _update_metrics(self, inputs: dict, targets: dict, predictions: dict) -> None:
+        self.model.update_metrics(targets, predictions)
+
     def is_coordinator(self):
         return self._distributed.rank() == 0
 
@@ -382,6 +385,13 @@ class Predictor(BasePredictor):
 class LlmPredictor(Predictor):
     def _predict_on_inputs(self, inputs: dict) -> dict:
         return self.dist_model.generate(inputs)
+
+    def _update_metrics(self, inputs: dict, targets: dict, predictions: dict) -> None:
+        next_token_predictions = None
+        if self.model.output_feature_type == TEXT:
+            # Loss and perplexity are about the expected responses, not about the generated ones.
+            next_token_predictions = self.model.outputs_to_predictions(self.dist_model((inputs, targets)))
+        self.model.update_generation_metrics(targets, predictions, next_token_predictions)
 
 
 class LlmFineTunePredictor(Predictor):
@@ -458,10 +468,7 @@ class LlmFineTunePredictor(Predictor):
                     for key in preds:
                         example_outputs[key].extend(preds[key]["predictions"])
 
-                    # Need to pass through a custom fine-tune metric function because we need to transform
-                    # the targets into the right format for loss calculation (requires padding with -100s to the left)
-                    # and other tensor alignment.
-                    self.model.update_metrics_finetune_llm(targets, preds)
+                    self.model.update_metrics(targets, preds)
 
                     # accumulate predictions from batch for each output feature
                     if collect_predictions:

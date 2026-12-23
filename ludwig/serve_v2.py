@@ -12,6 +12,7 @@ Improvements over the original serve.py:
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pandas as pd
@@ -20,38 +21,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import create_model, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ludwig.constants import COLUMN
+from ludwig.globals import LUDWIG_VERSION
 from ludwig.utils.data_utils import numpy_to_python
 from ludwig.utils.server_utils import json_media_error
+from ludwig.utils.serving_limits import (
+    check_batch_rows,
+    LimitRequestSize,
+    MAX_CONCURRENT_PREDICTIONS,
+    PREDICTION_TIMEOUT,
+    RequestTooLarge,
+    run_bounded,
+    WorkersBusy,
+)
+from ludwig.utils.serving_metrics import export_metrics, METRICS_AVAILABLE, record_error, record_success
 
 logger = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------------------
-# Prometheus metrics (optional dependency)
-# ---------------------------------------------------------------------------
-try:
-    from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest, Histogram
-
-    _REQUEST_COUNT = Counter(
-        "ludwig_requests_total",
-        "Total prediction requests",
-        ["endpoint", "status"],
-    )
-    _REQUEST_LATENCY = Histogram(
-        "ludwig_request_latency_seconds",
-        "Request latency in seconds",
-        ["endpoint"],
-    )
-    _ERROR_COUNT = Counter(
-        "ludwig_errors_total",
-        "Total prediction errors",
-        ["endpoint"],
-    )
-    METRICS_AVAILABLE = True
-except ImportError:
-    METRICS_AVAILABLE = False
 
 
 # ---------------------------------------------------------------------------
@@ -118,21 +105,6 @@ def build_response_schema(config: dict) -> type[PydanticBaseModel]:
             fields[f"{name}_predictions"] = (Any, None)
 
     return create_model("PredictResponse", **fields)
-
-
-# ---------------------------------------------------------------------------
-# Prometheus helpers
-# ---------------------------------------------------------------------------
-def _record_success(endpoint: str, latency: float) -> None:
-    if METRICS_AVAILABLE:
-        _REQUEST_COUNT.labels(endpoint=endpoint, status="success").inc()
-        _REQUEST_LATENCY.labels(endpoint=endpoint).observe(latency)
-
-
-def _record_error(endpoint: str) -> None:
-    if METRICS_AVAILABLE:
-        _REQUEST_COUNT.labels(endpoint=endpoint, status="error").inc()
-        _ERROR_COUNT.labels(endpoint=endpoint).inc()
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +175,7 @@ def get_model():
 def create_app(
     model_path: str | None = None,
     allowed_origins: list[str] | None = None,
-    prediction_timeout: float = 30.0,
+    prediction_timeout: float = PREDICTION_TIMEOUT,
 ) -> FastAPI:
     """Create a modernized Ludwig serving application.
 
@@ -220,14 +192,39 @@ def create_app(
         title="Ludwig Inference Server",
         description="Production-ready model serving with auto-generated schemas, "
         "Prometheus metrics, structured logging, and timeout handling.",
-        version="0.12.0",
+        version=LUDWIG_VERSION,
     )
 
+    app.add_middleware(LimitRequestSize)
     if allowed_origins:
         app.add_middleware(CORSMiddleware, allow_origins=allowed_origins, allow_methods=["*"], allow_headers=["*"])
 
     if model_path:
         model_manager.load(model_path)
+
+    slots = asyncio.Semaphore(MAX_CONCURRENT_PREDICTIONS)
+
+    async def run_prediction(endpoint: str, predict_rows: Callable[[], tuple[pd.DataFrame, Any]]) -> pd.DataFrame:
+        """Runs a prediction in a worker thread, and translates failures to HTTP errors."""
+
+        async def work():
+            return await asyncio.to_thread(predict_rows)
+
+        try:
+            predictions, _ = await run_bounded(slots, work, prediction_timeout)
+            return predictions
+        except WorkersBusy as exc:
+            record_error(endpoint)
+            raise HTTPException(status_code=503, detail="Prediction workers are busy.") from exc
+        except TimeoutError as exc:
+            record_error(endpoint)
+            logger.error("prediction_timeout endpoint=%s timeout_seconds=%.1f", endpoint, prediction_timeout)
+            raise HTTPException(status_code=504, detail=f"Prediction timed out after {prediction_timeout}s") from exc
+        except Exception as exc:
+            logger.exception("Failed to run %s", endpoint)
+            record_error(endpoint)
+            # The message can hold paths or values of the training data, so it is only logged.
+            raise HTTPException(status_code=500, detail="Could not run inference on the model.") from exc
 
     # Build typed schemas after (potential) model load so they reflect actual features
     PredictRequest = build_request_schema(model_manager.config or {})
@@ -287,7 +284,8 @@ def create_app(
         def metrics():
             from starlette.responses import Response
 
-            return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+            content, media_type = export_metrics()
+            return Response(content=content, media_type=media_type)
 
     # ------------------------------------------------------------------ #
     # Single-row prediction                                                #
@@ -300,13 +298,13 @@ def create_app(
         entry = {k: v for k, v in body.model_dump().items() if v is not None}
 
         if error := json_media_error(model.config, entry):
-            _record_error("predict")
+            record_error("predict")
             raise HTTPException(status_code=400, detail=error)
 
         # Validate all required input features are present
         missing = model_manager._input_features_set - set(entry.keys())
         if missing:
-            _record_error("predict")
+            record_error("predict")
             raise HTTPException(
                 status_code=400,
                 detail=f"Missing input features: {sorted(missing)}",
@@ -314,27 +312,12 @@ def create_app(
 
         _log_request("predict", sorted(entry.keys()), batch_size=1)
 
-        try:
-            resp_df, _ = await asyncio.wait_for(
-                asyncio.get_event_loop().run_in_executor(
-                    None,
-                    lambda: model.predict(dataset=[entry], data_format=dict),
-                ),
-                timeout=prediction_timeout,
-            )
-        except TimeoutError:
-            _record_error("predict")
-            logger.error("prediction_timeout endpoint=predict timeout_seconds=%.1f", prediction_timeout)
-            raise HTTPException(status_code=504, detail=f"Prediction timed out after {prediction_timeout}s")
-        except Exception as exc:
-            logger.exception("Prediction failed: %s", exc)
-            _record_error("predict")
-            raise HTTPException(status_code=500, detail=str(exc))
+        resp_df = await run_prediction("predict", lambda: model.predict(dataset=[entry], data_format=dict))
 
         result = numpy_to_python(resp_df.to_dict("records")[0])
         latency = time.monotonic() - start
         _log_response("predict", model_manager._output_feature_names, latency)
-        _record_success("predict", latency)
+        record_success("predict", latency)
         return JSONResponse(result)
 
     # ------------------------------------------------------------------ #
@@ -345,18 +328,26 @@ def create_app(
         start = time.monotonic()
         try:
             body = await request.json()
-            df = pd.DataFrame(body if isinstance(body, list) else [body])
+            records = body if isinstance(body, list) else [body]
+            check_batch_rows(len(records))
+            df = pd.DataFrame(records)
+        except StarletteHTTPException:  # from `LimitRequestSize`
+            record_error("batch_predict")
+            raise
+        except RequestTooLarge as exc:
+            record_error("batch_predict")
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         except Exception as exc:
-            _record_error("batch_predict")
+            record_error("batch_predict")
             raise HTTPException(status_code=400, detail=f"Invalid request body: {exc}")
 
         if error := json_media_error(model.config, df.columns):
-            _record_error("batch_predict")
+            record_error("batch_predict")
             raise HTTPException(status_code=400, detail=error)
 
         missing = model_manager._input_features_set - set(df.columns)
         if missing:
-            _record_error("batch_predict")
+            record_error("batch_predict")
             raise HTTPException(
                 status_code=400,
                 detail=f"Missing input features: {sorted(missing)}",
@@ -364,27 +355,12 @@ def create_app(
 
         _log_request("batch_predict", sorted(df.columns.tolist()), batch_size=len(df))
 
-        try:
-            resp_df, _ = await asyncio.wait_for(
-                asyncio.get_event_loop().run_in_executor(
-                    None,
-                    lambda: model.predict(dataset=df),
-                ),
-                timeout=prediction_timeout,
-            )
-        except TimeoutError:
-            _record_error("batch_predict")
-            logger.error("prediction_timeout endpoint=batch_predict timeout_seconds=%.1f", prediction_timeout)
-            raise HTTPException(status_code=504, detail=f"Prediction timed out after {prediction_timeout}s")
-        except Exception as exc:
-            logger.exception("Batch prediction failed: %s", exc)
-            _record_error("batch_predict")
-            raise HTTPException(status_code=500, detail=str(exc))
+        resp_df = await run_prediction("batch_predict", lambda: model.predict(dataset=df))
 
         result = numpy_to_python(resp_df.to_dict("split"))
         latency = time.monotonic() - start
         _log_response("batch_predict", model_manager._output_feature_names, latency)
-        _record_success("batch_predict", latency)
+        record_success("batch_predict", latency)
         return JSONResponse(result)
 
     return app
@@ -398,7 +374,7 @@ def run_server(
     host: str = "0.0.0.0",
     port: int = 8000,
     allowed_origins: list[str] | None = None,
-    prediction_timeout: float = 30.0,
+    prediction_timeout: float = PREDICTION_TIMEOUT,
 ) -> None:
     """Run the Ludwig serving application."""
     import uvicorn

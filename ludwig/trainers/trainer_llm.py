@@ -440,6 +440,42 @@ class FineTuneTrainer(Trainer):
             device,
             **kwargs,
         )
+        self._is_trained_online = False
+
+    def train(self, training_set, validation_set=None, test_set=None, save_path=MODEL_FILE_NAME, **kwargs):
+        self._prepare_starting_weights(save_path)
+        try:
+            return super().train(training_set, validation_set, test_set, save_path, **kwargs)
+        finally:
+            self._mark_trained_weights()
+
+    def train_online(self, *args, **kwargs):
+        if not self._is_trained_online:
+            self._prepare_starting_weights(save_path=None)
+            self._is_trained_online = True
+        try:
+            return super().train_online(*args, **kwargs)
+        finally:
+            self._mark_trained_weights()
+
+    @property
+    def keeps_starting_weights(self) -> bool:
+        """Whether something needs the weights that training starts from later: resuming the training of an adapter."""
+        return self.model.has_adapter
+
+    def _prepare_starting_weights(self, save_path: str | None) -> None:
+        """Keeps the weights that training starts from, or restores them to resume a run that kept them."""
+        if self.resume and save_path and self.model.restore_starting_weights(save_path):
+            return
+        if self.keeps_starting_weights:
+            is_saving = self.is_coordinator() and not (self.skip_save_model and self.skip_save_progress)
+            self.model.prepare_starting_weights(save_path if is_saving else None)
+        else:
+            self.model.discard_starting_weights()
+
+    def _mark_trained_weights(self) -> None:
+        if not self.model.has_adapter:
+            self.model.mark_base_model_as_modified()
 
     def evaluation(self, dataset, dataset_name, metrics_log, batch_size, progress_tracker):
         predictor = LlmFineTunePredictor(
