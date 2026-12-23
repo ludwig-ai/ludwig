@@ -85,7 +85,6 @@ from ludwig.utils.data_utils import (
     FEATHER_FORMATS,
     figure_data_format,
     FWF_FORMATS,
-    get_split_path,
     HDF5_FORMATS,
     HTML_FORMATS,
     JSON_FORMATS,
@@ -1431,6 +1430,7 @@ def preprocess_for_training(
     validation_set = wrap(validation_set)
     test_set = wrap(test_set)
 
+    backend.cache.create_directory()
     try:
         lock_path = backend.cache.get_cache_directory(dataset)
     except (TypeError, ValueError):
@@ -1680,9 +1680,10 @@ def _preprocess_file_for_training(
     if dataset and backend.is_coordinator() and not skip_save_processed_input:
         logger.debug("writing split file")
         splits_df = concatenate_splits(training_data, validation_data, test_data, backend)
-        split_fp = get_split_path(dataset or training_set)
+        split_fp = backend.cache.get_split_path(dataset)
         try:
-            backend.df_engine.to_parquet(splits_df, split_fp, index=True)
+            with backend.storage.cache.use_credentials():
+                backend.df_engine.to_parquet(splits_df, split_fp, index=True)
         except Exception as e:
             logger.warning(
                 f"Encountered error: '{e}' while writing data to parquet during saving preprocessed data. "
