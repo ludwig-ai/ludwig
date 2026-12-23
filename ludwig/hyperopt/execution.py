@@ -352,7 +352,10 @@ class RayTuneExecutor:
         return isinstance(stats, float)
 
     def get_metric_score(self, train_stats) -> float:
-        if self._has_metric(train_stats, VALIDATION):
+        if self.split != VALIDATION and self._has_metric(train_stats, self.split):
+            logger.info(f"Returning metric score from {self.split} split statistics")
+            return self.get_metric_score_from_train_stats(train_stats, self.split)
+        elif self._has_metric(train_stats, VALIDATION):
             logger.info("Returning metric score from training (validation) statistics")
             return self.get_metric_score_from_train_stats(train_stats, VALIDATION)
         elif self._has_metric(train_stats, TRAINING):
@@ -1033,12 +1036,13 @@ class RayTuneExecutor:
 
             # Trials with empty eval_stats but non-empty training_stats were terminated before
             # post-train evaluation (e.g., time budget or early stopping). Evaluate the best
-            # checkpoint on the validation split so results are recorded in hyperopt_statistics.json.
+            # checkpoint on the split of the search so results are recorded in hyperopt_statistics.json.
+            eval_set = {TRAINING: training_set, VALIDATION: validation_set, TEST: test_set}[self.split]
             for trial in temp_ordered_trials:
                 if trial["eval_stats"] != "{}" or trial["training_stats"] == "{}":
                     continue
-                if validation_set is None or validation_set.size == 0:
-                    logger.warning("Skipping evaluation as no validation set was provided")
+                if eval_set is None or eval_set.size == 0:
+                    logger.warning(f"Skipping evaluation as no {self.split} set was provided")
                     continue
                 trial_path = trial["trial_dir"]
                 with self._get_best_model_path(trial_path, analysis) as best_model_path:
@@ -1050,7 +1054,7 @@ class RayTuneExecutor:
                             trial,
                             trial_path,
                             best_model_path,
-                            validation_set,
+                            eval_set,
                             data_format,
                             skip_save_unprocessed_output,
                             skip_save_predictions,

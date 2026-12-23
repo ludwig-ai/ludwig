@@ -3,17 +3,26 @@
 import logging
 import signal
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import optuna
 import pandas as pd
 import pytest
 
+from ludwig.api import LudwigModel
 from ludwig.callbacks import Callback
-from ludwig.hyperopt.optuna_executor import _create_pruner, _create_sampler, _suggest_params, OptunaExecutor
+from ludwig.hyperopt.optuna_executor import (
+    _create_pruner,
+    _create_sampler,
+    _PruningCallback,
+    _suggest_params,
+    OptunaExecutor,
+)
 from ludwig.hyperopt.run import hyperopt
 from ludwig.hyperopt.utils import substitute_parameters
 from ludwig.schema.model_config import ModelConfig
+from ludwig.utils.metric_utils import TrainerMetric
 
 
 class TestOptunaExecutorInit:
@@ -302,6 +311,23 @@ class TestThroughConfig:
         assert isinstance(results.experiment_analysis, optuna.Study)
         assert len(results.ordered_trials) == 2
 
+    @pytest.mark.parametrize("split", ["train", "validation", "test"])
+    def test_every_split_of_the_schema_can_be_searched(self, dataset, tmp_path, split, monkeypatch):
+        """``split: train`` used to be refused after the schema had accepted it."""
+        evaluated = []
+        evaluate = LudwigModel.evaluate
+
+        def record_size(self, dataset, **kwargs):
+            evaluated.append(dataset.size)
+            return evaluate(self, dataset=dataset, **kwargs)
+
+        monkeypatch.setattr(LudwigModel, "evaluate", record_size)
+
+        results = self._search(dataset, tmp_path, objective={"split": split, "output_feature": "y"})
+
+        assert len(results.ordered_trials) == 2
+        assert evaluated == [{"train": 140, "validation": 20, "test": 40}[split]] * 2
+
     def test_resumed_study_adds_new_trials_and_keeps_the_earlier_ones(self, dataset, tmp_path):
         storage = f"sqlite:///{tmp_path}/trials.db"
         first = self._search(dataset, tmp_path, storage=storage)
@@ -345,6 +371,23 @@ class TestThroughConfig:
             assert list(trial.intermediate_values) == [1, 2]
 
 
+@pytest.mark.parametrize("split", ["training", "validation", "test"])
+def test_pruner_sees_the_metric_of_the_split_of_the_search(split):
+    trial = Mock(should_prune=Mock(return_value=False))
+    callback = _PruningCallback(trial, "y", "loss", split)
+    metrics = {
+        name: {"y": {"loss": [TrainerMetric(epoch=0, step=1, value=value)]}}
+        for name, value in [("training", 0.1), ("validation", 0.2), ("test", 0.3)]
+    }
+    progress_tracker = SimpleNamespace(
+        train_metrics=metrics["training"], validation_metrics=metrics["validation"], test_metrics=metrics["test"]
+    )
+
+    callback.on_eval_end(Mock(), progress_tracker, "unused")
+
+    assert trial.report.call_args.args[0] == {"training": 0.1, "validation": 0.2, "test": 0.3}[split]
+
+
 @pytest.mark.parametrize("num_inputs,combiner_type", [(2, "concat"), (3, "ft_transformer")])
 def test_tuned_combiner_parameters_keep_the_default_combiner(num_inputs, combiner_type):
     config = {
@@ -356,3 +399,16 @@ def test_tuned_combiner_parameters_keep_the_default_combiner(num_inputs, combine
 
     assert trial_config["combiner"] == {"type": combiner_type, "output_size": 8}
     assert ModelConfig.from_dict(config).combiner.type == combiner_type
+
+
+@pytest.mark.parametrize("split, expected", [("training", 0.1), ("validation", 0.2), ("test", 0.3)])
+def test_ray_executor_scores_trials_on_the_split_of_the_search(split, expected):
+    """The score used to be the validation metric for every split."""
+    execution = pytest.importorskip("ludwig.hyperopt.execution")
+    executor = Mock(spec=execution.RayTuneExecutor, split=split, output_feature="y", metric="loss")
+    for method in ("_has_metric", "get_metric_score_from_train_stats"):
+        setattr(executor, method, getattr(execution.RayTuneExecutor, method).__get__(executor))
+    statistics = {name: {"y": {"loss": [1.0, score]}} for name, score in [("training", 0.1), ("validation", 0.2)]}
+    statistics["test"] = {"y": {"loss": [1.0, 0.3]}}
+
+    assert execution.RayTuneExecutor.get_metric_score(executor, statistics) == expected

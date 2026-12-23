@@ -133,17 +133,23 @@ def _notify_trial_end(
 
 
 class _PruningCallback(Callback):
-    """Reports the validation metric to Optuna after every evaluation, and stops the trial if the pruner says so."""
+    """Reports the metric to Optuna after every evaluation, and stops the trial if the pruner says so."""
 
-    def __init__(self, trial, output_feature: str, metric: str):
+    def __init__(self, trial, output_feature: str, metric: str, split: str = VALIDATION):
         self.trial = trial
         self.output_feature = output_feature
         self.metric = metric
+        self.split = split
 
     def on_eval_end(self, trainer, progress_tracker, save_path: str, **kwargs):
         import optuna
 
-        history = progress_tracker.validation_metrics.get(self.output_feature, {}).get(self.metric)
+        metrics = {
+            TRAINING: progress_tracker.train_metrics,
+            VALIDATION: progress_tracker.validation_metrics,
+            TEST: progress_tracker.test_metrics,
+        }[self.split]
+        history = metrics.get(self.output_feature, {}).get(self.metric)
         if not history:
             return
         num_evaluations = len(history)
@@ -283,7 +289,7 @@ class OptunaExecutor:
 
             trial_callbacks = list(callbacks or [])
             if pruner_obj is not None:
-                trial_callbacks.append(_PruningCallback(trial, self.output_feature, self.metric))
+                trial_callbacks.append(_PruningCallback(trial, self.output_feature, self.metric, self.split))
 
             trial_dir = os.path.join(output_dir, f"trial_{trial.number}")
             os.makedirs(trial_dir, exist_ok=True)
