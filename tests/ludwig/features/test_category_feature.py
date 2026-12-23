@@ -1,14 +1,18 @@
 from copy import deepcopy
 
+import pandas as pd
 import pytest
 import torch
 
+from ludwig.backend import LOCAL_BACKEND
 from ludwig.constants import ENCODER, ENCODER_OUTPUT, TYPE
-from ludwig.features.category_feature import CategoryInputFeature
+from ludwig.features.category_feature import _CategoryPreprocessing, CategoryFeatureMixin, CategoryInputFeature
 from ludwig.schema.features.category_feature import ECDCategoryInputFeatureConfig
 from ludwig.schema.utils import load_config_with_kwargs
 from ludwig.utils.misc_utils import merge_dict
+from ludwig.utils.strings_utils import UNKNOWN_SYMBOL
 from ludwig.utils.torch_utils import get_torch_device
+from ludwig.visualize._utils import _get_label_indices, _vectorize_ground_truth
 
 BATCH_SIZE = 2
 DEVICE = get_torch_device()
@@ -54,3 +58,50 @@ def test_category_input_feature(
 
     encoder_output = input_feature_obj(input_tensor)
     assert encoder_output[ENCODER_OUTPUT].shape == (BATCH_SIZE, *input_feature_obj.output_shape)
+
+
+def _preprocess_colors(values: list[str], preprocessing: dict, metadata: dict | None = None) -> tuple[list[str], dict]:
+    """Returns the labels that the values are encoded as, and the metadata."""
+    column = pd.Series(values, name="color")
+    if metadata is None:
+        metadata = CategoryFeatureMixin.get_feature_meta({}, column, preprocessing, LOCAL_BACKEND, True)
+    indices = CategoryFeatureMixin.feature_data(LOCAL_BACKEND, column, metadata, preprocessing)
+    return [metadata["idx2str"][index] for index in indices], metadata
+
+
+@pytest.mark.parametrize("most_common", [1, 10])
+def test_lowercase_merges_categories(most_common: int):
+    preprocessing = {"lowercase": True, "most_common": most_common}
+    labels, metadata = _preprocess_colors(["Red", "red ", "RED", "Blue"], preprocessing)
+    assert labels == ["red", "red", "red", "blue" if most_common > 1 else UNKNOWN_SYMBOL]
+    assert metadata["str2freq"]["red"] == 3
+
+    # The preprocessing of an exported model has to agree.
+    module = torch.jit.script(_CategoryPreprocessing({**metadata, "preprocessing": preprocessing}))
+    assert [metadata["idx2str"][index] for index in module(["rED", "red"])] == ["red", "red"]
+
+
+def test_categories_keep_their_case_by_default():
+    labels, _ = _preprocess_colors(["Red", "red"], {"lowercase": False, "most_common": 10})
+    assert labels == ["Red", "red"]
+
+
+def test_lowercase_keeps_labels_of_earlier_versions():
+    # Earlier versions ignored `lowercase`, so the labels of their models can have capital letters.
+    metadata = {"idx2str": ["Red", "red"], "str2idx": {"Red": 0, "red": 1}, "str2freq": {"Red": 1, "red": 1}}
+    metadata["vocab_size"] = 2
+    labels, _ = _preprocess_colors(["Red", "red", "RED"], {"lowercase": True, "most_common": 10}, metadata)
+    assert labels == ["Red", "red", "red"]
+
+
+def test_lowercase_keeps_the_unknown_symbol():
+    labels, _ = _preprocess_colors(["Red", UNKNOWN_SYMBOL], {"lowercase": True, "most_common": 10})
+    assert labels == ["red", UNKNOWN_SYMBOL]
+
+
+def test_visualizations_find_lowercase_labels():
+    str2idx = {"red": 0, "blue": 1}
+    ground_truth = pd.Series(["Red", "BLUE", "red"])
+    label_indices = _get_label_indices({"str2idx": str2idx, "preprocessing": {"lowercase": True}})
+    assert _vectorize_ground_truth(ground_truth, label_indices).tolist() == [0, 1, 0]
+    assert _get_label_indices({"str2idx": str2idx, "preprocessing": {"lowercase": False}}) is str2idx

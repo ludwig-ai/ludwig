@@ -31,6 +31,7 @@ from ludwig.visualize._utils import (
     _encode_categorical_feature,
     _extract_ground_truth_values,
     _get_cols_from_predictions,
+    _get_label_indices,
     _PROBABILITIES_SUFFIX,
     _vectorize_ground_truth,
     convert_to_list,
@@ -119,7 +120,9 @@ def confidence_thresholding(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     if labels_limit > 0:
         ground_truth[ground_truth > labels_limit] = labels_limit
@@ -246,7 +249,9 @@ def confidence_thresholding_data_vs_acc(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     if labels_limit > 0:
         ground_truth[ground_truth > labels_limit] = labels_limit
@@ -375,7 +380,9 @@ def confidence_thresholding_data_vs_acc_subset(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     top_n_classes_list = convert_to_list(top_n_classes)
     k = top_n_classes_list[0]
@@ -524,7 +531,9 @@ def confidence_thresholding_data_vs_acc_subset_per_class(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     filename_template = "confidence_thresholding_data_vs_acc_subset_per_class_{}." + file_format
     filename_template_path = generate_filename_template_path(output_directory, filename_template)
@@ -692,9 +701,9 @@ def confidence_thresholding_2thresholds_2d(
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[threshold_output_feature_names[0]]
         vfunc = np.vectorize(_encode_categorical_feature)
-        gt_1 = vfunc(ground_truths[0], feature_metadata["str2idx"])
+        gt_1 = vfunc(ground_truths[0], _get_label_indices(feature_metadata))
         feature_metadata = metadata[threshold_output_feature_names[1]]
-        gt_2 = vfunc(ground_truths[1], feature_metadata["str2idx"])
+        gt_2 = vfunc(ground_truths[1], _get_label_indices(feature_metadata))
     else:
         gt_1 = ground_truths[0]
         gt_2 = ground_truths[1]
@@ -909,9 +918,9 @@ def confidence_thresholding_2thresholds_3d(
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[threshold_output_feature_names[0]]
         vfunc = np.vectorize(_encode_categorical_feature)
-        gt_1 = vfunc(ground_truths[0], feature_metadata["str2idx"])
+        gt_1 = vfunc(ground_truths[0], _get_label_indices(feature_metadata))
         feature_metadata = metadata[threshold_output_feature_names[1]]
-        gt_2 = vfunc(ground_truths[1], feature_metadata["str2idx"])
+        gt_2 = vfunc(ground_truths[1], _get_label_indices(feature_metadata))
     else:
         gt_1 = ground_truths[0]
         gt_2 = ground_truths[1]

@@ -41,7 +41,7 @@ class CategoryPreprocessingConfig(BasePreprocessingConfig):
 
     lowercase: bool = schema_utils.Boolean(
         default=False,
-        description="Whether the string has to be lowercased before being handled by the tokenizer.",
+        description="If true, converts the values to lowercase, so that values which only differ in their case are the same category.",
         parameter_metadata=FEATURE_METADATA[CATEGORY][PREPROCESSING]["lowercase"],
     )
 
@@ -77,7 +77,7 @@ class CategoryOutputPreprocessingConfig(CategoryPreprocessingConfig):
 
     lowercase: bool = schema_utils.Boolean(
         default=False,
-        description="Whether the string has to be lowercased before being handled by the tokenizer.",
+        description="If true, converts the values to lowercase, so that values which only differ in their case are the same category.",
         parameter_metadata=FEATURE_METADATA[CATEGORY][PREPROCESSING]["lowercase"],
     )
 

@@ -70,8 +70,9 @@ class ImagePreprocessingConfig(BasePreprocessingConfig):
 
     infer_image_num_channels: bool = schema_utils.Boolean(
         default=True,
-        description="If true, then the number of channels in the dataset is inferred from a sample of the first image "
-        "in the dataset.",
+        description="If true, the number of channels is inferred from a sample of the images, and images with another "
+        "number of channels are converted. If false, all images must have as many channels as the first one, unless "
+        "`num_channels` is set.",
         parameter_metadata=FEATURE_METADATA[IMAGE][PREPROCESSING]["infer_image_num_channels"],
     )
 

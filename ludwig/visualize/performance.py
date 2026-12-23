@@ -29,6 +29,7 @@ from ludwig.utils.data_utils import load_json
 from ludwig.visualize._utils import (
     _extract_ground_truth_values,
     _get_cols_from_predictions,
+    _get_label_indices,
     _PREDICTIONS_SUFFIX,
     _PROBABILITIES_SUFFIX,
     _validate_output_feature_name_from_test_stats,
@@ -237,7 +238,9 @@ def compare_classifiers_performance_from_prob(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     top_n_classes_list = convert_to_list(top_n_classes)
     k = top_n_classes_list[0]
@@ -360,7 +363,9 @@ def compare_classifiers_performance_from_pred(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     predictions_per_model = [np.ndarray.flatten(np.array(pred)) for pred in predictions_per_model]
 
@@ -488,7 +493,9 @@ def compare_classifiers_performance_subset(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     top_n_classes_list = convert_to_list(top_n_classes)
     k = top_n_classes_list[0]
@@ -635,7 +642,9 @@ def compare_classifiers_performance_changing_k(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     k = top_k
     if labels_limit > 0:
@@ -901,7 +910,9 @@ def compare_classifiers_predictions(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     model_names_list = convert_to_list(model_names)
     name_c1 = model_names_list[0] if model_names is not None and len(model_names) > 0 else "c1"
@@ -1057,7 +1068,9 @@ def compare_classifiers_predictions_distribution(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     model_names_list = convert_to_list(model_names)
     if labels_limit > 0:

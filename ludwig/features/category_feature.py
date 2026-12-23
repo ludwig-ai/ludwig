@@ -69,6 +69,7 @@ class _CategoryPreprocessing(BasePreprocessingModule):
     def __init__(self, metadata: TrainingSetMetadataDict):
         super().__init__()
         self.str2idx = metadata["str2idx"]
+        self.lowercase = metadata.get("preprocessing", {}).get("lowercase", False)
         if UNKNOWN_SYMBOL in self.str2idx:
             self.unk = self.str2idx[UNKNOWN_SYMBOL]
         else:
@@ -80,7 +81,12 @@ class _CategoryPreprocessing(BasePreprocessingModule):
         if not torch.jit.isinstance(v, list[str]):
             raise ValueError(f"Unsupported input: {v}")
 
-        indices = [self.str2idx.get(s.strip(), self.unk) for s in v]
+        indices: list[int] = []
+        for s in v:
+            symbol = s.strip()
+            if self.lowercase and symbol not in self.str2idx:
+                symbol = symbol.lower()
+            indices.append(self.str2idx.get(symbol, self.unk))
         return torch.tensor(indices, dtype=torch.int32)
 
 
@@ -164,6 +170,7 @@ class CategoryFeatureMixin(FeaturePreprocessingMixin):
             column,
             num_most_frequent=preprocessing_parameters["most_common"],
             processor=backend.df_engine,
+            lowercase=preprocessing_parameters.get("lowercase", False),
         )
 
         if preprocessing_parameters.get("vocab"):  # Check that vocab is non-empty
@@ -201,9 +208,18 @@ class CategoryFeatureMixin(FeaturePreprocessingMixin):
         return {"idx2str": idx2str, "str2idx": str2idx, "str2freq": str2freq, "vocab_size": vocab_size}
 
     @staticmethod
-    def feature_data(backend, column, metadata):
+    def feature_data(backend, column, metadata, preprocessing_parameters: PreprocessingConfigDict | None = None):
+        has_lowercase_labels = (preprocessing_parameters or {}).get("lowercase", False)
+
+        def get_symbol(value: str) -> str:
+            symbol = value.strip()
+            # Models of earlier versions have labels with capital letters, because they ignored `lowercase`.
+            if has_lowercase_labels and symbol not in metadata["str2idx"]:
+                return symbol.lower()
+            return symbol
+
         def __replace_token_with_idx(value: Any, metadata: TrainingSetMetadataDict, fallback_symbol_idx: int) -> int:
-            stripped_value = value.strip()
+            stripped_value = get_symbol(value)
             if stripped_value in metadata["str2idx"]:
                 return metadata["str2idx"][stripped_value]
             logger.warning(f"""
@@ -232,11 +248,7 @@ class CategoryFeatureMixin(FeaturePreprocessingMixin):
         else:
             return backend.df_engine.map_objects(
                 column,
-                lambda x: (
-                    metadata["str2idx"][x.strip()]
-                    if x.strip() in metadata["str2idx"]
-                    else metadata["str2idx"][UNKNOWN_SYMBOL]
-                ),
+                lambda x: metadata["str2idx"].get(get_symbol(x), metadata["str2idx"][UNKNOWN_SYMBOL]),
                 meta=(column.name, int),
             ).astype(int_type(metadata["vocab_size"]))
 
@@ -254,6 +266,7 @@ class CategoryFeatureMixin(FeaturePreprocessingMixin):
             backend,
             input_df[feature_config[COLUMN]],
             metadata[feature_config[NAME]],
+            preprocessing_parameters,
         )
 
         return proc_df
