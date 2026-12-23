@@ -62,6 +62,8 @@ ______________________________________________________________________
 | **Optuna search**       | `executor: {type: optuna}` runs trials without Ray, with a choice of sampler, pruning and storage (0.18.1)             |
 | **Preference metrics**  | `evaluate` reports reward margin and accuracy for DPO, KTO and ORPO models (0.18.2)                                    |
 | **Upload any model**    | `ludwig upload hf_hub` uploads every model type to the Hugging Face Hub, not only LLMs (0.18.2)                        |
+| **Anomaly detection**   | Deep SVDD, Deep SAD and DROCC train with or without labels, and choose the threshold after the training (0.18.3)       |
+| **Audio encoders**      | Wav2Vec2, HuBERT and Whisper read files of any sampling rate, and can be fine-tuned (0.18.3)                           |
 | **LLM reliability**     | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
 | **torchao backend**     | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
 
