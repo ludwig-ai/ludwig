@@ -39,9 +39,11 @@ import torch
 import torch.distributed
 from torchmetrics.utilities.exceptions import TorchMetricsUserError
 
+from ludwig.constants import LOGITS, PROBABILITIES
 from ludwig.distributed import init_dist_strategy
 from ludwig.modules import metric_modules
 from ludwig.modules.metric_modules import RMSEMetric
+from ludwig.modules.metric_registry import get_metric_tensor_input
 from ludwig.schema.features.loss.loss import (
     BWCEWLossConfig,
     SigmoidCrossEntropyLossConfig,
@@ -168,6 +170,19 @@ def test_token_accuracy_metric(preds: torch.Tensor, target: torch.Tensor, output
     with metric.sync_context():
         metric.update(preds, target)
         assert torch.allclose(metric.compute(), output)
+
+
+@pytest.mark.parametrize("name, shift", [("perplexity", 0), ("next_token_perplexity", 1)])
+def test_perplexity_is_exp_of_cross_entropy(name: str, shift: int):
+    torch.manual_seed(0)
+    logits = 5 * torch.randn(4, 9, 50)
+    target = torch.randint(1, 50, (4, 9))
+    # The output feature passes each metric the tensor it was registered with.
+    predictions = {LOGITS: logits, PROBABILITIES: torch.softmax(logits, -1)}
+    metric = metric_modules.get_metric_cls(name)()
+    metric.update(predictions[get_metric_tensor_input(name)], target)
+    cross_entropy = torch.nn.functional.cross_entropy(logits[:, : 9 - shift].flatten(0, 1), target[:, shift:].flatten())
+    assert torch.isclose(metric.compute(), cross_entropy.exp(), rtol=1e-3)
 
 
 def test_sequence_accuracy_metric():

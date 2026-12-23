@@ -453,7 +453,7 @@ class SequenceAccuracyMetric(MeanMetric):
         return torch.sum(torch.all(preds == target, dim=1)) / target.size()[0]
 
 
-@register_metric(PERPLEXITY, [SEQUENCE, TEXT], MINIMIZE, PROBABILITIES)
+@register_metric(PERPLEXITY, [SEQUENCE, TEXT], MINIMIZE, LOGITS)
 class PerplexityMetric(Perplexity, LudwigMetric):
     def __init__(self, **kwargs):
         super().__init__(ignore_index=IGNORE_INDEX_TOKEN_ID)
@@ -462,7 +462,7 @@ class PerplexityMetric(Perplexity, LudwigMetric):
         super().update(preds, target.type(torch.int64))
 
 
-@register_metric(NEXT_TOKEN_PERPLEXITY, [SEQUENCE, TEXT], MINIMIZE, PROBABILITIES)
+@register_metric(NEXT_TOKEN_PERPLEXITY, [SEQUENCE, TEXT], MINIMIZE, LOGITS)
 class NextTokenPerplexityMetric(MeanMetric):
     def __init__(self, **kwargs):
         super().__init__()
