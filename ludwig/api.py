@@ -42,6 +42,7 @@ from ludwig.callbacks import Callback
 from ludwig.constants import (
     AUTO,
     BATCH_SIZE,
+    COLUMN,
     EVAL_BATCH_SIZE,
     FALLBACK_BATCH_SIZE,
     FULL,
@@ -50,6 +51,7 @@ from ludwig.constants import (
     MIN_DATASET_SPLIT_ROWS,
     MODEL_ECD,
     MODEL_LLM,
+    PROC_COLUMN,
     TEST,
     TIMESERIES,
     TRAINING,
@@ -106,6 +108,7 @@ from ludwig.utils.misc_utils import (
     get_output_directory,
     set_saved_weights_in_checkpoint_flag,
 )
+from ludwig.utils.preference_data import get_preference_features
 from ludwig.utils.print_utils import print_boxed
 from ludwig.utils.tokenizers import HFTokenizer
 from ludwig.utils.trainer_utils import get_training_report, round_down_to_divisor_of_effective_batch_size
@@ -1096,6 +1099,7 @@ class LudwigModel:
                 dataset,
                 collect_predictions=collect_predictions or collect_overall_stats,
             )
+            self._add_preference_metrics(eval_stats, dataset, batch_size)
 
             # calculate the overall metrics
             if collect_overall_stats:
@@ -1161,6 +1165,32 @@ class LudwigModel:
                 callback.on_evaluation_end()
 
             return eval_stats, postproc_predictions, output_directory
+
+    def _add_preference_metrics(self, eval_stats: dict[str, dict], dataset: Dataset, batch_size: int) -> None:
+        """Adds the metrics of DPO, ORPO and KTO to the statistics of an evaluation, in place.
+
+        They include the loss, which replaces the next token loss: that one says nothing about the preferences. Nothing
+        happens for other trainers. The dataset needs the column with the rejected responses or the labels.
+        """
+        preference_features = get_preference_features(self.config_obj.to_dict())
+        if not preference_features:
+            return
+        trainer_name = self.config_obj.trainer.type.upper()
+        if self.backend.df_engine.partitioned:
+            reason = f"the {self.backend.BACKEND_TYPE} backend only computes them during training"
+        elif preference_features[0][PROC_COLUMN] not in dataset.dataset:
+            reason = f"the dataset has no column `{preference_features[0][COLUMN]}`"
+        else:
+            with self.backend.create_trainer(
+                config=self.config_obj.trainer, model=self.model, evaluation_only=True
+            ) as trainer:
+                for feature_name, metrics in trainer.evaluate_dataset(dataset, batch_size).items():
+                    eval_stats[feature_name].update(metrics)
+            return
+        logger.warning(
+            f"Evaluating without the {trainer_name} metrics, because {reason}. The loss is the next token loss of the "
+            "output feature."
+        )
 
     def forecast(
         self,

@@ -219,7 +219,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             self.device = get_torch_device()
 
         self.model = model
-        self.model.prepare_for_training()
+        self._prepare_model()
         self.model = self.distributed.to_device(self.model)
         self.model.metrics_to_device(self.device)
 
@@ -255,6 +255,10 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         # the original sigint to restore at the end of training
         # and before set_steps_to_1_or_quit returns
         self.original_sigint_handler = None
+
+    def _prepare_model(self) -> None:
+        """Sets up what the model needs for training, such as its adapter."""
+        self.model.prepare_for_training()
 
     def prepare(self):
         base_learning_rate = self.config.learning_rate

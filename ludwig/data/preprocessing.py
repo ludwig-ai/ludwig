@@ -651,6 +651,15 @@ def build_dataset(
                 f"split strategy was not found in dataset."
             )
 
+    if mode == "prediction":
+        # A trained model can be evaluated without the preferences, only not for its preference metrics.
+        missing_names = {
+            feature[NAME]
+            for feature in get_preference_features(config)
+            if feature[COLUMN] not in dataset_df.columns or feature[NAME] not in (metadata or {})
+        }
+        features = [feature for feature in features if feature[NAME] not in missing_names]
+
     # update input features with prompt configs during preprocessing (as opposed to during the model forward pass)
     # so that we can compute metadata and build the dataset correctly.
     logger.debug("handle text features with prompt parameters")
@@ -676,8 +685,7 @@ def build_dataset(
             synthesized_dataset_cols[col_name] if col_name in synthesized_dataset_cols else dataset_df[col_name]
         )
 
-    if mode == "training":
-        parse_preference_labels(config, dataset_cols, backend.df_engine)
+    parse_preference_labels(config, dataset_cols, backend.df_engine)
 
     logger.debug("build preprocessing parameters")
     feature_name_to_preprocessing_parameters = build_preprocessing_parameters(
@@ -1827,7 +1835,8 @@ def preprocess_for_prediction(
     output_features = []
     if include_outputs:
         output_features += config_dict["output_features"]
-    features = config_dict["input_features"] + output_features
+    preference_features = get_preference_features(config_dict)
+    features = config_dict["input_features"] + output_features + (preference_features if include_outputs else [])
 
     # Check the cache for an already preprocessed dataset. This only
     # applies to scenarios where the user wishes to predict on a split
@@ -1883,7 +1892,9 @@ def preprocess_for_prediction(
             callbacks,
             # Training dropped the rows without a target before splitting. To get the same splits they have to be
             # dropped here too, even if the targets are not loaded.
-            required_columns=[] if split == FULL else _get_columns_of_dropped_rows(config_dict["output_features"]),
+            required_columns=[]
+            if split == FULL
+            else _get_columns_of_dropped_rows(config_dict["output_features"] + preference_features),
             random_seed=random_seed,
         )
         dataset, training_set_metadata, new_cache_fp = processed
@@ -1891,6 +1902,11 @@ def preprocess_for_prediction(
 
         if new_cache_fp:
             training_set_metadata[DATA_TRAIN_PARQUET_FP] = new_cache_fp
+
+        # Without the preferences, the dataset can still be evaluated for the other metrics.
+        missing_columns = {f[PROC_COLUMN] for f in preference_features if f[PROC_COLUMN] not in dataset}
+        features = [feature for feature in features if feature[PROC_COLUMN] not in missing_columns]
+        preference_features = [f for f in preference_features if f[PROC_COLUMN] not in missing_columns]
 
         if split != FULL:
             logger.debug("split train-val-test")
@@ -1908,7 +1924,7 @@ def preprocess_for_prediction(
     # Build a config dict with only the output features included in this prediction
     prediction_config_dict = {
         **config_dict,
-        "output_features": output_features,
+        "output_features": output_features + (preference_features if include_outputs else []),
     }
 
     with backend.storage.cache.use_credentials() if cached else contextlib.nullcontext():

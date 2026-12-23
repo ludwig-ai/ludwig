@@ -940,6 +940,21 @@ class LLM(BaseModel):
             )
         return active
 
+    def load_base_model(self) -> torch.nn.Module:
+        """Loads the model that training started from again, for example to compare the trained model with it.
+
+        Returns:
+            The base model of the config, without adapter, on the device of this model.
+
+        Example:
+            >>> base_model = llm.load_base_model()
+            >>> logits = base_model(input_ids).logits
+        """
+        base_model = load_pretrained_from_config(self.config_obj, model_config=self.model_config)
+        if not self.config_obj.quantization:  # quantized models are placed when they are loaded
+            base_model = base_model.to(next(self.model.parameters()).device)
+        return base_model
+
     def get_args(self):
         """Returns init arguments for constructing this model."""
         return (
