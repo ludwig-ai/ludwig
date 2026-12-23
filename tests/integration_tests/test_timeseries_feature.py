@@ -43,7 +43,7 @@ def test_timeseries_feature(enc_encoder):
     assert ENCODER_OUTPUT in encoder_output
     assert isinstance(encoder_output[ENCODER_OUTPUT], torch.Tensor)
     if enc_encoder == "passthrough":
-        assert encoder_output[ENCODER_OUTPUT].shape == (BATCH_SIZE, SEQ_SIZE, 1)
+        assert encoder_output[ENCODER_OUTPUT].shape == (BATCH_SIZE, SEQ_SIZE)
     else:
         assert encoder_output[ENCODER_OUTPUT].shape == (BATCH_SIZE, DEFAULT_OUTPUT_SIZE)
 
