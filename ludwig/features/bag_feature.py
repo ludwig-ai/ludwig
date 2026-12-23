@@ -66,7 +66,14 @@ class BagFeatureMixin(FeaturePreprocessingMixin):
     def feature_data(column, metadata, preprocessing_parameters: PreprocessingConfigDict, backend):
         def to_vector(set_str):
             bag_vector = np.zeros((len(metadata["str2idx"]),), dtype=np.float32)
-            col_counter = Counter(set_str_to_idx(set_str, metadata["str2idx"], preprocessing_parameters["tokenizer"]))
+            col_counter = Counter(
+                set_str_to_idx(
+                    set_str,
+                    metadata["str2idx"],
+                    preprocessing_parameters["tokenizer"],
+                    preprocessing_parameters["lowercase"],
+                )
+            )
 
             bag_vector[list(col_counter.keys())] = list(col_counter.values())
             return bag_vector

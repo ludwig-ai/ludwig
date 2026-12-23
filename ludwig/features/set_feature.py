@@ -184,7 +184,9 @@ class SetFeatureMixin(FeaturePreprocessingMixin):
     @staticmethod
     def feature_data(column, metadata, preprocessing_parameters: PreprocessingConfigDict, backend):
         def to_dense(x):
-            feature_vector = set_str_to_idx(x, metadata["str2idx"], preprocessing_parameters["tokenizer"])
+            feature_vector = set_str_to_idx(
+                x, metadata["str2idx"], preprocessing_parameters["tokenizer"], preprocessing_parameters["lowercase"]
+            )
 
             set_vector = np.zeros((len(metadata["str2idx"]),))
             set_vector[feature_vector] = 1

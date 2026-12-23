@@ -1,10 +1,12 @@
 from copy import deepcopy
 
+import pandas as pd
 import pytest
 import torch
 
+from ludwig.backend import LOCAL_BACKEND
 from ludwig.constants import ENCODER, ENCODER_OUTPUT
-from ludwig.features.set_feature import SetInputFeature
+from ludwig.features.set_feature import SetFeatureMixin, SetInputFeature
 from ludwig.schema.features.set_feature import SetInputFeatureConfig
 from ludwig.schema.utils import load_config_with_kwargs
 from ludwig.utils.misc_utils import merge_dict
@@ -59,3 +61,20 @@ def test_set_input_feature(set_config: dict) -> None:
 
     encoder_output = input_feature_obj(input_tensor)
     assert encoder_output[ENCODER_OUTPUT].shape == (BATCH_SIZE, *input_feature_obj.output_shape)
+
+
+@pytest.mark.parametrize(
+    "lowercase,expected",
+    [
+        (True, [{"red", "blue"}, {"red"}]),
+        (False, [{"Red", "Blue"}, {"red", "Red"}]),
+    ],
+)
+def test_set_feature_data_lowercase(lowercase: bool, expected: list[set[str]]) -> None:
+    column = pd.Series(["Red Blue", "red Red"], name="colors")
+    preprocessing = {"tokenizer": "space", "lowercase": lowercase, "most_common": 10}
+
+    metadata = SetFeatureMixin.get_feature_meta({}, column, preprocessing, LOCAL_BACKEND, True)
+    data = SetFeatureMixin.feature_data(column, metadata, preprocessing, LOCAL_BACKEND)
+
+    assert [{metadata["idx2str"][i] for i in row.nonzero()[0]} for row in data] == expected
