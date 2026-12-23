@@ -28,6 +28,8 @@ from ludwig.schema.trainer import ECDTrainerConfig
 from ludwig.utils.backward_compatibility import (
     _keep_encoder_of_sequence_combiner,
     _remove_packing_of_inference_only_trainer,
+    _remove_parameters_that_encoders_ignored,
+    _replace_names_of_no_reduction,
     _update_backend_cache_credentials,
     _upgrade_encoder_decoder_params,
     _upgrade_feature,
@@ -37,6 +39,7 @@ from ludwig.utils.backward_compatibility import (
     upgrade_model_progress,
 )
 from ludwig.utils.trainer_utils import TrainerMetric
+from ludwig.utils.version_transformation import VersionTransformation, VersionTransformationRegistry
 
 
 def test_preprocessing_backward_compatibility():
@@ -882,3 +885,51 @@ def test_sequence_combiner_of_saved_model_keeps_its_encoder():
 
     # Users expect that the parameters of a new config are used.
     assert _keep_encoder_of_sequence_combiner(copy.deepcopy(config)) == config
+
+    # The config of a new model gets the current version before it is upgraded a second time.
+    new_config = {**config, "ludwig_version": "0.18.3"}
+    assert _keep_encoder_of_sequence_combiner(copy.deepcopy(new_config)) == new_config
+
+
+@pytest.mark.parametrize(
+    "encoder,upgraded_encoder",
+    [
+        (
+            {"type": "deberta", "use_pretrained": False, "vocab_size": 100, "hidden_size": 64, "layer_norm_eps": 1e-12},
+            {
+                "type": "deberta",
+                "use_pretrained": False,
+                "vocab_size": 100,
+                "relative_attention": False,
+                "position_biased_input": True,
+                "norm_rel_ebd": "none",
+            },
+        ),
+        ({"type": "mamba2", "representation": "sparse", "d_model": 32}, {"type": "mamba2", "d_model": 32}),
+        ({"type": "rnn", "representation": "sparse"}, {"type": "rnn", "representation": "sparse"}),
+    ],
+)
+def test_parameters_that_encoders_ignored_are_removed_from_saved_models(encoder, upgraded_encoder):
+    def upgrade(**version):
+        config = {"input_features": [{"name": "text", "type": "text", "encoder": dict(encoder)}], **version}
+        return _remove_parameters_that_encoders_ignored(config)["input_features"][0]["encoder"]
+
+    assert upgrade(ludwig_version="0.18.2") == upgraded_encoder
+    assert upgrade(ludwig_version="0.18.3") == encoder
+    assert upgrade() == encoder
+
+
+@pytest.mark.parametrize("name", ["none", "None"])
+def test_names_of_no_reduction_are_replaced(name):
+    assert _replace_names_of_no_reduction({"encoder": {"reduce_output": name}}) == {"encoder": {"reduce_output": None}}
+
+
+def test_transformation_of_nested_section():
+    registry = VersionTransformationRegistry()
+    registry.register(
+        VersionTransformation(
+            transform=lambda text: {**text, "is_upgraded": True}, version="0.2", prefixes=["defaults.text"]
+        )
+    )
+    upgraded_config = registry.update_config({"defaults": {"text": {}, "number": {}}}, "0.1", "0.2")
+    assert upgraded_config["defaults"] == {"text": {"is_upgraded": True}, "number": {}}

@@ -106,3 +106,10 @@ def test_architecture_does_not_change_when_it_is_saved():
     architecture = get_architecture("model", model)
     assert json.loads(json.dumps(architecture)) == architecture
     assert transformers.BertConfig.from_dict(architecture["config"]).num_labels == 3
+
+
+@pytest.mark.parametrize(
+    "reduce_output,can_cache", [("mean", True), ("attention", False), ("attention_pooling", False)]
+)
+def test_embeddings_of_trained_reductions_are_not_cached(reduce_output: str, can_cache: bool):
+    assert _create_config("bert", trainable=False, reduce_output=reduce_output).can_cache_embeddings() is can_cache

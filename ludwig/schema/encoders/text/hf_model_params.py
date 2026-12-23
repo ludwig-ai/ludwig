@@ -123,11 +123,6 @@ class DebertaModelParams(schema_utils.LudwigBaseConfig):
         ),
     )
 
-    layer_norm_eps: float = schema_utils.NonNegativeFloat(
-        default=1e-12,
-        description="The epsilon used by the layer normalization layers.",
-    )
-
     pooler_hidden_size: int = schema_utils.PositiveInteger(
         default=1536,
         description="The hidden size of the pooler layers.",

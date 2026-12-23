@@ -140,3 +140,12 @@ def test_training_with_silence_and_short_audio(name, tmp_path):
     output.sum().backward()
     assert torch.isfinite(output).all()
     assert all(torch.isfinite(p.grad).all() for p in encoder.parameters() if p.grad is not None)
+
+
+@pytest.mark.parametrize("amplitude", [0.0, 1e-4])
+def test_whisper_reads_quiet_audio_with_half_precision(amplitude, tmp_path):
+    encoder, _, _ = _create_encoder("whisper", tmp_path, "mean")
+    waveforms = amplitude * torch.randn(1, NUM_SAMPLES, 1)
+    with torch.autocast("cpu", dtype=torch.float16):
+        output = encoder(waveforms)[ENCODER_OUTPUT]
+    torch.testing.assert_close(output.float(), encoder(waveforms)[ENCODER_OUTPUT], atol=2e-2, rtol=2e-2)

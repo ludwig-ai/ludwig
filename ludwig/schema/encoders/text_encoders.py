@@ -84,7 +84,7 @@ class HFEncoderConfig(SequenceEncoderConfig):
 
     def can_cache_embeddings(self) -> bool:
         """Returns true if the encoder's output embeddings will not change during training."""
-        return not self.trainable and self.reduce_output != "attention"
+        return not self.trainable and self.reduce_output not in ("attention", "attention_pooling")
 
 
 @DeveloperAPI
@@ -1395,6 +1395,13 @@ class GPT2Config(HFEncoderConfig):
         default="gpt2",
         description="Name or path of the pretrained model.",
         parameter_metadata=ENCODER_METADATA["GPT2"]["pretrained_model_name_or_path"],
+    )
+
+    saved_weights_in_checkpoint: bool = schema_utils.Boolean(
+        default=False,
+        description="Are the pretrained encoder weights saved in this model's checkpoint? Automatically set to "
+        "True for trained models to prevent loading pretrained encoder weights from model hub.",
+        parameter_metadata=INTERNAL_ONLY,
     )
 
     reduce_output: str | None = _ReduceOutputField(

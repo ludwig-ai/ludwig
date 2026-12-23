@@ -19,6 +19,8 @@ import warnings
 from collections.abc import Callable
 from typing import Any
 
+from packaging.version import Version
+
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import (
     AUDIO,
@@ -909,21 +911,63 @@ def _remove_default_validation_metric(feature: FeatureConfigDict) -> FeatureConf
     return feature
 
 
+def _is_saved_before(config: ModelConfigDict, version: str, since: str = "0.0") -> bool:
+    """Returns whether the config belongs to a model that an earlier version of Ludwig trained.
+
+    Configs without a version were written by users, who expect that their parameters are used. New configs get the
+    current version, and are upgraded again afterwards, so the version has to be compared.
+    """
+    if "ludwig_version" not in config:
+        return False
+    return Version(since) <= Version(config["ludwig_version"]) < Version(version)
+
+
 @register_config_transformation("0.18.3")
 def _keep_encoder_of_sequence_combiner(config: ModelConfigDict) -> ModelConfigDict:
     """Keeps the encoder that the sequence combiner of a saved model was trained with.
 
-    Earlier versions ignored all parameters of this encoder except for its type. Configs without a version were written by
-    users, who expect that their parameters are used.
+    Earlier versions ignored all parameters of this encoder except for its type.
     """
     combiner = config.get(COMBINER) or {}
     encoder = combiner.get(ENCODER)
-    if "ludwig_version" in config and combiner.get(TYPE) == "sequence" and encoder:
+    if _is_saved_before(config, "0.18.3") and combiner.get(TYPE) == "sequence" and encoder:
         # The defaults of these parameters were not those of the config.
         used_parameters = {"stacked_cnn": {"filter_size": 5}, "cnnrnn": {"pool_size": 2}}
         encoder_type = encoder.get(TYPE, "parallel_cnn")
         combiner[ENCODER] = {TYPE: encoder_type, **used_parameters.get(encoder_type, {})}
     return config
+
+
+@register_config_transformation("0.18.3")
+def _remove_parameters_that_encoders_ignored(config: ModelConfigDict) -> ModelConfigDict:
+    """Keeps the encoders that a saved model was trained with, if they ignored some of their parameters."""
+    # The schemas import this module.
+    from ludwig.schema.encoders.text.hf_model_params import DebertaModelParams
+
+    for feature in config.get(INPUT_FEATURES, []):
+        encoder = feature.get(ENCODER) or {}
+        if encoder.get(TYPE) in ("mamba2", "jamba") and _is_saved_before(config, "0.18.3"):
+            for name in ("representation", "embeddings_trainable", "pretrained_embeddings", "embeddings_on_cpu"):
+                encoder.pop(name, None)
+        elif (
+            encoder.get(TYPE) == "deberta"
+            and encoder.get("use_pretrained") is False
+            and _is_saved_before(config, "0.18.3", since="0.17.1")
+        ):
+            for name in DebertaModelParams.get_hf_config_param_names() - {"vocab_size"}:
+                encoder.pop(name, None)
+            # The other defaults of Hugging Face, which these models have, are those of Ludwig.
+            encoder.update({"relative_attention": False, "position_biased_input": True, "norm_rel_ebd": "none"})
+    return config
+
+
+@register_config_transformation("0.18.3", ["input_features", "defaults.text"])
+def _replace_names_of_no_reduction(feature: FeatureConfigDict) -> FeatureConfigDict:
+    """Pretrained text encoders accepted "none" and "None", but not null, for the whole sequence."""
+    encoder = feature.get(ENCODER)
+    if isinstance(encoder, dict) and encoder.get("reduce_output") in ("none", "None"):
+        encoder["reduce_output"] = None
+    return feature
 
 
 @register_config_transformation("0.18.3", ["trainer"])

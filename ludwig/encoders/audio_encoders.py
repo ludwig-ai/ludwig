@@ -281,14 +281,20 @@ class WhisperEncoder(_PretrainedAudioEncoder):
         num_vectors = self._get_num_vectors(waveforms.shape[1])
         num_samples = self.model.config.max_source_positions * 2 * self._HOP_LENGTH
         waveforms = F.pad(waveforms, (0, max(0, num_samples - waveforms.shape[1])))[:, :num_samples]
+        # Half precision cannot represent the small values of a power spectrum.
+        with torch.autocast(device_type=waveforms.device.type, enabled=False):
+            log_mel = self._get_log_mel_spectrogram(waveforms.float())
+        hidden = self.model(log_mel).last_hidden_state
+        return hidden[:, :num_vectors]
+
+    def _get_log_mel_spectrogram(self, waveforms: torch.Tensor) -> torch.Tensor:
         spectrum = torch.stft(waveforms, self._FFT_SIZE, self._HOP_LENGTH, window=self._window, return_complex=True)[
             ..., :-1
         ]
         mel_spectrogram = self._mel_filters.T @ spectrum.abs() ** 2
         log_mel = mel_spectrogram.clamp(min=1e-10).log10()
         log_mel = torch.maximum(log_mel, log_mel.amax(dim=(1, 2), keepdim=True) - 8.0)
-        hidden = self.model((log_mel + 4.0) / 4.0).last_hidden_state
-        return hidden[:, :num_vectors]
+        return (log_mel + 4.0) / 4.0
 
     @staticmethod
     def get_schema_cls():

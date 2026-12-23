@@ -134,7 +134,9 @@ class HFTextEncoder(Encoder):
 
             # Some encoders do not have parameters for the size of the model.
             size_name = hf_config_cls.attribute_map.get("hidden_size", "hidden_size")
-            if size_name not in hf_config_params and model_name != self.DEFAULT_MODEL_NAME:
+            has_size = size_name in hf_config_params
+            # Ludwig 0.17.1 to 0.18.2 saved the defaults of DeBERTa instead of the size of the pretrained model.
+            if hf_config_cls.model_type == "deberta-v2" or (not has_size and model_name != self.DEFAULT_MODEL_NAME):
                 config = load_config_or_default(hf_config_cls, model_name, config)
         transformer = hf_model_cls(config)
         self._maybe_resize_token_embeddings(transformer, vocab_size)
@@ -1133,6 +1135,7 @@ class GPT2Encoder(HFTextEncoder):
         initializer_range: float = 0.02,
         scale_attn_weights: bool = True,
         pretrained_kwargs: dict | None = None,
+        saved_weights_in_checkpoint: bool = False,
         encoder_config=None,
         **kwargs,
     ):
@@ -1157,7 +1160,9 @@ class GPT2Encoder(HFTextEncoder):
             "scale_attn_weights": scale_attn_weights,
         }
 
-        if use_pretrained:
+        if use_pretrained and not is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, getattr(encoder_config, "architecture", None)
+        ):
             pretrained_kwargs = pretrained_kwargs or {}
             transformer, _ = load_pretrained_hf_model_with_hub_fallback(
                 GPT2Model, pretrained_model_name_or_path, **pretrained_kwargs
