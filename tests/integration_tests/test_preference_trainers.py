@@ -287,6 +287,8 @@ def test_kto_rejects_a_derived_batch_size_of_one(tmp_path, base_model_path):
     )
     with pytest.raises(ValueError, match="batch size of at least 2"):
         _train(config, _dataset("kto", True), tmp_path)
+    with pytest.raises(ValueError, match="batch size of at least 2"):
+        LudwigModel(config).train_online(_dataset("kto", True))
 
 
 @pytest.mark.parametrize("trainer_type", ["dpo", "orpo", "kto"])

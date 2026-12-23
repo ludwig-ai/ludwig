@@ -573,6 +573,14 @@ class KTOTrainer(PreferenceTrainer):
         self.loss_type = "kto"
 
     def train(self, *args, **kwargs):
+        self._check_batch_size()
+        return super().train(*args, **kwargs)
+
+    def train_online(self, *args, **kwargs):
+        self._check_batch_size()
+        return super().train_online(*args, **kwargs)
+
+    def _check_batch_size(self):
         # The config check only sees an explicit batch size, not one derived from `auto`.
         if self.batch_size < MIN_KTO_BATCH_SIZE:
             raise ValueError(
@@ -580,7 +588,6 @@ class KTOTrainer(PreferenceTrainer):
                 f"{self.batch_size}. If `trainer.batch_size` is `auto`, raise `trainer.effective_batch_size` or lower "
                 "`trainer.gradient_accumulation_steps`."
             )
-        return super().train(*args, **kwargs)
 
     def _create_batch_size_evaluator(self) -> BatchSizeEvaluator:
         evaluator = super()._create_batch_size_evaluator()
