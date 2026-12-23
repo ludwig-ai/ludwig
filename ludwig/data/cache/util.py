@@ -51,4 +51,18 @@ def calculate_checksum(
     if "prompt" in config:
         info["prompt"] = config["prompt"]
 
-    return hash_dict(info, max_length=None).decode("ascii")
+    return hash_dict(_normalize_numbers(info), max_length=None).decode("ascii")
+
+
+def _normalize_numbers(value):
+    """Replaces floats without a fractional part with integers, in nested dictionaries and lists too.
+
+    A saved and loaded config can have 0.0 where the original has 0, which must not change the checksum.
+    """
+    if isinstance(value, dict):
+        return {key: _normalize_numbers(entry) for key, entry in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_numbers(entry) for entry in value]
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value

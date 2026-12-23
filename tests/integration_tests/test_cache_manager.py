@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -13,6 +14,7 @@ from ludwig.data.cache.types import CacheableDataframe, wrap
 from ludwig.data.dataset.pandas import PandasDatasetManager
 from ludwig.data.preprocessing import preprocess_for_prediction
 from ludwig.globals import TRAINING_PREPROC_FILE_NAME
+from ludwig.schema.model_config import ModelConfig
 from tests.integration_tests.utils import category_feature, LocalTestBackend, sequence_feature
 
 
@@ -130,11 +132,15 @@ def test_changed_split_file_invalidates_cache(tmpdir, changed_split):
     assert (get_checksum() == original_checksum) == (changed_split is None)
 
 
+@pytest.mark.parametrize("has_missing_targets", [True, False])
 @pytest.mark.parametrize("keep_cache", [True, False])
-def test_split_depends_on_the_training_seed(tmpdir, keep_cache):
+def test_split_depends_on_the_training_seed(tmpdir, keep_cache, has_missing_targets):
     """Training with another seed used to reuse the cached split, and predicting to split with the default seed."""
     csv_path = Path(tmpdir) / "data.csv"
-    pd.DataFrame({"x": np.arange(200.0), "y": np.arange(200.0)}).to_csv(csv_path, index=False)
+    dataset = pd.DataFrame({"x": np.arange(200.0), "y": np.arange(200.0)})
+    if has_missing_targets:
+        dataset.loc[::10, "y"] = None
+    dataset.to_csv(csv_path, index=False)
     config = {
         "input_features": [{"name": "x", "type": "number", "preprocessing": {"normalization": None}}],
         "output_features": [{"name": "y", "type": "number"}],
@@ -152,6 +158,7 @@ def test_split_depends_on_the_training_seed(tmpdir, keep_cache):
             str(csv_path),
             training_set_metadata=preprocessed.training_set_metadata,
             split="test",
+            include_outputs=False,
             backend=model.backend,
         )
         at_training = set(preprocessed.test_set.dataset[column].flatten())
@@ -161,3 +168,20 @@ def test_split_depends_on_the_training_seed(tmpdir, keep_cache):
     first_rows = get_test_rows(random_seed=1)
     assert get_test_rows(random_seed=2) != first_rows
     assert get_test_rows(random_seed=1) == first_rows
+
+
+def test_loaded_model_uses_the_cache(tmpdir):
+    """Defaults that changed their type when the config was saved used to change the key of the cache."""
+    csv_path = Path(tmpdir) / "data.csv"
+    pd.DataFrame({"x": np.arange(200.0), "y": ["a", "b"] * 100, "z": [True, False] * 100}).to_csv(csv_path, index=False)
+    config = ModelConfig.from_dict(
+        {
+            "input_features": [{"name": "x", "type": "number"}],
+            "output_features": [{"name": "y", "type": "category"}, {"name": "z", "type": "binary"}],
+        }
+    ).to_dict()
+    loaded_config = ModelConfig.from_dict(json.loads(json.dumps(config))).to_dict()
+
+    manager = PreprocessedDataCache(PandasDatasetManager(backend=LocalTestBackend()))
+    keys = [manager.get_cache_key(wrap(str(csv_path)), each_config) for each_config in (config, loaded_config)]
+    assert keys[0] == keys[1]
