@@ -71,6 +71,13 @@ class AudioPreprocessingConfig(BasePreprocessingConfig):
         parameter_metadata=FEATURE_METADATA[AUDIO][PREPROCESSING]["type"],
     )
 
+    sampling_rate_in_hz: int | None = schema_utils.PositiveInteger(
+        default=None,
+        allow_none=True,
+        description="Sampling rate that all audio is converted to. If null, the audio is not converted, so all files "
+        "should have the same sampling rate. The pretrained encoders always use 16000.",
+    )
+
     window_length_in_s: float = schema_utils.NonNegativeFloat(
         default=0.04,
         description="Defines the window length used for the short time Fourier transformation. This is only needed if "

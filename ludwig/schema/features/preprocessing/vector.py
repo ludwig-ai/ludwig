@@ -5,6 +5,9 @@ from ludwig.schema.features.preprocessing.base import BasePreprocessingConfig
 from ludwig.schema.features.preprocessing.utils import register_preprocessor
 from ludwig.schema.metadata import FEATURE_METADATA
 
+# Numbers separated by spaces, such as "0 -1.5 2e-3"
+NUMBERS_PATTERN = r"^\s*([-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?(\s+|$))*$"
+
 
 @DeveloperAPI
 @register_preprocessor(VECTOR)
@@ -27,7 +30,7 @@ class VectorPreprocessingConfig(BasePreprocessingConfig):
     fill_value: str = schema_utils.String(
         default="",
         allow_none=False,
-        pattern=r"^([0-9]+(\.[0-9]*)?\s*)*$",
+        pattern=NUMBERS_PATTERN,
         description="The value to replace missing values with in case the missing_value_strategy is fill_with_const",
         parameter_metadata=FEATURE_METADATA[VECTOR][PREPROCESSING]["fill_value"],
     )
@@ -35,7 +38,7 @@ class VectorPreprocessingConfig(BasePreprocessingConfig):
     computed_fill_value: str = schema_utils.String(
         default="",
         allow_none=False,
-        pattern=r"^([0-9]+(\.[0-9]*)?\s*)*$",
+        pattern=NUMBERS_PATTERN,
         description="The internally computed fill value to replace missing values with in case the "
         "missing_value_strategy is fill_with_mode or fill_with_mean",
         parameter_metadata=FEATURE_METADATA[VECTOR][PREPROCESSING]["computed_fill_value"],

@@ -366,13 +366,16 @@ class SequenceCombiner(Combiner):
             f"combiner input shape {self.combiner.concatenated_shape}, output shape {self.combiner.output_shape}"
         )
 
-        self.encoder_obj = get_from_registry(config.encoder.type, get_sequence_encoder_registry())(
-            should_embed=False,
-            reduce_output=config.reduce_output,
-            embedding_size=self.combiner.output_shape[1],
-            max_sequence_length=self.combiner.output_shape[0],
+        encoder_parameters = {
+            **config.encoder.to_dict(),
             **kwargs,
-        )
+            # The combiner determines these. The inputs of the encoder are vectors instead of tokens.
+            "should_embed": False,
+            "reduce_output": config.reduce_output,
+            "embedding_size": self.combiner.output_shape[1],
+            "max_sequence_length": self.combiner.output_shape[0],
+        }
+        self.encoder_obj = get_from_registry(config.encoder.type, get_sequence_encoder_registry())(**encoder_parameters)
 
         if hasattr(self.encoder_obj, "supports_masking") and self.encoder_obj.supports_masking:
             self.supports_masking = True

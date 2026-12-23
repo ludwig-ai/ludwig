@@ -114,8 +114,9 @@ class DebertaModelParams(schema_utils.LudwigBaseConfig):
         description="Whether add absolute position embedding to content embedding.",
     )
 
-    pos_att_type: list[str] = schema_utils.List(
+    pos_att_type: list[str] | None = schema_utils.List(
         default=["p2c", "c2p"],
+        allow_none=True,
         description=(
             "The type of relative position attention, it can be a combination of `['p2c', 'c2p']`, e.g. `['p2c']`, "
             "`['p2c', 'c2p']`, `['p2c', 'c2p']`."

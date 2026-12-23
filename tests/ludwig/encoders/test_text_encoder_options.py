@@ -1,0 +1,95 @@
+import pytest
+import torch
+
+from ludwig.constants import ENCODER_OUTPUT, MODEL_ECD, TEXT
+from ludwig.encoders.registry import get_encoder_registry
+from ludwig.schema.encoders.utils import get_encoder_cls
+
+SEQUENCE_LENGTH = 12
+VOCAB_SIZE = 60
+
+# Names of the parameters for the size of a model, which differ between encoders.
+SMALL_SIZES = {
+    "hidden_size": 32,
+    "num_hidden_layers": 1,
+    "num_attention_heads": 2,
+    "intermediate_size": 32,
+    "pooler_hidden_size": 32,
+    "embedding_size": 16,
+    "n_embd": 32,
+    "n_layer": 1,
+    "n_head": 2,
+    "n_inner": 32,
+    "d_model": 32,
+    "n_layers": 1,
+    "n_heads": 2,
+    "num_layers": 1,
+    "num_heads": 2,
+    "d_ff": 32,
+    "d_kv": 16,
+    "d_inner": 32,
+    "dim": 32,
+    "hidden_dim": 32,
+    "attention_window": 4,
+    "max_position_embeddings": 64,
+    "n_positions": 64,
+}
+ENCODERS_WITH_CLS_TOKEN = [
+    "albert",
+    "bert",
+    "camembert",
+    "deberta",
+    "longformer",
+    "modernbert",
+    "roberta",
+    "xlmroberta",
+]
+ENCODERS_WITHOUT_CLS_TOKEN = ["distilbert", "electra", "gpt", "gpt2", "t5", "xlnet"]
+
+
+def _create_config(encoder_type: str, **parameters):
+    config_class = get_encoder_cls(MODEL_ECD, TEXT, encoder_type)
+    return config_class.from_dict(
+        {
+            "type": encoder_type,
+            "use_pretrained": False,
+            "vocab_size": VOCAB_SIZE,
+            "max_sequence_length": SEQUENCE_LENGTH,
+            **{name: size for name, size in SMALL_SIZES.items() if name in config_class.model_fields},
+            **parameters,
+        }
+    )
+
+
+def _create_encoder(config):
+    parameters = {name: value for name, value in config.to_dict().items() if name not in ("type", "skip")}
+    return get_encoder_registry()[TEXT][config.type](encoder_config=config, **parameters).eval()
+
+
+@pytest.mark.parametrize("reduce_output", ["cls_pooled", "sum", "concat", "attention", "attention_pooling", None])
+@pytest.mark.parametrize("encoder_type", ENCODERS_WITH_CLS_TOKEN + ENCODERS_WITHOUT_CLS_TOKEN)
+def test_all_reductions_and_rebuild_from_checkpoint(encoder_type: str, reduce_output: str | None):
+    if reduce_output == "cls_pooled" and encoder_type in ENCODERS_WITHOUT_CLS_TOKEN:
+        with pytest.raises(ValueError, match="cls_pooled"):
+            _create_config(encoder_type, reduce_output=reduce_output)
+        return
+
+    encoder = _create_encoder(_create_config(encoder_type, reduce_output=reduce_output))
+    tokens = torch.randint(5, VOCAB_SIZE - 1, (2, SEQUENCE_LENGTH), dtype=torch.int32)
+    output = encoder(tokens)[ENCODER_OUTPUT]
+    assert output.shape[1:] == encoder.output_shape
+
+    # Ludwig builds the encoder of a saved model from the config, without the pretrained weights.
+    config = encoder.config
+    config.saved_weights_in_checkpoint = True
+    restored_encoder = _create_encoder(config)
+    restored_encoder.load_state_dict(encoder.state_dict())
+    torch.testing.assert_close(restored_encoder(tokens)[ENCODER_OUTPUT], output)
+
+
+def test_deberta_uses_its_parameters():
+    encoder = _create_encoder(_create_config("deberta", hidden_size=48, num_hidden_layers=2, position_buckets=32))
+    transformer_config = encoder.transformer.module.config
+    assert transformer_config.hidden_size == 48
+    assert transformer_config.num_hidden_layers == 2
+    assert transformer_config.position_buckets == 32

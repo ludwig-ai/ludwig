@@ -1748,6 +1748,7 @@ class GatedConvSSMLayer(nn.Module):
 
 
 @DeveloperAPI
+@register_sequence_encoder("mamba")
 @register_encoder("mamba", [AUDIO, SEQUENCE, TEXT, TIMESERIES])
 class MambaEncoder(SequenceEncoder):
     """State space model (SSM) encoder inspired by Mamba (Gu & Dao, 2024).

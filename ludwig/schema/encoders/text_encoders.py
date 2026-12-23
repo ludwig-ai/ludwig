@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import MODEL_ECD, TEXT
 from ludwig.error import ConfigValidationError
+from ludwig.modules.reduction_modules import reduce_mode_registry
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.encoders.sequence_encoders import SequenceEncoderConfig
 from ludwig.schema.encoders.text.hf_model_params import DebertaModelParams
@@ -19,11 +20,41 @@ if TYPE_CHECKING:
     from ludwig.schema.features.preprocessing.text import TextPreprocessingConfig
 
 
+def _ReduceOutputField(
+    default: str, has_cls_token: bool = True, parameter_metadata: ParameterMetadata | None = None
+) -> schema_utils.FieldInfo:
+    """Returns the field for the reduction of the output of a pretrained text encoder.
+
+    Args:
+        default: The default option.
+        has_cls_token: Whether `cls_pooled`, the output for the first token, represents the text.
+        parameter_metadata: Metadata for the UI and the documentation.
+    """
+    options = [option for option in reduce_mode_registry if option not in (None, "none", "None")]
+    return schema_utils.StringOptions(
+        ["cls_pooled", *options] if has_cls_token else options,
+        default=default,
+        allow_none=True,
+        description="The method used to reduce a sequence of tensors down to a single tensor. If null, the encoder returns "
+        "the whole sequence.",
+        parameter_metadata=parameter_metadata,
+    )
+
+
 class HFEncoderConfig(SequenceEncoderConfig):
     trainable: bool
     use_pretrained: bool
     pretrained_model_name_or_path: str
-    reduce_output: str
+    reduce_output: str | None
+
+    architecture: dict | None = schema_utils.Dict(
+        default=None,
+        description=(
+            "The name and the Hugging Face config of the model. It is saved with trained models, which can be loaded "
+            "without the original one then."
+        ),
+        parameter_metadata=INTERNAL_ONLY,
+    )
 
     def set_fixed_preprocessing_params(self, model_type: str, preprocessing: "TextPreprocessingConfig"):
         model_name = self.pretrained_model_name_or_path
@@ -153,10 +184,8 @@ class ALBERTConfig(HFEncoderConfig):
 
     adapter: BaseAdapterConfig | None = AdapterDataclassField()
 
-    reduce_output: str = schema_utils.String(
-        default="cls_pooled",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["ALBERT"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="cls_pooled", parameter_metadata=ENCODER_METADATA["ALBERT"]["reduce_output"]
     )
 
     vocab: list = schema_utils.List(
@@ -353,10 +382,8 @@ class MT5Config(HFEncoderConfig):
 
     adapter: BaseAdapterConfig | None = AdapterDataclassField()
 
-    reduce_output: str = schema_utils.String(
-        default="sum",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["MT5"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="sum", has_cls_token=False, parameter_metadata=ENCODER_METADATA["MT5"]["reduce_output"]
     )
 
     vocab: list = schema_utils.List(
@@ -504,6 +531,11 @@ class XLMRoBERTaConfig(HFEncoderConfig):
     def module_name():
         return "XLMRoBERTa"
 
+    def __post_init__(self):
+        schema_utils.warn_about_unused_parameters(
+            self, {"add_pooling_layer": "The output of the pooling layer is used if `reduce_output` is `cls_pooled`."}
+        )
+
     type: str = schema_utils.ProtectedString(
         "xlmroberta",
         description=ENCODER_METADATA["XLMRoBERTa"]["type"].long_description,
@@ -536,10 +568,8 @@ class XLMRoBERTaConfig(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["XLMRoBERTa"]["saved_weights_in_checkpoint"],
     )
 
-    reduce_output: str = schema_utils.String(
-        default="cls_pooled",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["XLMRoBERTa"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="cls_pooled", parameter_metadata=ENCODER_METADATA["XLMRoBERTa"]["reduce_output"]
     )
 
     trainable: bool = schema_utils.Boolean(
@@ -656,10 +686,8 @@ class BERTConfig(HFEncoderConfig):
 
     adapter: BaseAdapterConfig | None = AdapterDataclassField()
 
-    reduce_output: str = schema_utils.String(
-        default="cls_pooled",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["BERT"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="cls_pooled", parameter_metadata=ENCODER_METADATA["BERT"]["reduce_output"]
     )
 
     vocab: list = schema_utils.List(
@@ -831,10 +859,8 @@ class ModernBERTConfig(HFEncoderConfig):
 
     adapter: BaseAdapterConfig | None = AdapterDataclassField()
 
-    reduce_output: str = schema_utils.String(
-        default="cls_pooled",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["ModernBERT"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="cls_pooled", parameter_metadata=ENCODER_METADATA["ModernBERT"]["reduce_output"]
     )
 
     vocab: list = schema_utils.List(
@@ -928,6 +954,11 @@ class DebertaV2Config(HFEncoderImplConfig, DebertaModelParams):
     def module_name():
         return "DeBERTa"
 
+    @classmethod
+    def get_hf_config_param_names(cls) -> set[str]:
+        """Returns the names of the parameters that define the architecture of a DeBERTa model."""
+        return DebertaModelParams.get_hf_config_param_names()
+
     type: str = schema_utils.ProtectedString(
         "deberta",
         description=ENCODER_METADATA["DeBERTa"]["type"].long_description,
@@ -939,12 +970,7 @@ class DebertaV2Config(HFEncoderImplConfig, DebertaModelParams):
         parameter_metadata=ENCODER_METADATA["DeBERTa"]["pretrained_model_name_or_path"],
     )
 
-    reduce_output: str = schema_utils.StringOptions(
-        ["cls_pooled", "last", "sum", "mean", "max", "concat", "attention"],
-        default="sum",
-        allow_none=True,
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-    )
+    reduce_output: str | None = _ReduceOutputField(default="sum")
 
 
 # TODO: uncomment once we figure out host memory issue: https://github.com/ludwig-ai/ludwig/issues/3107
@@ -997,10 +1023,8 @@ class XLMConfig(HFEncoderConfig):
 
     adapter: BaseAdapterConfig | None = AdapterDataclassField()
 
-    reduce_output: str = schema_utils.String(
-        default="sum",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["XLM"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="sum", has_cls_token=False, parameter_metadata=ENCODER_METADATA["XLM"]["reduce_output"]
     )
 
     vocab: list = schema_utils.List(
@@ -1219,10 +1243,8 @@ class GPTConfig(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["GPT"]["max_sequence_length"],
     )
 
-    reduce_output: str = schema_utils.String(
-        default="sum",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["GPT"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="sum", has_cls_token=False, parameter_metadata=ENCODER_METADATA["GPT"]["reduce_output"]
     )
 
     use_pretrained: bool = schema_utils.Boolean(
@@ -1375,10 +1397,8 @@ class GPT2Config(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["GPT2"]["pretrained_model_name_or_path"],
     )
 
-    reduce_output: str = schema_utils.String(
-        default="sum",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["GPT2"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="sum", has_cls_token=False, parameter_metadata=ENCODER_METADATA["GPT2"]["reduce_output"]
     )
 
     trainable: bool = schema_utils.Boolean(
@@ -1537,10 +1557,8 @@ class RoBERTaConfig(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["RoBERTa"]["saved_weights_in_checkpoint"],
     )
 
-    reduce_output: str = schema_utils.String(
-        default="cls_pooled",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["RoBERTa"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="cls_pooled", parameter_metadata=ENCODER_METADATA["RoBERTa"]["reduce_output"]
     )
 
     trainable: bool = schema_utils.Boolean(
@@ -1630,10 +1648,8 @@ class XLNetConfig(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["XLNet"]["saved_weights_in_checkpoint"],
     )
 
-    reduce_output: str = schema_utils.String(
-        default="sum",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["XLNet"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="sum", has_cls_token=False, parameter_metadata=ENCODER_METADATA["XLNet"]["reduce_output"]
     )
 
     trainable: bool = schema_utils.Boolean(
@@ -1872,10 +1888,8 @@ class DistilBERTConfig(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["DistilBERT"]["saved_weights_in_checkpoint"],
     )
 
-    reduce_output: str = schema_utils.String(
-        default="sum",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["DistilBERT"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="sum", has_cls_token=False, parameter_metadata=ENCODER_METADATA["DistilBERT"]["reduce_output"]
     )
 
     trainable: bool = schema_utils.Boolean(
@@ -2029,10 +2043,8 @@ class CamemBERTConfig(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["CamemBERT"]["pretrained_model_name_or_path"],
     )
 
-    reduce_output: str = schema_utils.String(
-        default="sum",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["CamemBERT"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="sum", parameter_metadata=ENCODER_METADATA["CamemBERT"]["reduce_output"]
     )
 
     trainable: bool = schema_utils.Boolean(
@@ -2203,10 +2215,8 @@ class T5Config(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["T5"]["saved_weights_in_checkpoint"],
     )
 
-    reduce_output: str = schema_utils.String(
-        default="sum",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["T5"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="sum", has_cls_token=False, parameter_metadata=ENCODER_METADATA["T5"]["reduce_output"]
     )
 
     trainable: bool = schema_utils.Boolean(
@@ -2289,7 +2299,7 @@ class T5Config(HFEncoderConfig):
     )
 
     initializer_factor: float = schema_utils.NonNegativeFloat(
-        default=1,
+        default=1.0,
         description="A factor for initializing all weight matrices (should be kept to 1, used internally for "
         "initialization testing).",
         parameter_metadata=ENCODER_METADATA["T5"]["initializer_factor"],
@@ -2351,10 +2361,8 @@ class ELECTRAConfig(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["ELECTRA"]["saved_weights_in_checkpoint"],
     )
 
-    reduce_output: str = schema_utils.String(
-        default="sum",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["ELECTRA"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="sum", has_cls_token=False, parameter_metadata=ENCODER_METADATA["ELECTRA"]["reduce_output"]
     )
 
     trainable: bool = schema_utils.Boolean(
@@ -2539,10 +2547,8 @@ class LongformerConfig(HFEncoderConfig):
         parameter_metadata=ParameterMetadata(internal_only=True),
     )
 
-    reduce_output: str = schema_utils.String(
-        default="cls_pooled",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["Longformer"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="cls_pooled", parameter_metadata=ENCODER_METADATA["Longformer"]["reduce_output"]
     )
 
     trainable: bool = schema_utils.Boolean(
@@ -2627,10 +2633,8 @@ class AutoTransformerConfig(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["AutoTransformer"]["max_sequence_length"],
     )
 
-    reduce_output: str = schema_utils.ReductionOptions(
-        default="sum",
-        description="The method used to reduce a sequence of tensors down to a single tensor.",
-        parameter_metadata=ENCODER_METADATA["AutoTransformer"]["reduce_output"],
+    reduce_output: str | None = _ReduceOutputField(
+        default="sum", parameter_metadata=ENCODER_METADATA["AutoTransformer"]["reduce_output"]
     )
 
     trainable: bool = schema_utils.Boolean(

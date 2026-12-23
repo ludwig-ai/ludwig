@@ -67,6 +67,19 @@ def PoolSizeField(default: int | None = None) -> Field:
     )
 
 
+# The weights and bias initializers are not among these, because the embeddings and the fully connected layers use them.
+UNUSED_RNN_PARAMETERS = dict.fromkeys(
+    (
+        "recurrent_dropout",
+        "activation",
+        "recurrent_activation",
+        "unit_forget_bias",
+        "recurrent_initializer",
+    ),
+    "The recurrent layers of PyTorch do not have this option.",
+)
+
+
 @DeveloperAPI
 class SequenceEncoderConfig(BaseEncoderConfig):
     """Base class for sequence encoders."""
@@ -494,6 +507,9 @@ class StackedRNNConfig(SequenceEncoderConfig):
     def module_name():
         return "StackedRNN"
 
+    def __post_init__(self):
+        schema_utils.warn_about_unused_parameters(self, UNUSED_RNN_PARAMETERS)
+
     type: str = schema_utils.ProtectedString(
         "rnn",
         description=ENCODER_METADATA["StackedRNN"]["type"].long_description,
@@ -614,6 +630,9 @@ class StackedCNNRNNConfig(SequenceEncoderConfig):
     @staticmethod
     def module_name():
         return "StackedCNNRNN"
+
+    def __post_init__(self):
+        schema_utils.warn_about_unused_parameters(self, UNUSED_RNN_PARAMETERS)
 
     type: str = schema_utils.ProtectedString(
         "cnnrnn",
@@ -804,6 +823,11 @@ class MambaEncoderConfig(SequenceEncoderConfig):
     @staticmethod
     def module_name():
         return "MambaEncoder"
+
+    def __post_init__(self):
+        schema_utils.warn_about_unused_parameters(
+            self, {"d_state": "The layers of this encoder are gated convolutions without a state."}
+        )
 
     type: str = schema_utils.ProtectedString(
         "mamba",

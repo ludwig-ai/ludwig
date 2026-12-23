@@ -277,6 +277,7 @@ CONTINUE_PROMPT = "Do you want to continue? "
 DEFAULT_AUDIO_TENSOR_LENGTH = 70000
 AUDIO_FEATURE_KEYS = [
     "type",
+    "sampling_rate_in_hz",
     "window_length_in_s",
     "window_shift_in_s",
     "num_fft_points",

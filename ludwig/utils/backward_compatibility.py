@@ -25,6 +25,7 @@ from ludwig.constants import (
     BIAS,
     CLASS_WEIGHTS,
     COLUMN,
+    COMBINER,
     CONV_BIAS,
     CONV_USE_BIAS,
     DECODER,
@@ -899,6 +900,30 @@ def _upgrade_removed_text_encoders(feature: FeatureConfigDict) -> FeatureConfigD
         encoder[TYPE] = replacement
 
     return feature
+
+
+@register_config_transformation("0.18", ["output_features"])
+def _remove_default_validation_metric(feature: FeatureConfigDict) -> FeatureConfigDict:
+    """Remove the default metric, which is a constant of each feature type that differed in earlier versions."""
+    feature.pop("default_validation_metric", None)
+    return feature
+
+
+@register_config_transformation("0.18.3")
+def _keep_encoder_of_sequence_combiner(config: ModelConfigDict) -> ModelConfigDict:
+    """Keeps the encoder that the sequence combiner of a saved model was trained with.
+
+    Earlier versions ignored all parameters of this encoder except for its type. Configs without a version were written by
+    users, who expect that their parameters are used.
+    """
+    combiner = config.get(COMBINER) or {}
+    encoder = combiner.get(ENCODER)
+    if "ludwig_version" in config and combiner.get(TYPE) == "sequence" and encoder:
+        # The defaults of these parameters were not those of the config.
+        used_parameters = {"stacked_cnn": {"filter_size": 5}, "cnnrnn": {"pool_size": 2}}
+        encoder_type = encoder.get(TYPE, "parallel_cnn")
+        combiner[ENCODER] = {TYPE: encoder_type, **used_parameters.get(encoder_type, {})}
+    return config
 
 
 @register_config_transformation("0.18.3", ["trainer"])

@@ -6,12 +6,17 @@ can report the loss, whether the data reaches the encoder, or whether the saved 
 
 import logging
 import wave
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 import torch
+import transformers
 from PIL import Image
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
 from transformers import CLIPVisionConfig, CLIPVisionModel, SiglipVisionConfig, SiglipVisionModel
 
 from ludwig.api import LudwigModel
@@ -364,3 +369,72 @@ def test_other_outputs_select_the_model_if_all_validation_examples_are_anomalies
     statistics = results.train_stats["validation"]
     assert np.isnan(statistics["anomaly"]["loss"]).all()
     assert statistics["combined"]["loss"] == pytest.approx(statistics["y"]["loss"])
+
+
+def _train_and_load_without_pretrained_model(config: dict, dataset: pd.DataFrame, pretrained: Path, tmp_path: Path):
+    """Checks that a saved model has the same predictions, and does not need the pretrained model of its encoder."""
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    results = model.train(dataset, output_directory=str(tmp_path / "results"), skip_save_processed_input=True)
+    expected, _ = model.predict(dataset)
+    for weights in pretrained.glob("*.safetensors"):
+        weights.unlink()
+    predictions, _ = LudwigModel.load(f"{results.output_directory}/model", backend="local").predict(dataset)
+    pd.testing.assert_frame_equal(predictions, expected)
+
+
+@pytest.mark.parametrize("reduce_output", ["mean", None])
+def test_pretrained_audio_encoder(tmp_path, reduce_output):
+    sizes = {"hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2, "intermediate_size": 32}
+    pretrained = tmp_path / "pretrained"
+    model_config = transformers.Wav2Vec2Config(**sizes, conv_dim=[16] * 7, num_conv_pos_embeddings=16)
+    transformers.Wav2Vec2Model(model_config).save_pretrained(pretrained)
+
+    generator = np.random.default_rng(0)
+    paths = []
+    for index in range(16):
+        sampling_rate = [8_000, 22_050][index % 2]  # the encoder needs 16 kHz
+        path = tmp_path / f"{index}.wav"
+        with wave.open(str(path), "wb") as file:
+            file.setnchannels(1)
+            file.setsampwidth(2)
+            file.setframerate(sampling_rate)
+            file.writeframes(generator.integers(-9_000, 9_000, sampling_rate // 2, dtype=np.int16).tobytes())
+        paths.append(str(path))
+    dataset = pd.DataFrame({"audio": paths, "category": ["a", "b"] * 8})
+    encoder = {"type": "wav2vec2", "pretrained_model_name_or_path": str(pretrained), "reduce_output": reduce_output}
+    config = {
+        "input_features": [
+            {
+                "name": "audio",
+                "type": "audio",
+                "encoder": encoder,
+                "preprocessing": {"audio_file_length_limit_in_s": 0.5},
+            }
+        ],
+        "output_features": [{"name": "category", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    _train_and_load_without_pretrained_model(config, dataset, pretrained, tmp_path)
+
+
+def test_pretrained_text_encoder_of_other_size(tmp_path):
+    # The config of this encoder does not have parameters for the size of the model.
+    pretrained = tmp_path / "pretrained"
+    vocab = ["<s>", "<pad>", "</s>", "<unk>", "good", "bad", "movie"]
+    tokenizer = Tokenizer(WordLevel({word: index for index, word in enumerate(vocab)}, unk_token="<unk>"))
+    tokenizer.pre_tokenizer = Whitespace()
+    transformers.PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, bos_token="<s>", eos_token="</s>", pad_token="<pad>", unk_token="<unk>"
+    ).save_pretrained(pretrained)
+    sizes = {"hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2, "intermediate_size": 32}
+    model_config = transformers.RobertaConfig(**sizes, vocab_size=len(vocab), max_position_embeddings=64)
+    transformers.RobertaModel(model_config).save_pretrained(pretrained)
+
+    dataset = pd.DataFrame({"text": ["good movie", "bad movie"] * 10, "category": ["a", "b"] * 10})
+    encoder = {"type": "roberta", "pretrained_model_name_or_path": str(pretrained), "trainable": True}
+    config = {
+        "input_features": [{"name": "text", "type": "text", "encoder": encoder}],
+        "output_features": [{"name": "category", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    _train_and_load_without_pretrained_model(config, dataset, pretrained, tmp_path)

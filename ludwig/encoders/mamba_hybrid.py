@@ -29,7 +29,8 @@ import torch.nn.functional as F
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import AUDIO, SEQUENCE, TEXT, TIMESERIES
 from ludwig.encoders.base import Encoder
-from ludwig.encoders.registry import register_encoder
+from ludwig.encoders.registry import register_encoder, register_sequence_encoder
+from ludwig.modules.embedding_modules import embedding_matrix_on_device
 from ludwig.schema.encoders.mamba_hybrid import JambaEncoderConfig, Mamba2EncoderConfig
 from ludwig.utils.torch_utils import initializer_registry
 
@@ -157,6 +158,7 @@ class _Mamba2Stack(nn.Module):
 
 
 @DeveloperAPI
+@register_sequence_encoder("mamba2")
 @register_encoder("mamba2", [AUDIO, SEQUENCE, TEXT, TIMESERIES])
 class Mamba2Encoder(Encoder):
     """Mamba-2 SSM encoder (Dao & Gu, 2024).
@@ -172,6 +174,10 @@ class Mamba2Encoder(Encoder):
         should_embed: bool = True,
         vocab=None,
         embedding_size: int = 256,
+        representation: str = "dense",
+        embeddings_trainable: bool = True,
+        pretrained_embeddings: str | None = None,
+        embeddings_on_cpu: bool = False,
         d_model: int = 256,
         n_layers: int = 4,
         num_heads: int = 8,
@@ -190,17 +196,20 @@ class Mamba2Encoder(Encoder):
         self.max_sequence_length = max_sequence_length
 
         if should_embed:
-            vocab_size = len(vocab) if vocab is not None else 1
-            self.embedding = nn.Embedding(vocab_size, embedding_size)
-            embed_dim = embedding_size
-            if embed_dim != d_model:
-                self.embed_proj = nn.Linear(embed_dim, d_model)
-            else:
-                self.embed_proj = nn.Identity()
+            # The size of a sparse representation is that of the vocabulary.
+            self.embedding, embedding_size = embedding_matrix_on_device(
+                vocab,
+                embedding_size,
+                representation=representation,
+                embeddings_trainable=embeddings_trainable,
+                pretrained_embeddings=pretrained_embeddings,
+                force_embedding_size=True,
+                embeddings_on_cpu=embeddings_on_cpu,
+            )
         else:
             # The elements of the sequence are vectors, or numbers in a time series.
             self.embedding = None
-            self.embed_proj = nn.Linear(embedding_size, d_model) if embedding_size != d_model else nn.Identity()
+        self.embed_proj = nn.Linear(embedding_size, d_model) if embedding_size != d_model else nn.Identity()
 
         self.stack = _Mamba2Stack(d_model, n_layers, num_heads, d_conv, expand_factor, dropout)
         self.final_norm = nn.LayerNorm(d_model)
@@ -237,6 +246,7 @@ class Mamba2Encoder(Encoder):
 
 
 @DeveloperAPI
+@register_sequence_encoder("jamba")
 @register_encoder("jamba", [AUDIO, SEQUENCE, TEXT, TIMESERIES])
 class JambaEncoder(Encoder):
     """Jamba-style hybrid encoder (Lieber et al., 2024).
@@ -257,6 +267,10 @@ class JambaEncoder(Encoder):
         should_embed: bool = True,
         vocab=None,
         embedding_size: int = 256,
+        representation: str = "dense",
+        embeddings_trainable: bool = True,
+        pretrained_embeddings: str | None = None,
+        embeddings_on_cpu: bool = False,
         d_model: int = 256,
         n_layers: int = 8,
         attention_every_k: int = 4,
@@ -277,16 +291,20 @@ class JambaEncoder(Encoder):
         self.max_sequence_length = max_sequence_length
 
         if should_embed:
-            vocab_size = len(vocab) if vocab is not None else 1
-            self.embedding = nn.Embedding(vocab_size, embedding_size)
-            if embedding_size != d_model:
-                self.embed_proj = nn.Linear(embedding_size, d_model)
-            else:
-                self.embed_proj = nn.Identity()
+            # The size of a sparse representation is that of the vocabulary.
+            self.embedding, embedding_size = embedding_matrix_on_device(
+                vocab,
+                embedding_size,
+                representation=representation,
+                embeddings_trainable=embeddings_trainable,
+                pretrained_embeddings=pretrained_embeddings,
+                force_embedding_size=True,
+                embeddings_on_cpu=embeddings_on_cpu,
+            )
         else:
             # The elements of the sequence are vectors, or numbers in a time series.
             self.embedding = None
-            self.embed_proj = nn.Linear(embedding_size, d_model) if embedding_size != d_model else nn.Identity()
+        self.embed_proj = nn.Linear(embedding_size, d_model) if embedding_size != d_model else nn.Identity()
 
         layers: list[nn.Module] = []
         for i in range(n_layers):

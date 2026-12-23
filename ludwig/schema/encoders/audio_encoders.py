@@ -1,12 +1,29 @@
+from typing import TYPE_CHECKING
+
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import AUDIO
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.encoders.base import BaseEncoderConfig
 from ludwig.schema.encoders.utils import register_encoder_config
+from ludwig.schema.metadata.parameter_metadata import INTERNAL_ONLY
+
+if TYPE_CHECKING:
+    from ludwig.schema.features.preprocessing.audio import AudioPreprocessingConfig
+
+
+# The models were trained with audio of this sampling rate.
+PRETRAINED_AUDIO_SAMPLING_RATE = 16_000
 
 
 class PretrainedAudioEncoderConfig(BaseEncoderConfig):
     """Base config for pretrained audio encoders."""
+
+    def set_fixed_preprocessing_params(self, model_type: str, preprocessing: "AudioPreprocessingConfig"):
+        """The models compute their inputs from the waveform, and recognize the padding by its value."""
+        preprocessing.type = "raw"
+        preprocessing.sampling_rate_in_hz = PRETRAINED_AUDIO_SAMPLING_RATE
+        preprocessing.padding_value = 0.0
+        preprocessing.norm = None
 
     use_pretrained: bool = schema_utils.Boolean(
         default=True,
@@ -16,6 +33,15 @@ class PretrainedAudioEncoderConfig(BaseEncoderConfig):
     saved_weights_in_checkpoint: bool = schema_utils.Boolean(
         default=False,
         description="Whether to load weights from the saved checkpoint.",
+    )
+
+    architecture: dict | None = schema_utils.Dict(
+        default=None,
+        description=(
+            "The name and the Hugging Face config of the model. It is saved with trained models, which can be loaded "
+            "without the original one then."
+        ),
+        parameter_metadata=INTERNAL_ONLY,
     )
 
     trainable: bool = schema_utils.Boolean(
@@ -33,6 +59,26 @@ class PretrainedAudioEncoderConfig(BaseEncoderConfig):
             "'cls_pooled' takes the first time step (CLS token position), "
             "None returns the full sequence."
         ),
+    )
+
+    max_sequence_length: int | None = schema_utils.PositiveInteger(
+        default=None,
+        allow_none=True,
+        description="Number of samples of the waveforms, which the preprocessing determines.",
+        parameter_metadata=INTERNAL_ONLY,
+    )
+
+    embedding_size: int | None = schema_utils.PositiveInteger(
+        default=None,
+        allow_none=True,
+        description="Size of each element of the input, which is 1 for waveforms.",
+        parameter_metadata=INTERNAL_ONLY,
+    )
+
+    should_embed: bool = schema_utils.Boolean(
+        default=False,
+        description="Whether the inputs are tokens, which audio is not.",
+        parameter_metadata=INTERNAL_ONLY,
     )
 
     def is_pretrained(self) -> bool:

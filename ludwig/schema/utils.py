@@ -320,6 +320,10 @@ class _LudwigModelMeta(type(BaseModel)):
 
     def __getattr__(cls, name: str) -> Any:
         """Allow accessing field defaults as class attributes (e.g., cls.type)."""
+        if "__pydantic_fields__" not in vars(cls):
+            # Pydantic is still collecting the fields of this class. If it got the default of an inherited field here, it
+            # would replace the field with a new one that only has this default, without limits, options or description.
+            raise AttributeError(name)
         for klass in cls.__mro__:
             pf = vars(klass).get("__pydantic_fields__")
             if pf is not None and isinstance(pf, dict) and name in pf:
@@ -1200,6 +1204,30 @@ def FloatRange(
         extra_kwargs["allow_none"] = True
     json_extra = _make_json_schema_extra(description=description, parameter_metadata=parameter_metadata, **extra_kwargs)
     return Field(default=default, description=description, json_schema_extra=json_extra, **kwargs)
+
+
+@DeveloperAPI
+def warn_about_unused_parameters(config: "LudwigBaseConfig", parameters: dict[str, str]) -> None:
+    """Warns about parameters that have no effect, if they were set to another value than the default.
+
+    Each warning is logged once, because a config is validated several times.
+
+    Args:
+        config: Config with the parameters.
+        parameters: Names of the parameters, and the reason why they have no effect.
+
+    Example:
+        >>> warn_about_unused_parameters(StackedRNNConfig(activation="relu"), {"activation": "PyTorch uses tanh."})
+    """
+    for name, reason in parameters.items():
+        if getattr(config, name) != type(config).model_fields[name].default:
+            _log_warning_once(f"The parameter `{name}` of `{config.type}` has no effect. {reason}")
+
+
+@cache
+def _log_warning_once(message: str) -> None:
+    """Logs a warning, unless the same one was logged before."""
+    logger.warning(message)
 
 
 @DeveloperAPI
