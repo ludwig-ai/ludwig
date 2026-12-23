@@ -529,3 +529,40 @@ def _group_split_model_config(split_config: dict) -> dict:
         "output_features": [{"name": "y", "type": "binary"}],
         "preprocessing": {"split": split_config},
     }
+
+
+@pytest.mark.parametrize("split_type", ["group", "hash"])
+def test_missing_values_of_the_split_column_are_kept_together(split_type):
+    """Rows without a value used to be dropped. The name of the column is one that preprocessing changes."""
+    df = _uneven_groups_dataframe(n_groups=30).rename(columns={"user": "user.id"})
+    df.loc[df.index % 10 == 0, "user.id"] = None
+    df["x"] = np.arange(len(df), dtype=float)
+    df["y"] = np.arange(len(df)) % 2 == 0
+    config_dict = _group_split_model_config({"type": split_type, "column": "user.id"})
+    config_dict["input_features"][0]["preprocessing"] = {"normalization": None}
+    config = ModelConfig.from_dict(config_dict)
+
+    *datasets, _ = preprocess_for_training(
+        config,
+        dataset=df,
+        preprocessing_params=config.preprocessing.to_dict(),
+        skip_save_processed_input=True,
+        backend=initialize_backend("local"),
+    )
+
+    x_column = config.input_features[0].proc_column
+    rows = [set(dataset.dataset[x_column].tolist()) for dataset in datasets]
+    assert sum(map(len, rows)) == len(df)
+    rows_without_value = set(df["x"][df["user.id"].isna()])
+    assert sum(bool(split_rows & rows_without_value) for split_rows in rows) == 1
+
+
+@pytest.mark.parametrize("random_seed", range(20))
+def test_group_split_puts_groups_that_are_too_large_for_the_other_splits_in_train(random_seed):
+    group_sizes = {"large": 600, **{f"small_{i}": 10 for i in range(40)}}
+    df = pd.DataFrame({"user": np.repeat(list(group_sizes), list(group_sizes.values()))})
+
+    train, validation, test = _split_groups(df, random_seed=random_seed)
+
+    assert "large" in set(train["user"])
+    assert [len(train), len(validation), len(test)] == pytest.approx([700, 100, 200], abs=10)

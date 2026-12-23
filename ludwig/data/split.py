@@ -67,6 +67,14 @@ class Splitter(ABC):
         """Returns the list of columns that are required for splitting."""
         return []
 
+    @property
+    def accepts_missing_values(self) -> bool:
+        """Whether rows without a value in the required columns can be split.
+
+        If not, they are dropped.
+        """
+        return False
+
 
 def _make_divisions_ensure_minimum_rows(
     divisions: list[int],
@@ -359,6 +367,10 @@ class HashSplitter(Splitter):
     def required_columns(self) -> list[str]:
         return [self.column]
 
+    @property
+    def accepts_missing_values(self) -> bool:
+        return True
+
     @staticmethod
     def get_schema_cls():
         return HashSplitConfig
@@ -370,8 +382,9 @@ def _assign_groups_to_splits(
     """Assigns whole groups to splits so that the splits' row counts approach the requested proportions.
 
     Groups are visited in a seeded random order and each one goes to the split that is currently missing the most rows.
-    Visiting them at random rather than largest first keeps different seeds producing different splits. A split
-    exceeds its target by less than the size of the largest group.
+    Visiting them at random rather than largest first keeps different seeds producing different splits. Only groups that
+    do not fit in every split are visited first, largest first: later on, the split missing the most rows could be a
+    small one. A split exceeds its target by less than the size of the largest group.
 
     Args:
         group_sizes: Number of rows of each group.
@@ -403,6 +416,9 @@ def _assign_groups_to_splits(
     # Sorting first makes the result independent of the order of the rows in the dataset.
     groups = sorted(group_sizes)
     np.random.RandomState(random_seed).shuffle(groups)
+    smallest_split = min(missing_rows.values())
+    # The sort is stable, so the other groups stay in random order.
+    groups.sort(key=lambda group: -group_sizes[group] if group_sizes[group] > smallest_split else 0)
 
     group_to_split = {}
     unfilled_splits = set(nonempty_splits)
@@ -466,6 +482,10 @@ class GroupSplitter(Splitter):
     @property
     def required_columns(self) -> list[str]:
         return [self.column]
+
+    @property
+    def accepts_missing_values(self) -> bool:
+        return True
 
     @staticmethod
     def get_schema_cls():
