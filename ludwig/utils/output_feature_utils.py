@@ -1,8 +1,12 @@
 """Utilities used for managing output feature dicts."""
 
+from collections.abc import Callable
+
 import numpy as np
 import torch
 
+from ludwig.constants import ENTMAX15_LOSS, SPARSEMAX_LOSS
+from ludwig.utils.entmax.activations import entmax15, sparsemax
 from ludwig.utils.torch_utils import sequence_length_3D, sequence_mask
 
 
@@ -120,3 +124,19 @@ def concat_dependencies(
             "performed on."
         )
     return hidden
+
+
+def get_probability_function(loss_type: str | None) -> Callable[[torch.Tensor, int], torch.Tensor]:
+    """Returns the function that turns logits into probabilities in a model that was trained with a loss.
+
+    Args:
+        loss_type: Type of the loss in the config.
+
+    Returns:
+        The function that the loss is defined for. It takes the logits and the dimension of the classes.
+
+    Example:
+        >>> get_probability_function("sparsemax")(torch.tensor([3.0, 0.0]), -1)
+        tensor([1., 0.])
+    """
+    return {SPARSEMAX_LOSS: sparsemax, ENTMAX15_LOSS: entmax15}.get(loss_type, torch.softmax)

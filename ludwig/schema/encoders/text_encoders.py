@@ -2671,7 +2671,7 @@ class TfIdfEncoderConfig(SequenceEncoderConfig):
 
     max_sequence_length: int = schema_utils.Integer(default=None, allow_none=True, parameter_metadata=INTERNAL_ONLY)
 
-    str2idf: dict[str, int] = schema_utils.Dict(parameter_metadata=INTERNAL_ONLY)
+    str2idf: dict[str, float] = schema_utils.Dict(parameter_metadata=INTERNAL_ONLY)
 
     vocab: list = schema_utils.List(default=None, parameter_metadata=INTERNAL_ONLY)
 

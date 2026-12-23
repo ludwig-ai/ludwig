@@ -15,7 +15,7 @@ class PreprocessingConfig(schema_utils.LudwigBaseConfig):
         parameter_metadata=PREPROCESSING_METADATA["sample_ratio"],
     )
 
-    sample_size: float = schema_utils.NonNegativeInteger(
+    sample_size: int = schema_utils.NonNegativeInteger(
         default=None,
         allow_none=True,
         description="The maximum number of samples from the dataset to use. Cannot be set if sample_ratio is set to be "

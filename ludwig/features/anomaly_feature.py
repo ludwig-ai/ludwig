@@ -27,8 +27,9 @@ anomaly detection objectives:
   labeled anomalies are available at training time.
   Reference: Ruff et al., "Deep Semi-Supervised Anomaly Detection", ICLR 2020.
 
-- DROCC: Prevents collapse (all representations mapping to c) by adding an adversarial
-  perturbation term. Recommended when using expressive encoders such as transformers.
+- DROCC: Prevents collapse (all representations mapping to c) by requiring that adversarially perturbed examples are
+  farther from c. The paper perturbs the inputs. Ludwig perturbs the combiner output, because inputs can be of any type,
+  so this protects the layers of the decoder, but not the encoders and the combiner.
   Reference: Goyal et al., "DROCC: Deep Robust One-Class Classification", ICML 2020.
 
 Multimodal anomaly detection works natively through Ludwig's ECD architecture: add any
@@ -36,13 +37,11 @@ combination of input features (text, image, audio, tabular) and the combiner wil
 them before the anomaly decoder.
 
 Center initialization:
-    The hypersphere center c must be initialized after the first epoch by calling
-    ``output_feature.initialize_center(center_tensor)``. This is typically handled
-    automatically by the Ludwig trainer when an anomaly output feature is detected.
-    The center is set to the mean of all encoder outputs on the training set.
+    Before the training, the trainer sets the hypersphere center c to the mean of the decoder inputs of the training set.
 """
 
 import logging
+from collections.abc import Callable
 
 import numpy as np
 import torch
@@ -50,14 +49,16 @@ import torch
 from ludwig.constants import (
     ANOMALY,
     ANOMALY_SCORE,
+    AUTO,
     COLUMN,
     HIDDEN,
-    NAME,
     PREDICTIONS,
     PROC_COLUMN,
 )
 from ludwig.features.base_feature import FeaturePreprocessingMixin, OutputFeature, PredictModule
 from ludwig.schema.features.anomaly_feature import AnomalyOutputFeatureConfig
+from ludwig.schema.features.loss.loss import DROCCLossConfig
+from ludwig.schema.features.preprocessing.anomaly import UNLABELED
 from ludwig.types import (
     FeatureConfigDict,
     FeatureMetadataDict,
@@ -71,27 +72,27 @@ from ludwig.utils.types import DataFrame
 
 logger = logging.getLogger(__name__)
 
+# Smallest distance of the hypersphere center from 0 in each dimension.
+MIN_CENTER = 0.1
+PERTURBATION_LOSS = "perturbation_loss"
+
 
 class _AnomalyPredict(PredictModule):
     """Converts raw anomaly scores to predictions (is_anomaly bool) using a threshold.
 
     Args:
-        threshold: Float threshold above which anomaly scores are classified as anomalous.
-            Use ``float('inf')`` to disable hard classification (only anomaly_score is returned).
+        get_threshold: Returns the score from which on an example is an anomaly. It is only known after the training.
     """
 
-    def __init__(self, threshold: float = float("inf")):
+    def __init__(self, get_threshold: Callable[[], torch.Tensor]):
         super().__init__()
-        self.threshold = threshold
-        self.anomaly_score_key = ANOMALY_SCORE
+        self.get_threshold = get_threshold
 
     def forward(self, inputs: dict[str, torch.Tensor], feature_name: str) -> dict[str, torch.Tensor]:
-        anomaly_score = output_feature_utils.get_output_feature_tensor(inputs, feature_name, self.anomaly_score_key)
-        # Threshold-based binary classification.
-        predictions = anomaly_score >= self.threshold
+        anomaly_score = output_feature_utils.get_output_feature_tensor(inputs, feature_name, ANOMALY_SCORE)
         return {
-            self.anomaly_score_key: anomaly_score,
-            self.predictions_key: predictions,
+            ANOMALY_SCORE: anomaly_score,
+            self.predictions_key: anomaly_score >= self.get_threshold().to(anomaly_score.device),
         }
 
 
@@ -109,12 +110,8 @@ class AnomalyFeatureMixin(FeaturePreprocessingMixin):
 
     @staticmethod
     def cast_column(column: DataFrame, backend) -> DataFrame:
-        """Cast the target anomaly label column to float32.
-
-        Labels should be 0 (normal), 1 (anomaly), or -1 (unlabeled for Deep SAD). If the column contains NaN values
-        (unlabeled), they are filled with -1.
-        """
-        return column.fillna(-1).astype(np.float32)
+        """Casts the labels to float32: 0 (normal), 1 (anomaly), or -1 (unlabeled, as are missing values)."""
+        return column.fillna(UNLABELED).astype(np.float32)
 
     @staticmethod
     def get_feature_meta(
@@ -136,21 +133,7 @@ class AnomalyFeatureMixin(FeaturePreprocessingMixin):
         backend,
         skip_save_processed_input: bool,
     ) -> None:
-        column_name = feature_config[COLUMN]
-        if column_name in input_df.columns:
-            # Labels present: cast to float32 (0=normal, 1=anomaly, -1=unlabeled).
-            col = input_df[column_name].fillna(-1).astype(np.float32)
-        else:
-            # Fully unsupervised: fill with -1 (unlabeled) so the loss still works.
-            logger.info(
-                f"Anomaly feature '{feature_config[NAME]}': no target column found in dataset. "
-                "Running in fully unsupervised mode (all labels set to -1)."
-            )
-            col = backend.df_engine.from_pandas(
-                np.full(len(input_df), -1.0, dtype=np.float32),
-            )
-
-        proc_df[feature_config[PROC_COLUMN]] = col
+        proc_df[feature_config[PROC_COLUMN]] = input_df[feature_config[COLUMN]].astype(np.float32)
         return proc_df
 
 
@@ -164,16 +147,13 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
 
     Training objectives (controlled by the ``loss.type`` config field):
         - ``deep_svdd``: Hard or soft boundary SVDD. Minimizes mean(||z - c||^2) for all points.
-          For soft boundary, a radius R is estimated as the nu-th quantile of distances.
+          For soft boundary, a radius R is estimated as the (1 - nu)-th quantile of distances.
         - ``deep_sad``: Semi-supervised. Normal/unlabeled points pulled toward c; labeled anomalies
           (target=1) pushed away from c via inverted distance.
-        - ``drocc``: Adds adversarial perturbations to prevent collapse. Recommended for
-          expressive encoders.
+        - ``drocc``: Also requires that perturbed examples are far from c, to prevent collapse.
 
     Center initialization:
-        After the first epoch (or at any time), call ``initialize_center(center)`` to set the
-        hypersphere center c. The trainer does this automatically for anomaly output features.
-        Until initialization, the center defaults to zeros.
+        The trainer calls ``initialize_center(center)`` before the training.
 
     Predictions:
         - ``anomaly_score``: Float scalar per sample (primary output for ranking and metrics).
@@ -181,8 +161,8 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
 
     Threshold:
         Configure via the ``threshold`` field in the output feature config:
-        - ``"auto"``: Automatically select the threshold as the ``threshold_percentile``-th
-          percentile of validation-set anomaly scores after training.
+        - ``"auto"``: Use the ``threshold_percentile``-th percentile of the anomaly scores of the validation set, which is
+          chosen after the training.
         - A float value: use as a fixed decision boundary.
 
     Multimodal:
@@ -196,7 +176,7 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
         **kwargs,
     ):
         self._threshold = output_feature_config.threshold
-        self._threshold_percentile = getattr(output_feature_config, "threshold_percentile", 95.0)
+        self._threshold_percentile = output_feature_config.threshold_percentile
         super().__init__(output_feature_config, output_features, **kwargs)
         self.decoder_obj = self.initialize_decoder(output_feature_config.decoder)
         self._setup_loss()
@@ -207,20 +187,78 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
         return ANOMALY
 
     def initialize_center(self, center: torch.Tensor) -> None:
-        """Initialize the hypersphere center c from the mean of first-epoch encoder outputs.
-
-        Delegates to the underlying AnomalyDecoder. Call this after collecting encoder outputs
-        for the entire training set at the end of epoch 0.
+        """Sets the hypersphere center c.
 
         Args:
-            center: Tensor of shape ``[latent_dim]`` — typically ``encoder_outputs.mean(dim=0)``.
+            center: Tensor of shape ``[latent_dim]``, the mean of the decoder inputs of the training set.
+
+        Example:
+            >>> output_feature.initialize_center(hidden.mean(dim=0))
         """
-        self.decoder_obj.initialize_center(center)
+        # As in the paper. In a dimension where the center is 0, mapping all examples to it would be trivial.
+        sign = torch.where(center < 0, -1.0, 1.0)
+        self.decoder_obj.initialize_center(torch.where(center.abs() < MIN_CENTER, sign * MIN_CENTER, center))
 
     @property
-    def center_initialized(self) -> bool:
+    def is_center_initialized(self) -> bool:
         """Whether the hypersphere center has been initialized."""
-        return getattr(self.decoder_obj, "_center_initialized", False)
+        return bool(self.decoder_obj.is_center_initialized)
+
+    @property
+    def needs_threshold(self) -> bool:
+        """Whether the threshold has to be chosen after the training."""
+        return self._threshold == AUTO
+
+    def get_threshold(self) -> torch.Tensor:
+        """Returns the score from which on an example is an anomaly. No score reaches it until one was chosen."""
+        if self.needs_threshold:
+            return self.decoder_obj.threshold
+        return torch.tensor(float(self._threshold))
+
+    def forward(
+        self,
+        combiner_outputs: dict[str, torch.Tensor],
+        other_output_feature_outputs: dict[str, torch.Tensor],
+        mask: torch.Tensor | None = None,
+        target: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """Computes the anomaly scores and, when training with DROCC, those of perturbed examples."""
+        outputs = super().forward(combiner_outputs, other_output_feature_outputs, mask=mask, target=target)
+        if self.training and target is not None and isinstance(self.loss, DROCCLossConfig):
+
+            def get_score(combiner_output: torch.Tensor) -> torch.Tensor:
+                hidden = self.prepare_decoder_inputs(combiner_output, other_output_feature_outputs, mask=mask)
+                return self.decoder_obj(hidden)
+
+            outputs[PERTURBATION_LOSS] = self._get_perturbation_loss(combiner_outputs["combiner_output"], get_score)
+        return outputs
+
+    def _get_perturbation_loss(
+        self, combiner_output: torch.Tensor, get_score: Callable[[torch.Tensor], torch.Tensor]
+    ) -> torch.Tensor:
+        """Returns how much closer to the center than their perturbation the perturbed examples are.
+
+        It is 0 if the score of each perturbed example is at least the squared size of its perturbation, and 1 if all
+        of them are at the center, as they are after a collapse.
+        """
+        inputs = combiner_output.detach()
+        dimensions = tuple(range(1, inputs.dim()))
+
+        def get_norm(tensor: torch.Tensor) -> torch.Tensor:
+            return torch.linalg.vector_norm(tensor, dim=dimensions, keepdim=True).clamp(min=1e-6)
+
+        size = self.loss.perturbation_strength * get_norm(inputs)
+        perturbation = torch.randn_like(inputs)
+        perturbation = perturbation / get_norm(perturbation) * size
+        with torch.enable_grad():
+            for _ in range(self.loss.num_perturbation_steps):
+                perturbation.requires_grad_(True)
+                (gradient,) = torch.autograd.grad(get_score(inputs + perturbation).sum(), perturbation)
+                # Look for the direction in which examples look the most normal.
+                perturbation = perturbation.detach() - size * gradient / get_norm(gradient)
+                perturbation = perturbation / get_norm(perturbation) * size
+        score = get_score(inputs + perturbation.detach())
+        return torch.clamp(1 - score / size.flatten(1).squeeze(1).square().clamp(min=1e-6), min=0).mean()
 
     def logits(self, inputs: dict[str, torch.Tensor], **kwargs) -> dict[str, torch.Tensor]:
         """Compute anomaly scores from hidden representations.
@@ -236,12 +274,7 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
         return {ANOMALY_SCORE: anomaly_score}
 
     def create_predict_module(self) -> PredictModule:
-        # Resolve numeric threshold; "auto" starts as inf and is updated after training.
-        if isinstance(self._threshold, str) and self._threshold == "auto":
-            threshold = float("inf")
-        else:
-            threshold = float(self._threshold)
-        return _AnomalyPredict(threshold=threshold)
+        return _AnomalyPredict(self.get_threshold)
 
     def get_prediction_set(self) -> set[str]:
         return {ANOMALY_SCORE, PREDICTIONS}
@@ -269,14 +302,12 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
         Returns:
             Scalar loss tensor.
         """
-        prediction_key = output_feature_utils.get_feature_concat_name(
-            feature_name, type(self.train_loss_function).get_loss_inputs()
+        score_key = output_feature_utils.get_feature_concat_name(feature_name, ANOMALY_SCORE)
+        loss = self.train_loss_function(predictions[score_key], targets)
+        perturbation_loss = predictions.get(
+            output_feature_utils.get_feature_concat_name(feature_name, PERTURBATION_LOSS)
         )
-        return self.train_loss_function(predictions[prediction_key], targets)
-
-    def eval_loss(self, targets: torch.Tensor, predictions: dict[str, torch.Tensor]):
-        prediction_key = type(self.train_loss_function).get_loss_inputs()
-        return self.eval_loss_metric.get_current_value(predictions[prediction_key].detach(), targets)
+        return loss if perturbation_loss is None else loss + perturbation_loss
 
     def update_metrics(self, targets: torch.Tensor, predictions: dict[str, torch.Tensor]) -> None:
         """Update evaluation metrics with current batch.
@@ -285,33 +316,33 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
             targets: Ground-truth labels (0=normal, 1=anomaly, -1=unlabeled). Shape [batch].
             predictions: Dict of tensors including ``anomaly_score``.
         """
-        from ludwig.modules.metric_registry import get_metric_tensor_input
+        scores = predictions[ANOMALY_SCORE].detach()
+        for metric_fn in self._metric_functions.values():
+            metric_fn.to(scores.device).update(scores, targets)
 
-        for metric_name, metric_fn in self._metric_functions.items():
-            prediction_key = get_metric_tensor_input(metric_name)
-            metric_fn = metric_fn.to(predictions[prediction_key].device)
-            metric_fn.update(predictions[prediction_key].detach(), targets)
-
-    def auto_set_threshold(self, validation_anomaly_scores: torch.Tensor) -> None:
-        """Set the anomaly threshold automatically from validation-set anomaly scores.
-
-        After training, call this with the anomaly scores from the validation set to
-        automatically determine the decision threshold. The threshold is set to the
-        ``threshold_percentile``-th percentile of validation scores.
+    def choose_threshold(self, anomaly_scores: np.ndarray, labels: np.ndarray) -> None:
+        """Sets the threshold to the configured percentile of the scores of examples that are not labeled as anomalies.
 
         Args:
-            validation_anomaly_scores: 1D tensor of anomaly scores from the validation set.
+            anomaly_scores: Scores of the validation set, of shape ``[num_examples]``.
+            labels: Their labels (0=normal, 1=anomaly, -1=unlabeled).
+
+        Example:
+            >>> output_feature.choose_threshold(np.array([0.1, 0.2, 5.0]), np.array([0, 0, 1]))
         """
-        if isinstance(self._threshold, str) and self._threshold == "auto":
-            threshold_value = float(torch.quantile(validation_anomaly_scores, self._threshold_percentile / 100.0))
-            logger.info(
-                f"Anomaly feature '{self.feature_name}': auto-selected threshold "
-                f"{threshold_value:.6f} ({self._threshold_percentile}th percentile of validation scores)."
+        normal_scores = anomaly_scores[labels != 1]
+        if not len(normal_scores):
+            logger.warning(
+                f"No threshold was chosen for the anomaly feature '{self.feature_name}', because all examples to choose "
+                "it from are labeled as anomalies. No example will be predicted to be one."
             )
-            self._threshold = threshold_value
-            # Update the predict module's threshold too.
-            if hasattr(self, "_prediction_module") and self._prediction_module is not None:
-                self._prediction_module.module.threshold = threshold_value
+            return
+        threshold = float(np.percentile(normal_scores, self._threshold_percentile))
+        logger.info(
+            f"Anomaly feature '{self.feature_name}': examples with a score of at least {threshold:.6f} are anomalies "
+            f"({self._threshold_percentile}th percentile)."
+        )
+        self.decoder_obj.threshold.fill_(threshold)
 
     @staticmethod
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):

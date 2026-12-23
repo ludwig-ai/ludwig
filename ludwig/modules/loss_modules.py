@@ -225,6 +225,29 @@ class SequenceSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
         )
 
 
+class TokenLoss(nn.Module, LogitsInputsMixin):
+    """Base class of losses that compare classes, of whole examples or of each token of a sequence."""
+
+    def is_target(self, target: Tensor) -> Tensor:
+        """Returns which elements count: all classes of examples, but not the padding of sequences."""
+        if target.dim() == 1:
+            return torch.ones_like(target, dtype=torch.bool)
+        # LLMs mask what is not part of the target. For them, the padding id is a token like any other.
+        is_masked = target == IGNORE_INDEX_TOKEN_ID
+        return ~is_masked if is_masked.any() else target != strings_utils.SpecialSymbol.PADDING.value
+
+    def forward(self, preds: Tensor, target: Tensor) -> Tensor:
+        """
+        Params:
+            preds:  Float tensor [B, C] of class logits, or [B, S, C] for sequences.
+            target: Integer tensor [B] of class indices, or [B, S] for sequences.
+        """
+        is_target = self.is_target(target)
+        if not is_target.any():
+            return preds.sum() * 0.0
+        return self.loss_fn(preds[is_target], target[is_target].long())
+
+
 @register_loss(NextTokenSoftmaxCrossEntropyLossConfig)
 class NextTokenSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
     # Compares the logits of each position with the target of the next one. Other losses need targets that are shifted
@@ -357,23 +380,22 @@ class DeepSADLoss(nn.Module, AnomalyScoreInputsMixin):
 class DROCCLoss(nn.Module, AnomalyScoreInputsMixin):
     """DROCC loss: adversarial regularisation to prevent hypersphere collapse.
 
-    Combines SVDD objective with hinge loss on score-space perturbations.
+    This is the part that pulls the examples to the center, which is also what evaluation reports. The part that pushes
+    perturbed examples away needs the layers of the model, see ``AnomalyOutputFeature``.
 
     Reference: Goyal et al., ICML 2020.
     """
 
     def __init__(self, config: DROCCLossConfig):
         super().__init__()
-        self.perturbation_strength = config.perturbation_strength
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
-        dist_sq = preds
-        svdd_loss = torch.mean(dist_sq)
-        with torch.no_grad():
-            noise_scale = self.perturbation_strength * dist_sq.detach().std().clamp(min=1e-6)
-            perturbed = dist_sq.detach() + noise_scale * torch.randn_like(dist_sq)
-        hinge = torch.mean(torch.clamp(dist_sq - perturbed, min=0.0))
-        return svdd_loss + self.perturbation_strength * hinge
+        return torch.mean(preds)
+
+
+def _as_two_classes(logits: Tensor) -> Tensor:
+    """Turns the single logit of binary outputs into the logits of both classes, which have the same probabilities."""
+    return torch.stack([torch.zeros_like(logits), logits], dim=-1) if logits.dim() == 1 else logits
 
 
 @register_loss(EntropicOpenSetLossConfig)
@@ -396,7 +418,7 @@ class EntropicOpenSetLoss(nn.Module, LogitsInputsMixin):
         self.background_class = config.background_class
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
-        logits = preds[LOGITS] if isinstance(preds, dict) else preds
+        logits, target = _as_two_classes(preds[LOGITS] if isinstance(preds, dict) else preds), target.long()
 
         if self.background_class is None:
             return F.cross_entropy(logits, target)
@@ -444,7 +466,7 @@ class ObjectosphereLoss(nn.Module, LogitsInputsMixin):
         self.zeta = config.zeta
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
-        logits = preds[LOGITS] if isinstance(preds, dict) else preds
+        logits, target = _as_two_classes(preds[LOGITS] if isinstance(preds, dict) else preds), target.long()
 
         if self.background_class is None:
             # No unknowns: CE + magnitude push for all samples.
@@ -626,7 +648,7 @@ class LovaszSoftmaxLoss(nn.Module, LogitsInputsMixin):
             gt_sorted = fg[perm]
             grad = self._lovasz_grad(gt_sorted)
             loss += torch.dot(errors_sorted, grad)
-        return loss / num_classes
+        return loss.squeeze(0) / num_classes
 
     def _lovasz_softmax(self, probas: Tensor, labels: Tensor, num_classes: int) -> Tensor:
         B, C, H, W = probas.shape
@@ -725,7 +747,7 @@ class PolyLoss(nn.Module, LogitsInputsMixin):
 
 
 @register_loss(SparsemaxLossConfig)
-class SparsemaxLoss(nn.Module, LogitsInputsMixin):
+class SparsemaxLoss(TokenLoss):
     """Sparsemax Loss: a sparse alternative to softmax cross-entropy.
 
     The natural loss companion to the sparsemax activation, derived as the
@@ -741,19 +763,11 @@ class SparsemaxLoss(nn.Module, LogitsInputsMixin):
 
     def __init__(self, config: SparsemaxLossConfig):
         super().__init__()
-        self._loss_fn = _SparsemaxLoss()
-
-    def forward(self, preds: Tensor, target: Tensor) -> Tensor:
-        """
-        Params:
-            preds:  Float tensor [B, C] of class logits.
-            target: Long tensor  [B]    of integer class indices.
-        """
-        return self._loss_fn(preds, target.long())
+        self.loss_fn = _SparsemaxLoss()
 
 
 @register_loss(Entmax15LossConfig)
-class Entmax15Loss(nn.Module, LogitsInputsMixin):
+class Entmax15Loss(TokenLoss):
     """Entmax-1.5 Loss: a semi-sparse alternative to softmax cross-entropy.
 
     The Fenchel-conjugate loss of the alpha=1.5 entmax activation.  Produces
@@ -767,12 +781,4 @@ class Entmax15Loss(nn.Module, LogitsInputsMixin):
 
     def __init__(self, config: Entmax15LossConfig):
         super().__init__()
-        self._loss_fn = _Entmax15Loss()
-
-    def forward(self, preds: Tensor, target: Tensor) -> Tensor:
-        """
-        Params:
-            preds:  Float tensor [B, C] of class logits.
-            target: Long tensor  [B]    of integer class indices.
-        """
-        return self._loss_fn(preds, target.long())
+        self.loss_fn = _Entmax15Loss()

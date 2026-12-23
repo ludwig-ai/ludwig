@@ -23,11 +23,11 @@ output_features:
     type: anomaly
     loss:
       type: drocc
-      # perturbation_strength: magnitude of adversarial perturbations applied to prevent
+      # perturbation_strength: size of the adversarial perturbations, relative to the combiner output, to prevent
       # hypersphere collapse (all representations converging to center c).
       # Typical range: 0.01–0.5. Increase if the model collapses early.
       perturbation_strength: 0.1
-      # num_perturbation_steps: gradient ascent steps for generating each perturbation.
+      # num_perturbation_steps: steps to find the perturbation that makes an example look the most normal.
       num_perturbation_steps: 5
 
 trainer:
@@ -35,7 +35,5 @@ trainer:
   learning_rate: 0.001
 
 combiner:
+  # No layers here. Their bias parameters would let the model give all examples the same score (hypersphere collapse).
   type: concat
-  fc_layers:
-    - output_size: 64
-    - output_size: 32

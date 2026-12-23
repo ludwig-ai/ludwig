@@ -742,6 +742,11 @@ class LudwigModel:
                 calibrator.train_calibration(training_set, TRAINING)
             else:
                 calibrator.train_calibration(validation_set, VALIDATION)
+        if self.config_obj.model_type == MODEL_ECD:
+            if validation_set is not None and len(validation_set):
+                calibrator.choose_anomaly_thresholds(validation_set, VALIDATION)
+            else:
+                calibrator.choose_anomaly_thresholds(training_set, TRAINING)
         if not skip_save_model:
             self.model.save(model_dir)
 

@@ -1,6 +1,8 @@
+import inspect
 import logging
 
 import torch
+import torch.nn.functional as F
 
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import ENCODER_OUTPUT, IMAGE
@@ -15,6 +17,25 @@ from ludwig.schema.encoders.image.pretrained import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _get_config(config_cls, encoder_cls: type[ImageEncoder], model_name: str, use_pretrained: bool):
+    """Returns the architecture of a model whose weights are loaded later, or that starts with random weights."""
+    default_name = inspect.signature(encoder_cls.__init__).parameters["pretrained_model_name_or_path"].default
+    if not use_pretrained:
+        return config_cls()
+    if model_name != default_name:
+        return config_cls.from_pretrained(model_name)
+    # The default configs are those of the default models, so loading one does not need the Hugging Face Hub. Only the
+    # images that DINOv2 was trained with are larger, which changes the number of position embeddings.
+    return config_cls(image_size=518) if config_cls.model_type == "dinov2" else config_cls()
+
+
+def _resize(images: torch.Tensor, size: int) -> torch.Tensor:
+    """Resizes images to the only size that the model has position embeddings for."""
+    if images.shape[-2:] == (size, size):
+        return images
+    return F.interpolate(images.float(), size=(size, size), mode="bilinear", antialias=True, align_corners=False)
 
 
 @DeveloperAPI
@@ -48,7 +69,9 @@ class CLIPImageEncoder(ImageEncoder):
             self.model = CLIPVisionModel.from_pretrained(pretrained_model_name_or_path)
         else:
             logger.info("Instantiating CLIP vision model without pretrained weights.")
-            self.model = CLIPVisionModel(CLIPVisionConfig())
+            self.model = CLIPVisionModel(
+                _get_config(CLIPVisionConfig, type(self), pretrained_model_name_or_path, use_pretrained)
+            )
 
         self._output_dim = self.model.config.hidden_size
 
@@ -56,7 +79,7 @@ class CLIPImageEncoder(ImageEncoder):
             p.requires_grad_(trainable)
 
     def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
-        outputs = self.model(pixel_values=inputs)
+        outputs = self.model(pixel_values=_resize(inputs, self.model.config.image_size))
         return {ENCODER_OUTPUT: outputs.pooler_output}
 
     @staticmethod
@@ -104,7 +127,9 @@ class DINOv2ImageEncoder(ImageEncoder):
             self.model = Dinov2Model.from_pretrained(pretrained_model_name_or_path)
         else:
             logger.info("Instantiating DINOv2 model without pretrained weights.")
-            self.model = Dinov2Model(Dinov2Config())
+            self.model = Dinov2Model(
+                _get_config(Dinov2Config, type(self), pretrained_model_name_or_path, use_pretrained)
+            )
 
         self._output_dim = self.model.config.hidden_size
 
@@ -160,7 +185,9 @@ class SigLIPImageEncoder(ImageEncoder):
             self.model = SiglipVisionModel.from_pretrained(pretrained_model_name_or_path)
         else:
             logger.info("Instantiating SigLIP vision model without pretrained weights.")
-            self.model = SiglipVisionModel(SiglipVisionConfig())
+            self.model = SiglipVisionModel(
+                _get_config(SiglipVisionConfig, type(self), pretrained_model_name_or_path, use_pretrained)
+            )
 
         self._output_dim = self.model.config.hidden_size
 
@@ -168,7 +195,7 @@ class SigLIPImageEncoder(ImageEncoder):
             p.requires_grad_(trainable)
 
     def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
-        outputs = self.model(pixel_values=inputs)
+        outputs = self.model(pixel_values=_resize(inputs, self.model.config.image_size))
         return {ENCODER_OUTPUT: outputs.pooler_output}
 
     @staticmethod

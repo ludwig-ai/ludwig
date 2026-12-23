@@ -105,8 +105,9 @@ class _CategoryPostprocessing(BasePostprocessingModule):
 
 
 class _CategoryPredict(PredictModule):
-    def __init__(self, calibration_module=None, use_cumulative_probs=False):
+    def __init__(self, calibration_module=None, use_cumulative_probs=False, loss_type: str | None = None):
         super().__init__()
+        self.get_probabilities = output_feature_utils.get_probability_function(loss_type)
         self.calibration_module = calibration_module
 
         # Derive the label from the cumulative probability distribution of the ordered category logits.
@@ -130,7 +131,7 @@ class _CategoryPredict(PredictModule):
             if self.calibration_module is not None:
                 probabilities = self.calibration_module(logits)
             else:
-                probabilities = torch.softmax(logits, -1)
+                probabilities = self.get_probabilities(logits, -1)
             predictions = torch.argmax(probabilities, -1)
 
         predictions = predictions.long()
@@ -375,7 +376,9 @@ class CategoryOutputFeature(CategoryFeatureMixin, OutputFeature):
 
     def create_predict_module(self) -> PredictModule:
         return _CategoryPredict(
-            calibration_module=self.calibration_module, use_cumulative_probs=self.use_cumulative_probs
+            calibration_module=self.calibration_module,
+            use_cumulative_probs=self.use_cumulative_probs,
+            loss_type=self.loss.type,
         )
 
     def get_prediction_set(self):
@@ -406,7 +409,8 @@ class CategoryOutputFeature(CategoryFeatureMixin, OutputFeature):
             # Enrich the feature config's decoder with str2idx
             feature_config.decoder.str2idx = feature_metadata["str2idx"]
 
-        if isinstance(feature_config.loss.class_weights, (list, tuple)):
+        class_weights = getattr(feature_config.loss, "class_weights", None)  # not all losses support them
+        if isinstance(class_weights, (list, tuple)):
             if len(feature_config.loss.class_weights) != feature_config.num_classes:
                 raise ValueError(
                     f"The length of class_weights ({len(feature_config.loss.class_weights)}) is not compatible with "
@@ -416,7 +420,7 @@ class CategoryOutputFeature(CategoryFeatureMixin, OutputFeature):
                     "for the <UNK> class too."
                 )
 
-        if isinstance(feature_config.loss.class_weights, dict):
+        if isinstance(class_weights, dict):
             if feature_metadata["str2idx"].keys() != feature_config.loss.class_weights.keys():
                 raise ValueError(
                     f"The class_weights keys ({feature_config.loss.class_weights.keys()}) are not compatible with "
@@ -431,7 +435,7 @@ class CategoryOutputFeature(CategoryFeatureMixin, OutputFeature):
                 class_weights_list = [class_weights[s] for s in idx2str]
                 feature_config.loss.class_weights = class_weights_list
 
-        if feature_config.loss.class_similarities_temperature > 0:
+        if getattr(feature_config.loss, "class_similarities_temperature", 0) > 0:
             if feature_config.loss.class_similarities is not None:
                 similarities = feature_config.loss.class_similarities
                 temperature = feature_config.loss.class_similarities_temperature

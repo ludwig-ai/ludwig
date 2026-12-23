@@ -175,7 +175,8 @@ def substitute_parameters(
 
     # Parameters of the default combiner can be tuned without a combiner section, but the section needs a type.
     if isinstance(config.get(COMBINER), dict):
-        config[COMBINER].setdefault(TYPE, get_default_combiner_type(len(config[INPUT_FEATURES])))
+        output_feature_types = [feature.get(TYPE) for feature in config.get(OUTPUT_FEATURES, [])]
+        config[COMBINER].setdefault(TYPE, get_default_combiner_type(len(config[INPUT_FEATURES]), output_feature_types))
 
     return config
 

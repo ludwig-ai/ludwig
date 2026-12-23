@@ -26,7 +26,6 @@ import numpy as np
 import pandas as pd
 import torch
 import torchaudio
-import yaml
 
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import (
@@ -55,7 +54,7 @@ from ludwig.constants import (
 from ludwig.contrib import add_contrib_callback_args
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.types import ModelConfigDict
-from ludwig.utils.data_utils import save_csv
+from ludwig.utils.data_utils import parse_yaml, save_csv
 from ludwig.utils.h3_util import components_to_h3
 from ludwig.utils.misc_utils import get_from_registry
 from ludwig.utils.print_utils import print_ludwig
@@ -611,7 +610,7 @@ def cli(sys_argv):
           {name: vector_1, type: vector}, \
           {name: vector_2, type: vector}, \
         ]",
-        type=yaml.safe_load,
+        type=parse_yaml,
         help="list of features to generate in YAML format. "
         "Provide a list containing one dictionary for each feature, "
         "each dictionary must include a name, a type "

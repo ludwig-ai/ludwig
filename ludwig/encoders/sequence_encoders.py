@@ -100,8 +100,10 @@ class SequencePassthroughEncoder(SequenceEncoder):
 
         self.reduce_output = reduce_output
         self.reduce_sequence = SequenceReducer(
-            reduce_mode=reduce_output, max_sequence_length=max_sequence_length, encoding_size=encoding_size
+            reduce_mode=reduce_output, max_sequence_length=max_sequence_length, encoding_size=encoding_size or 1
         )
+        # Without reduction, a sequence of scalars is a vector already.
+        self._returns_vector = encoding_size is None and reduce_output in (None, "none", "None")
         if self.reduce_output is None:
             self.supports_masking = True
 
@@ -115,6 +117,8 @@ class SequencePassthroughEncoder(SequenceEncoder):
             mask: Sequence mask (not yet implemented). Shape: [batch x sequence length].
         """
         input_sequence = input_sequence.type(torch.float32)
+        if self._returns_vector:
+            return {ENCODER_OUTPUT: input_sequence}
         while len(input_sequence.shape) < 3:
             input_sequence = input_sequence.unsqueeze(-1)
         hidden = self.reduce_sequence(input_sequence)
@@ -131,7 +135,7 @@ class SequencePassthroughEncoder(SequenceEncoder):
 
     @property
     def output_shape(self) -> torch.Size:
-        return self.input_shape
+        return self.input_shape if self._returns_vector else self.reduce_sequence.output_shape
 
 
 @DeveloperAPI

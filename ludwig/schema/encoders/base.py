@@ -7,6 +7,7 @@ from ludwig.schema import common_fields
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.encoders.utils import register_encoder_config
 from ludwig.schema.metadata import ENCODER_METADATA
+from ludwig.schema.metadata.parameter_metadata import INTERNAL_ONLY
 
 if TYPE_CHECKING:
     from ludwig.schema.features.preprocessing.base import BasePreprocessingConfig
@@ -58,6 +59,12 @@ class PassthroughEncoderConfig(BaseEncoderConfig):
     type: str = schema_utils.ProtectedString(
         "passthrough",
         description=ENCODER_METADATA["PassthroughEncoder"]["type"].long_description,
+    )
+
+    input_size: int = schema_utils.PositiveInteger(
+        default=1,
+        description="Size of the input, which Ludwig finds in the dataset.",
+        parameter_metadata=INTERNAL_ONLY,
     )
 
 

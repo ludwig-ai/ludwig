@@ -4,7 +4,6 @@ import os
 from pprint import pformat
 
 import pandas as pd
-import yaml
 from tabulate import tabulate
 
 from ludwig.api import LudwigModel
@@ -42,6 +41,7 @@ from ludwig.hyperopt.utils import (
 )
 from ludwig.schema.model_config import ModelConfig
 from ludwig.utils.backward_compatibility import upgrade_config_dict_to_latest_version
+from ludwig.utils.data_utils import parse_yaml
 from ludwig.utils.dataset_utils import generate_dataset_statistics
 from ludwig.utils.defaults import default_random_seed
 from ludwig.utils.fs_utils import makedirs, open_file
@@ -159,7 +159,7 @@ def hyperopt(
     # check if config is a path or a dict
     if isinstance(config, str):  # assume path
         with open_file(config, "r") as def_file:
-            config_dict = yaml.safe_load(def_file)
+            config_dict = parse_yaml(def_file)
     else:
         config_dict = config
 

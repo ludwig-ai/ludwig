@@ -97,6 +97,12 @@ def get_loss_schema_registry() -> Registry[type[BaseLossConfig]]:
 
 
 @DeveloperAPI
+def get_loss_feature_registry() -> Registry[dict[str, type[BaseLossConfig]]]:
+    """Returns the config classes of the losses by feature type and loss type."""
+    return _loss_feature_registry
+
+
+@DeveloperAPI
 def get_loss_cls(feature: str, name: str) -> type[BaseLossConfig]:
     return _loss_feature_registry[feature][name]
 
@@ -466,14 +472,6 @@ class CORNLossConfig(BaseLossConfig):
     def name(self) -> str:
         return "Conditional Ordinal Regression (CORN)"
 
-    @property
-    def class_weights(self) -> int:
-        return 1.0
-
-    @property
-    def class_similarities_temperature(self) -> int:
-        return 0
-
 
 @DeveloperAPI
 @register_loss([ANOMALY])
@@ -560,17 +558,20 @@ class DROCCLossConfig(BaseLossConfig):
 
     type: str = schema_utils.ProtectedString(
         DROCC,
-        description="DROCC loss — prevents collapse via adversarial score perturbations.",
+        description="DROCC loss, which prevents collapse by contrasting each example with a perturbed one.",
     )
 
     perturbation_strength: float = schema_utils.NonNegativeFloat(
         default=0.1,
-        description="Magnitude of adversarial perturbations. Typical range: 0.01–0.5.",
+        description=(
+            "Size of the adversarial perturbations, relative to the size of the combiner output that they are added to. "
+            "Typical range: 0.01-0.5."
+        ),
     )
 
     num_perturbation_steps: int = schema_utils.PositiveInteger(
         default=5,
-        description="Gradient ascent steps for adversarial perturbation generation.",
+        description="Number of steps to find the perturbation that makes an example look the most normal.",
     )
 
     weight: float = schema_utils.NonNegativeFloat(

@@ -31,7 +31,7 @@ class Stacked2DCNNConfig(ImageEncoderConfig):
         description=ENCODER_METADATA["Stacked2DCNN"]["type"].long_description,
     )
 
-    conv_dropout: int | None = schema_utils.FloatRange(
+    conv_dropout: float | None = schema_utils.FloatRange(
         default=0.0,
         min=0,
         max=1,

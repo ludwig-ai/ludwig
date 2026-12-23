@@ -70,7 +70,7 @@ class LRSchedulerConfig(schema_utils.LudwigBaseConfig, ABC):
         parameter_metadata=TRAINER_METADATA[MODEL_ECD]["learning_rate_scheduler"]["reduce_on_plateau_rate"],
     )
 
-    warmup_evaluations: int = schema_utils.NonNegativeFloat(
+    warmup_evaluations: float = schema_utils.NonNegativeFloat(
         default=0,
         description="Number of evaluation steps to warmup the learning rate for.",
         parameter_metadata=TRAINER_METADATA[MODEL_ECD]["learning_rate_scheduler"]["warmup_evaluations"],

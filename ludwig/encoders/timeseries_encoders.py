@@ -1,3 +1,5 @@
+import logging
+
 import torch
 import torch.nn as nn
 
@@ -7,6 +9,8 @@ from ludwig.encoders.base import Encoder
 from ludwig.encoders.registry import register_encoder
 from ludwig.encoders.types import EncoderOutputDict
 from ludwig.schema.encoders.timeseries_encoders import NBEATSConfig, PatchTSTConfig
+
+logger = logging.getLogger(__name__)
 
 
 @DeveloperAPI
@@ -35,6 +39,12 @@ class PatchTSTEncoder(Encoder):
         **kwargs,
     ):
         super().__init__()
+        if patch_size > max_sequence_length:
+            logger.warning(
+                f"The time series have {max_sequence_length} values, less than the patch size {patch_size}. "
+                f"Using a patch size of {max_sequence_length}."
+            )
+            patch_size = max_sequence_length
         self.patch_size = patch_size
         self.patch_stride = patch_stride
         self.reduce_output = reduce_output

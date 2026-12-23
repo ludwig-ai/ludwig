@@ -1,7 +1,5 @@
 """Schema for the ``tabpfn_v2`` combiner, a linear projection that does not use TabPFN."""
 
-from __future__ import annotations
-
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.combiners.base import BaseCombinerConfig

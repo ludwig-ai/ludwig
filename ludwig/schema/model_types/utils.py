@@ -2,13 +2,14 @@ import copy
 import logging
 import sys
 import warnings
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, TYPE_CHECKING
 
 from transformers import AutoConfig
 
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import (
+    ANOMALY,
     CATEGORY,
     COMBINED,
     DECODER,
@@ -45,20 +46,26 @@ logger = logging.getLogger(__name__)
 
 
 @DeveloperAPI
-def get_default_combiner_type(num_input_features: int) -> str:
+def get_default_combiner_type(num_input_features: int, output_feature_types: Collection[str] = ()) -> str:
     """Returns the type of the combiner of ECD models whose config does not have one.
 
     Args:
-        num_input_features: Number of input features of the model.
+        num_input_features: The number of input features.
+        output_feature_types: The types of the output features.
 
     Returns:
-        ``ft_transformer`` for three or more features, for its better accuracy, otherwise ``concat``.
+        ``ft_transformer`` for three or more features, for its better accuracy, otherwise ``concat``. Anomaly detection
+        always uses ``concat``: it learns to map normal examples to one point, and a transformer can do so for any input.
 
     Example:
-        >>> get_default_combiner_type(2)
+        >>> get_default_combiner_type(3)
+        'ft_transformer'
+        >>> get_default_combiner_type(3, ["anomaly"])
         'concat'
     """
-    return "ft_transformer" if num_input_features >= 3 else "concat"
+    if num_input_features < 3 or set(output_feature_types) == {ANOMALY}:
+        return "concat"
+    return "ft_transformer"
 
 
 @DeveloperAPI

@@ -141,7 +141,7 @@ class AsyncHyperbandSchedulerConfig(BaseHyperbandSchedulerConfig):
         ),
     )
 
-    reduction_factor: int = schema_utils.NonNegativeFloat(
+    reduction_factor: float = schema_utils.NonNegativeFloat(
         default=4, description=("Used to set halving rate and amount. This is simply a unit-less scalar.")
     )
 
@@ -166,7 +166,7 @@ class HyperbandSchedulerConfig(BaseHyperbandSchedulerConfig):
 
     max_t: int = max_t_alias(default=81)
 
-    reduction_factor: int = schema_utils.NonNegativeFloat(
+    reduction_factor: float = schema_utils.NonNegativeFloat(
         default=3, description=("Used to set halving rate and amount. This is simply a unit-less scalar.")
     )
 
@@ -412,7 +412,7 @@ class BOHBSchedulerConfig(BaseHyperbandSchedulerConfig):
 
     max_t: int = max_t_alias(default=81)
 
-    reduction_factor: int = schema_utils.NonNegativeFloat(
+    reduction_factor: float = schema_utils.NonNegativeFloat(
         default=3, description=("Used to set halving rate and amount. This is simply a unit-less scalar.")
     )
 

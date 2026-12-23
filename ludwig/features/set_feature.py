@@ -297,7 +297,8 @@ class SetOutputFeature(SetFeatureMixin, OutputFeature):
     @staticmethod
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
         feature_config.decoder.num_classes = feature_metadata["vocab_size"]
-        if isinstance(feature_config.loss.class_weights, (list, tuple)):
+        class_weights = getattr(feature_config.loss, "class_weights", None)  # not all losses support them
+        if isinstance(class_weights, (list, tuple)):
             if len(feature_config.loss.class_weights) != feature_config.decoder.num_classes:
                 raise ValueError(
                     f"The length of class_weights ({len(feature_config.loss.class_weights)}) is not compatible with "
@@ -307,7 +308,7 @@ class SetOutputFeature(SetFeatureMixin, OutputFeature):
                     "for the <UNK> and <PAD> class too."
                 )
 
-        if isinstance(feature_config.loss.class_weights, dict):
+        if isinstance(class_weights, dict):
             if feature_metadata["str2idx"].keys() != feature_config.loss.class_weights.keys():
                 raise ValueError(
                     f"The class_weights keys ({feature_config.loss.class_weights.keys()}) are not compatible with "

@@ -13,13 +13,15 @@
 # limitations under the License.
 # ==============================================================================
 from ludwig.api_annotations import DeveloperAPI
-from ludwig.constants import ANOMALY, ANOMALY_AUROC, DEEP_SVDD, MODEL_ECD
+from ludwig.constants import ANOMALY, ANOMALY_AUROC, DEEP_SVDD, LOSS, MODEL_ECD
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.decoders.base import BaseDecoderConfig
 from ludwig.schema.decoders.utils import DecoderDataclassField
 from ludwig.schema.features.base import BaseOutputFeatureConfig
 from ludwig.schema.features.loss.loss import BaseLossConfig
 from ludwig.schema.features.loss.utils import LossDataclassField
+from ludwig.schema.features.preprocessing.base import BasePreprocessingConfig
+from ludwig.schema.features.preprocessing.utils import PreprocessingDataclassField
 from ludwig.schema.features.utils import (
     ecd_defaults_config_registry,
     ecd_output_config_registry,
@@ -34,6 +36,8 @@ from ludwig.schema.utils import LudwigBaseConfig
 class AnomalyOutputFeatureConfigMixin(LudwigBaseConfig):
     """AnomalyOutputFeatureConfigMixin configures parameters shared between the anomaly output feature and the
     anomaly global defaults section of the Ludwig config."""
+
+    preprocessing: BasePreprocessingConfig = PreprocessingDataclassField(feature_type=ANOMALY)
 
     decoder: BaseDecoderConfig = None
 
@@ -63,9 +67,9 @@ class AnomalyOutputFeatureConfig(AnomalyOutputFeatureConfigMixin, BaseOutputFeat
       while normal/unlabeled samples are pulled toward it.
       Ruff et al., ICLR 2020.
 
-    - ``drocc``: Adversarially robust variant. Adds a perturbation-based regularizer to
-      prevent hypersphere collapse — a degenerate solution where all representations
-      converge to c. Recommended when using expressive encoders (e.g. transformer-based).
+    - ``drocc``: Adversarially robust variant. Requires that slightly perturbed combiner
+      outputs are farther from c, to prevent hypersphere collapse: a degenerate solution
+      where all representations converge to c.
       Goyal et al., ICML 2020.
 
     **Multimodal anomaly detection** works out of the box: simply add multiple input features
@@ -81,8 +85,9 @@ class AnomalyOutputFeatureConfig(AnomalyOutputFeatureConfigMixin, BaseOutputFeat
     type: str = schema_utils.ProtectedString(ANOMALY)
 
     default_validation_metric: str = schema_utils.StringOptions(
-        [ANOMALY_AUROC],
-        default=ANOMALY_AUROC,
+        # Not the area under the ROC curve, which needs labeled anomalies in the validation set.
+        [LOSS, ANOMALY_AUROC],
+        default=LOSS,
         description="Internal only: default validation metric for anomaly output feature.",
         parameter_metadata=INTERNAL_ONLY,
     )

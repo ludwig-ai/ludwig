@@ -33,10 +33,8 @@ trainer:
   learning_rate: 0.001
 
 combiner:
+  # No layers here. Their bias parameters would let the model give all examples the same score (hypersphere collapse).
   type: concat
-  fc_layers:
-    - output_size: 64
-    - output_size: 32
 
 # Deep SAD is semi-supervised: include a small fraction of labeled anomaly rows
 # in the training set with the anomaly column set to 1. All other training rows

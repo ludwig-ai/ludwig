@@ -88,16 +88,26 @@ from ludwig.distributed import get_current_dist_strategy
 from ludwig.modules.loss_modules import (
     BWCEWLoss,
     CORNLoss,
+    create_loss,
     HuberLoss,
+    loss_impl_registry,
     NextTokenSoftmaxCrossEntropyLoss,
     SequenceSoftmaxCrossEntropyLoss,
     SigmoidCrossEntropyLoss,
     SoftmaxCrossEntropyLoss,
+    TokenLoss,
 )
-from ludwig.modules.metric_registry import get_metric_objective, get_metric_registry, register_metric
+from ludwig.modules.metric_registry import (
+    get_metric_feature_type_registry,
+    get_metric_objective,
+    get_metric_registry,
+    register_metric,
+)
 from ludwig.schema.features.loss.loss import (
+    BaseLossConfig,
     BWCEWLossConfig,
     CORNLossConfig,
+    get_loss_feature_registry,
     HuberLossConfig,
     SequenceSoftmaxCrossEntropyLossConfig,
     SigmoidCrossEntropyLossConfig,
@@ -764,6 +774,11 @@ def get_best_function(metric: str) -> Callable:
         return max
 
 
+def _select_labeled(scores: Tensor, labels: Tensor) -> tuple[Tensor, Tensor]:
+    """Removes the examples of which it is unknown whether they are anomalies, which have the label -1."""
+    return scores[labels >= 0], labels[labels >= 0]
+
+
 @register_metric(ANOMALY_AUROC, [ANOMALY], MAXIMIZE, ANOMALY_SCORE)
 class AnomalyAUROCMetric(LudwigMetric):
     """AUROC for anomaly detection scores.
@@ -785,8 +800,7 @@ class AnomalyAUROCMetric(LudwigMetric):
     def compute(self) -> Tensor:
         if not self.scores:
             return torch.tensor(float("nan"))
-        scores = torch.cat(self.scores)
-        labels = torch.cat(self.labels)
+        scores, labels = _select_labeled(torch.cat(self.scores), torch.cat(self.labels))
         if labels.unique().numel() < 2:
             return torch.tensor(float("nan"))
         try:
@@ -822,27 +836,49 @@ class F1MaxMetric(LudwigMetric):
     def compute(self) -> Tensor:
         if not self.scores:
             return torch.tensor(float("nan"))
-        scores = torch.cat(self.scores)
-        labels = torch.cat(self.labels)
+        scores, labels = _select_labeled(torch.cat(self.scores), torch.cat(self.labels))
         if labels.unique().numel() < 2:
             return torch.tensor(float("nan"))
-        try:
-            best_f1 = torch.tensor(0.0)
-            labels_bool = labels.bool()
-            for t in torch.unique(scores):
-                preds_bin = scores >= t
-                tp = (preds_bin & labels_bool).float().sum()
-                fp = (preds_bin & ~labels_bool).float().sum()
-                fn = (~preds_bin & labels_bool).float().sum()
-                if tp + fp + fn > 0:
-                    f1 = 2 * tp / (2 * tp + fp + fn)
-                    if f1 > best_f1:
-                        best_f1 = f1
-            return best_f1
-        except (RuntimeError, ValueError):
-            return torch.tensor(float("nan"))
+        # Going through the examples from the highest score to the lowest one gives the counts for each threshold.
+        order = scores.argsort(descending=True)
+        sorted_scores, true_positives = scores[order], labels[order].cumsum(0)
+        num_predicted = torch.arange(1, len(scores) + 1)
+        f1_scores = 2 * true_positives / (num_predicted + labels.sum())
+        # Examples with the same score are on the same side of any threshold, so only the last one of them counts.
+        is_threshold = torch.cat([sorted_scores[1:] != sorted_scores[:-1], torch.tensor([True])])
+        return f1_scores[is_threshold].max()
 
     def reset(self):
         super().reset()
         self.scores = []
         self.labels = []
+
+
+class TrainingLossMetric(LossMetric):
+    """Reports the value of the loss function that the output feature is trained with."""
+
+    def __init__(self, config: BaseLossConfig, **kwargs):
+        super().__init__()
+        self.loss_function = create_loss(config)
+
+    def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
+        return self.loss_function(preds, target)
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
+        if isinstance(self.loss_function, TokenLoss):
+            return self.loss_function.is_target(target).sum()
+        return super().get_weight(preds, target)
+
+
+def _register_metrics_of_losses() -> None:
+    """Registers a metric for each loss that has no own one, because evaluation reports the loss as well."""
+    for feature_type, loss_configs in get_loss_feature_registry().items():
+        for loss_type, config_cls in loss_configs.items():
+            if loss_type in get_metric_feature_type_registry().get(feature_type, {}):
+                continue
+            metric_cls = get_metric_registry().get(loss_type, TrainingLossMetric)
+            loss_input = loss_impl_registry[config_cls].get_loss_inputs()
+            register_metric(loss_type, feature_type, MINIMIZE, loss_input)(metric_cls)
+
+
+_register_metrics_of_losses()

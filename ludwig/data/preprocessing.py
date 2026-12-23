@@ -26,6 +26,7 @@ from ludwig.api_annotations import DeveloperAPI
 from ludwig.backend import Backend, LOCAL_BACKEND
 from ludwig.config_validation.preprocessing import check_global_max_sequence_length_fits_prompt_template
 from ludwig.constants import (
+    ANOMALY,
     BFILL,
     CHECKSUM,
     COLUMN,
@@ -66,6 +67,7 @@ from ludwig.datasets import load_dataset_uris
 from ludwig.features.feature_registries import get_base_type_registry
 from ludwig.models.embedder import create_embed_batch_size_evaluator, create_embed_transform_fn
 from ludwig.schema.encoders.utils import get_encoder_cls
+from ludwig.schema.features.preprocessing.anomaly import UNLABELED
 from ludwig.schema.model_types.base import ModelConfig
 from ludwig.types import FeatureConfigDict, ModelConfigDict, PreprocessingConfigDict, TrainingSetMetadataDict
 from ludwig.utils import data_utils, strings_utils
@@ -623,6 +625,12 @@ def build_dataset(
     # NOTE: Must be kept consistent with config sanitization in schema/model_types/base.py.
     dataset_df = sanitize_column_names(dataset_df)
 
+    # Anomaly detection does not need any labels.
+    for feature in features:
+        if feature[TYPE] == ANOMALY and feature[COLUMN] not in dataset_df.columns:
+            logger.info(f"The dataset has no column '{feature[COLUMN]}', so all examples are unlabeled.")
+            dataset_df = dataset_df.assign(**{feature[COLUMN]: UNLABELED})
+
     # For predictions, the parameters are only set if the splits of training have to be reproduced.
     sample_ratio = global_preprocessing_parameters.get("sample_ratio", 1.0)
     sample_size = global_preprocessing_parameters.get("sample_size")
@@ -705,9 +713,6 @@ def build_dataset(
         dataset_cols[col_key] = dataset_cols[col_key].astype(object)
 
     for feature_config in feature_configs:
-        if feature_config[NAME] not in feature_name_to_preprocessing_parameters:
-            # Some output feature types (e.g. anomaly) have no preprocessing config; skip them.
-            continue
         preprocessing_parameters = feature_name_to_preprocessing_parameters[feature_config[NAME]]
         handle_missing_values(dataset_cols, feature_config, preprocessing_parameters, backend)
 
@@ -964,10 +969,6 @@ def build_preprocessing_parameters(
             feature_name_to_preprocessing_parameters[feature_name] = metadata[feature_name][PREPROCESSING]
             continue
 
-        # Some output feature types (e.g. anomaly) have no preprocessing config; skip them.
-        if PREPROCESSING not in feature_config:
-            continue
-
         preprocessing_parameters = feature_config[PREPROCESSING]
         missing_value_strategy = preprocessing_parameters["missing_value_strategy"]
         fill_value = precompute_fill_value(
@@ -1012,12 +1013,6 @@ def build_metadata(
     for feature_config in feature_configs:
         feature_name = feature_config[NAME]
         if feature_name in metadata:
-            continue
-
-        # Some output feature types (e.g. anomaly) have no preprocessing config.
-        # Add a minimal empty metadata entry so downstream lookups don't KeyError.
-        if feature_name not in feature_name_to_preprocessing_parameters:
-            metadata[feature_name] = {}
             continue
 
         preprocessing_parameters = feature_name_to_preprocessing_parameters[feature_name]
@@ -1071,11 +1066,7 @@ def build_data(
         for feature_config in feature_configs:
             # TODO(travis): instead of using raw dictionary, this should be loaded into a proper PreprocessingConfig
             #  object, so we don't need to hackily check for the presence of added keys.
-            # Some output feature types (e.g. anomaly) have empty metadata (no preprocessing config).
-            feature_meta = training_set_metadata.get(feature_config[NAME], {})
-            if PREPROCESSING not in feature_meta:
-                continue
-            preprocessing_parameters = feature_meta[PREPROCESSING]
+            preprocessing_parameters = training_set_metadata[feature_config[NAME]][PREPROCESSING]
 
             # Need to run this again here as cast_columns may have introduced new missing values
             handle_missing_values(input_cols, feature_config, preprocessing_parameters, backend)

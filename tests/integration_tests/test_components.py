@@ -1,0 +1,244 @@
+"""Trains, evaluates, saves, loads and uses a small model with each loss and with encoders that once failed.
+
+The unit tests of a loss or an encoder cannot find errors in its combination with the rest of a model: whether evaluation
+can report the loss, whether the data reaches the encoder, or whether the saved model can be loaded.
+"""
+
+import logging
+import wave
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+from PIL import Image
+
+from ludwig.api import LudwigModel
+from ludwig.error import ConfigValidationError
+from ludwig.schema.features.loss.loss import get_loss_feature_registry
+
+pytestmark = pytest.mark.integration_tests_i
+
+NUM_ROWS = 60
+LOSSES = [
+    (feature_type, loss_type)
+    for feature_type, losses in get_loss_feature_registry().items()
+    if feature_type not in ("image", "anomaly")  # tested below
+    for loss_type in losses
+]
+
+
+@pytest.fixture(scope="module")
+def dataset() -> pd.DataFrame:
+    random = np.random.default_rng(0)
+    number = random.normal(size=NUM_ROWS)
+    category = np.where(number > 0.5, "high", np.where(number < -0.5, "low", "middle"))
+    words = [f"{c} {c} end" if n > 0 else f"{c} end" for c, n in zip(category, number)]
+    series = [" ".join(f"{n + i:.2f}" for i in range(20)) for n in number]
+    return pd.DataFrame(
+        {
+            "x": number,
+            "number": number * 2 + 5,
+            "binary": number > 0,
+            "category": category,
+            "text": words,
+            "sequence": words,
+            "set": words,
+            "vector": [f"{n:.3f} {-n:.3f}" for n in number],
+            "timeseries": series,
+        }
+    )
+
+
+def _check_model(dataset: pd.DataFrame, output_directory, input_feature: dict, output_feature: dict) -> pd.DataFrame:
+    config = {
+        "input_features": [input_feature],
+        "output_features": [output_feature],
+        "trainer": {"epochs": 1, "batch_size": 16},
+    }
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    results = model.train(dataset, output_directory=str(output_directory), skip_save_processed_input=True)
+    metrics, _, _ = model.evaluate(dataset)
+    loss = metrics[output_feature["name"]]["loss"]
+    assert np.isfinite(loss)
+    assert metrics["combined"]["loss"] == pytest.approx(loss, rel=1e-2)
+
+    loaded = LudwigModel.load(f"{results.output_directory}/model", backend="local")
+    predictions, _ = loaded.predict(dataset)
+    pd.testing.assert_frame_equal(predictions, model.predict(dataset)[0])
+    return predictions
+
+
+@pytest.mark.parametrize("feature_type, loss_type", LOSSES)
+def test_loss(dataset, tmp_path, feature_type, loss_type):
+    output_feature = {"name": feature_type, "type": feature_type, "loss": {"type": loss_type}}
+    predictions = _check_model(dataset, tmp_path, {"name": "x", "type": "number"}, output_feature)
+
+    if feature_type == "category" and loss_type != "corn":
+        assert np.stack(predictions["category_probabilities"]).sum(axis=1) == pytest.approx(1, abs=1e-4)
+
+
+@pytest.mark.parametrize("loss_type", ["softmax_cross_entropy", "focal", "dice", "lovasz_softmax"])
+def test_segmentation_loss(tmp_path, loss_type):
+    rows = []
+    for index in range(20):
+        mask = np.zeros((32, 32), dtype=np.uint8)
+        mask[index % 16 : index % 16 + 12, 4:20] = 255
+        paths = [str(tmp_path / f"{name}_{index}.png") for name in ("image", "mask")]
+        for path, pixels in zip(paths, (mask // 2 + index, mask)):
+            Image.fromarray(np.stack([pixels] * 3, axis=-1)).save(path)
+        rows.append(paths)
+    preprocessing = {"num_channels": 3, "height": 32, "width": 32, "infer_image_dimensions": False}
+    output_feature = {
+        "name": "mask",
+        "type": "image",
+        "decoder": {"type": "unet"},
+        "loss": {"type": loss_type},
+        "preprocessing": {**preprocessing, "num_classes": 2},
+    }
+    config = {
+        "input_features": [{"name": "image", "type": "image", "encoder": {"type": "unet"}}],
+        "output_features": [output_feature],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    dataset = pd.DataFrame(rows, columns=["image", "mask"])
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    model.train(dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    assert np.isfinite(model.evaluate(dataset)[0]["mask"]["loss"])
+
+
+@pytest.mark.parametrize(
+    "feature_type, encoder",
+    [
+        ("text", {"type": "tf_idf"}),
+        ("text", {"type": "mamba2", "d_model": 16, "n_layers": 1, "num_heads": 2}),
+        ("sequence", {"type": "jamba", "d_model": 16, "n_layers": 2, "num_heads": 2, "attention_every_k": 2}),
+        ("vector", {"type": "passthrough"}),
+        ("timeseries", {"type": "passthrough"}),
+        ("timeseries", {"type": "passthrough", "reduce_output": "mean"}),
+        ("timeseries", {"type": "mamba2", "d_model": 16, "n_layers": 1, "num_heads": 2}),
+        ("timeseries", {"type": "jamba", "d_model": 16, "n_layers": 2, "num_heads": 2, "attention_every_k": 2}),
+        ("timeseries", {"type": "nbeats", "layer_size": 16}),
+        ("timeseries", {"type": "patchtst", "d_model": 16, "num_layers": 1, "num_heads": 2}),
+        ("timeseries", {"type": "patchtst", "patch_size": 64, "d_model": 16, "num_layers": 1, "num_heads": 2}),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "-".join(map(str, value.values())),
+)
+def test_encoder(dataset, tmp_path, feature_type, encoder):
+    output_feature = {"name": "category", "type": "category"}
+    _check_model(dataset, tmp_path, {"name": feature_type, "type": feature_type, "encoder": encoder}, output_feature)
+
+
+def test_sequence_combiner_without_a_sequence_is_an_error(dataset):
+    config = {
+        "input_features": [{"name": "x", "type": "number"}, {"name": "vector", "type": "vector"}],
+        "output_features": [{"name": "category", "type": "category"}],
+        "combiner": {"type": "sequence"},
+        "trainer": {"epochs": 1},
+    }
+    with pytest.raises(ConfigValidationError, match="reduce_output: null"):
+        LudwigModel(config, backend="local", logging_level=logging.ERROR).train(dataset, skip_save_model=True)
+
+
+@pytest.mark.parametrize("encoder", ["parallel_cnn", "rnn", "mamba2"])
+def test_audio(tmp_path, encoder):
+    rows = []
+    for index in range(24):
+        frequency = 300 + 500 * (index % 2)
+        samples = (np.sin(2 * np.pi * frequency * np.arange(4000) / 8000) * 20000).astype("<i2")
+        path = str(tmp_path / f"{index}.wav")
+        with wave.open(path, "wb") as file:
+            file.setnchannels(1)
+            file.setsampwidth(2)
+            file.setframerate(8000)
+            file.writeframes(samples.tobytes())
+        rows.append((path, "high" if index % 2 else "low"))
+    dataset = pd.DataFrame(rows, columns=["audio", "category"])
+    # The limit is a fraction of a second, which was once rejected without an error.
+    preprocessing = {"type": "fbank", "audio_file_length_limit_in_s": 0.5, "num_filter_bands": 20}
+    input_feature = {
+        "name": "audio",
+        "type": "audio",
+        "encoder": {"type": encoder},
+        "preprocessing": preprocessing,
+    }
+    _check_model(dataset, tmp_path, input_feature, {"name": "category", "type": "category"})
+
+
+@pytest.fixture(scope="module")
+def anomaly_dataset() -> pd.DataFrame:
+    """Normal examples are around 0. The training set only has them, the others also have anomalies, around 4."""
+    random = np.random.default_rng(0)
+    label = np.array([0] * 400 + [0, 1] * 100)
+    split = np.array([0] * 400 + [1] * 100 + [2] * 100)
+    columns = {name: random.normal(size=600) + 4 * label for name in ("a", "b", "c")}
+    return pd.DataFrame({**columns, "anomaly": label, "split": split})
+
+
+def _anomaly_config(**output_feature) -> dict:
+    return {
+        "input_features": [
+            {"name": name, "type": "number", "preprocessing": {"normalization": "zscore"}} for name in ("a", "b", "c")
+        ],
+        "output_features": [{"name": "anomaly", "type": "anomaly", **output_feature}],
+        "preprocessing": {"split": {"type": "fixed"}},
+        "trainer": {"epochs": 30, "learning_rate": 0.001},
+    }
+
+
+@pytest.mark.parametrize("loss_type", ["deep_svdd", "deep_sad", "drocc"])
+def test_anomaly_detection(tmp_path, anomaly_dataset, loss_type):
+    model = LudwigModel(_anomaly_config(loss={"type": loss_type}), backend="local", logging_level=logging.ERROR)
+    results = model.train(anomaly_dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    model = LudwigModel.load(f"{results.output_directory}/model", backend="local")
+    test_set = anomaly_dataset[anomaly_dataset["split"] == 2].reset_index(drop=True)
+
+    metrics, _, _ = model.evaluate(test_set, collect_overall_stats=True, collect_predictions=True)
+    assert metrics["anomaly"]["anomaly_auroc"] > 0.95
+    assert metrics["anomaly"]["f1_max"] > 0.9
+
+    predictions, _ = model.predict(test_set.drop(columns="anomaly"))
+    is_anomaly = test_set["anomaly"] == 1
+    # The threshold is the 95th percentile of the normal examples of the validation set.
+    assert predictions["anomaly_predictions"][~is_anomaly].mean() < 0.2
+    assert predictions["anomaly_predictions"][is_anomaly].mean() > 0.8
+
+
+def test_anomaly_detection_without_labels(tmp_path, anomaly_dataset):
+    dataset = anomaly_dataset[anomaly_dataset["anomaly"] == 0].drop(columns="anomaly")
+    model = LudwigModel(_anomaly_config(threshold=3.5), backend="local", logging_level=logging.ERROR)
+    model.train(dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+
+    predictions, _ = model.predict(anomaly_dataset.drop(columns="anomaly"))
+
+    expected = predictions["anomaly_anomaly_score"] >= 3.5
+    assert (predictions["anomaly_predictions"] == expected).all()
+
+
+def test_drocc_penalizes_a_collapsed_model(tmp_path, anomaly_dataset):
+    model = LudwigModel(_anomaly_config(loss={"type": "drocc"}), backend="local", logging_level=logging.ERROR)
+    model.train(anomaly_dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    output_feature = model.model.output_features.get("anomaly").train()
+    combiner_output = torch.randn(8, output_feature.input_size)
+    outputs = output_feature({"combiner_output": combiner_output}, {}, target=torch.zeros(8))
+    assert 0 <= outputs["perturbation_loss"].item() < 1
+
+    with torch.no_grad():  # collapse: any input is mapped to the center
+        output_feature.decoder_obj.center.zero_()
+        for parameter in output_feature.fc_stack.parameters():
+            parameter.zero_()
+    outputs = output_feature({"combiner_output": combiner_output}, {}, target=torch.zeros(8))
+    assert outputs["perturbation_loss"].item() == pytest.approx(1)
+
+
+@pytest.mark.parametrize("combiner_type, is_warning_expected", [(None, False), ("ft_transformer", True)])
+def test_warns_if_the_scores_can_become_useless(tmp_path, anomaly_dataset, caplog, combiner_type, is_warning_expected):
+    config = _anomaly_config()
+    config["trainer"]["epochs"] = 1
+    if combiner_type:
+        config["combiner"] = {"type": combiner_type}
+    model = LudwigModel(config, backend="local", logging_level=logging.WARNING)
+    with caplog.at_level(logging.WARNING):
+        model.train(anomaly_dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    assert model.config["combiner"]["type"] == (combiner_type or "concat")
+    assert ("may stop to tell anomalies" in caplog.text) == is_warning_expected

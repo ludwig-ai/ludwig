@@ -9,7 +9,7 @@ from ludwig.schema.metadata import FEATURE_METADATA
 @DeveloperAPI
 @register_preprocessor(AUDIO)
 class AudioPreprocessingConfig(BasePreprocessingConfig):
-    audio_file_length_limit_in_s: int = schema_utils.NonNegativeFloat(
+    audio_file_length_limit_in_s: float = schema_utils.NonNegativeFloat(
         default=7.5,
         allow_none=False,
         description="Float value that defines the maximum limit of the audio file in seconds. All files longer than "

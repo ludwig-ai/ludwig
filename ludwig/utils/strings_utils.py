@@ -223,7 +223,7 @@ class Vocabulary:
     str2freq: dict[str, int]
     """Map of symbol to frequency."""
 
-    str2idf: dict[str, int] | None
+    str2idf: dict[str, float] | None
     """Map of symbol to inverse document frequency."""
 
     max_sequence_length: int

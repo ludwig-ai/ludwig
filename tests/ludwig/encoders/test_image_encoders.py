@@ -3,6 +3,7 @@ import torch
 
 from ludwig.constants import ENCODER_OUTPUT
 from ludwig.encoders.image.base import MLPMixerEncoder, Stacked2DCNN, UNetEncoder
+from ludwig.encoders.image.pretrained import CLIPImageEncoder, DINOv2ImageEncoder
 from ludwig.encoders.image.torchvision import (
     TVAlexNetEncoder,
     TVConvNeXtEncoder,
@@ -581,3 +582,18 @@ def test_tv_wide_resnet_encoder(
     inputs = torch.rand(2, *pretrained_model.input_shape)
     outputs = pretrained_model(inputs)
     assert outputs[ENCODER_OUTPUT].shape[1:] == pretrained_model.output_shape
+
+
+def test_mnasnet_weights_can_be_loaded_from_files_without_metadata():
+    encoders = [TVMNASNetEncoder(model_variant="0_5", use_pretrained=False) for _ in range(2)]
+    weights = {name: tensor.clone() for name, tensor in encoders[0].state_dict().items()}  # a plain dict
+    encoders[1].load_state_dict(weights)
+    assert all(torch.equal(tensor, weights[name]) for name, tensor in encoders[1].state_dict().items())
+
+
+@pytest.mark.parametrize("encoder_cls, image_size", [(CLIPImageEncoder, 224), (DINOv2ImageEncoder, 518)])
+def test_saved_pretrained_encoder_has_the_architecture_of_its_model(encoder_cls, image_size):
+    """The weights of a saved model are loaded later, so it is built without downloading any."""
+    encoder = encoder_cls(use_pretrained=True, saved_weights_in_checkpoint=True)
+    assert encoder.input_shape == (3, image_size, image_size)
+    assert encoder(torch.rand(1, 3, 56, 56))["encoder_output"].shape == (1, *encoder.output_shape)

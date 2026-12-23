@@ -72,4 +72,7 @@ def check_schema(updated_config):
             error = e
 
     if error is not None:
-        raise ConfigValidationError(f"Failed to validate JSON schema for config. Error: {error.message}") from error
+        setting = error.json_path.removeprefix("$").lstrip(".") or "config"
+        raise ConfigValidationError(
+            f"Failed to validate JSON schema for config. Error in `{setting}`: {error.message}"
+        ) from error

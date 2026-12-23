@@ -214,10 +214,9 @@ class Classifier(Decoder):
 class AnomalyDecoder(Decoder):
     """AnomalyDecoder: computes ||z - c||^2 as the anomaly score.
 
-    The center ``c`` is the mean of all encoder outputs from the first training epoch,
-    computed by ``AnomalyOutputFeature.initialize_center()`` and stored as a non-trainable
-    ``register_buffer``.  Until that call the center is the zero vector, so anomaly scores
-    are raw squared norms which is still a valid (if uncentered) distance metric.
+    The center ``c`` is the mean of ``z`` over the training set before the training. The trainer computes it and calls
+    ``AnomalyOutputFeature.initialize_center()``. Until then it is the zero vector. The threshold above which an example
+    is an anomaly is chosen after the training. Both are buffers, which are saved with the weights.
 
     This implements the hard-boundary Deep SVDD objective from Ruff et al. (ICML 2018).
     With the ECD combiner you get *free* multimodal anomaly detection: feed tabular,
@@ -235,10 +234,12 @@ class AnomalyDecoder(Decoder):
         self.input_size = input_size or 1
         logger.debug(f" {self.name}")
         self.register_buffer("center", torch.zeros(self.input_size))
-        self._center_initialized = False
+        self.register_buffer("is_center_initialized", torch.tensor(False))
+        # Not infinite, which the trainer takes for a sign of a failed training.
+        self.register_buffer("threshold", torch.tensor(torch.finfo(torch.float32).max))
 
     def initialize_center(self, center: torch.Tensor) -> None:
-        """Set the hypersphere center from the mean of first-epoch encoder outputs.
+        """Sets the hypersphere center.
 
         Args:
             center: Tensor of shape [input_size].
@@ -246,7 +247,7 @@ class AnomalyDecoder(Decoder):
         if center.shape != self.center.shape:
             raise ValueError(f"Center shape mismatch: expected {self.center.shape}, got {center.shape}.")
         self.center.copy_(center)
-        self._center_initialized = True
+        self.is_center_initialized.fill_(True)
 
     def forward(self, inputs: torch.Tensor, **kwargs) -> torch.Tensor:
         """Compute anomaly scores as squared distance to hypersphere center.

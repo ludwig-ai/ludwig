@@ -660,3 +660,12 @@ def test_jaccard_counts_each_example_once():
     metric.update(torch.ones(8, 3), torch.ones(8, 3))
     metric.update(torch.ones(2, 3), torch.zeros(2, 3))
     assert metric.compute().item() == pytest.approx(0.8)
+
+
+def test_anomaly_metrics_ignore_unlabeled_examples():
+    scores, labels = torch.tensor([5.0, 4.0, 3.0, 2.0, 2.0, 1.0]), torch.tensor([-1.0, 1.0, 0.0, 1.0, 0.0, 0.0])
+    # From a threshold of 4, 3, 2 and 1 on, the F1 scores are 2/3, 1/2, 2/3 and 4/7.
+    for metric, expected in [(metric_modules.F1MaxMetric(), 2 / 3), (metric_modules.AnomalyAUROCMetric(), 4.5 / 6)]:
+        metric.update(scores[:3], labels[:3])
+        metric.update(scores[3:], labels[3:])
+        assert metric.compute().item() == pytest.approx(expected)

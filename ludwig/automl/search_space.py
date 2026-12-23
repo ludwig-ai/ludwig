@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from ludwig.api_annotations import DeveloperAPI
+from ludwig.utils.data_utils import parse_yaml
 
 logger = logging.getLogger(__name__)
 
@@ -286,11 +287,10 @@ def _extract_hyperparameters(raw: dict[str, Any]) -> dict[str, list]:
 
 def _iter_yaml_dir(spec_dir: Path) -> Iterator[tuple[Path, dict]]:
     """Yields (path, data) for each valid named YAML file in *spec_dir*."""
-    import yaml
 
     for yaml_path in sorted(spec_dir.glob("*.yaml")):
         with open(yaml_path) as fh:
-            data = yaml.safe_load(fh)
+            data = parse_yaml(fh)
         if isinstance(data, dict) and "name" in data:
             yield yaml_path, data
         else:
@@ -338,10 +338,9 @@ def _load_decoders_from_dir(dec_dir: Path) -> dict[str, DecoderSpec]:
 
 def _load_trainer_from_yaml(trainer_path: Path) -> TrainerSpec:
     """Loads trainer hyperparameter grids from a YAML file."""
-    import yaml
 
     with open(trainer_path) as fh:
-        data = yaml.safe_load(fh)
+        data = parse_yaml(fh)
 
     lr_spec = data.get("learning_rate", {})
     bs_spec = data.get("batch_size", {})

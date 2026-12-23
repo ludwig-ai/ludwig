@@ -1,5 +1,6 @@
 # Register all preprocessors
 from ludwig.schema.features.preprocessing import (  # noqa
+    anomaly,
     audio,
     bag,
     binary,
