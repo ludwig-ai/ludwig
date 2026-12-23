@@ -47,3 +47,23 @@ def test_convert_number_to_datetime(reference_datetime: datetime.datetime, times
         assert dt.hour == reference_datetime.hour
         assert dt.minute == reference_datetime.minute
         assert dt.second == reference_datetime.second
+
+
+@pytest.mark.parametrize("scale", [1, 10**3, 10**6, 10**9], ids=["s", "ms", "us", "ns"])
+@pytest.mark.parametrize("date", ["2023-08-09", "2001-09-08", "1985-06-15", "1965-03-02"])
+def test_convert_number_to_datetime_units(date: str, scale: int):
+    """Older dates have fewer digits, or a negative sign, but their unit must still be recognized."""
+    expected = datetime.datetime.fromisoformat(date)
+    seconds = int(expected.replace(tzinfo=datetime.UTC).timestamp())
+    assert convert_number_to_datetime(seconds * scale) == expected
+
+
+@pytest.mark.parametrize("scale", [1, 10**3, 10**6, 10**9], ids=["s", "ms", "us", "ns"])
+def test_convert_number_to_datetime_empty_date(scale: int):
+    assert convert_number_to_datetime(-62135596800 * scale) == datetime.datetime(1, 1, 1)
+
+
+@pytest.mark.parametrize("timestamp", [float("inf"), float("-inf"), float("nan"), 1e30, -1e30])
+def test_convert_number_to_datetime_invalid(timestamp: float):
+    with pytest.raises(ValueError):
+        convert_number_to_datetime(timestamp)
