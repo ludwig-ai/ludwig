@@ -66,6 +66,22 @@ def output_directory_manager(tmpdir) -> str:
         ),
         pytest.param(
             [
+                "model.safetensors",
+            ],
+            None,
+            id="pretrained_model_weights_safetensors",
+        ),
+        pytest.param(
+            [
+                "model-00001-of-00002.safetensors",
+                "model-00002-of-00002.safetensors",
+                "model.safetensors.index.json",
+            ],
+            None,
+            id="pretrained_model_weights_safetensors_shards",
+        ),
+        pytest.param(
+            [
                 "adapter_model.bin",
             ],
             None,
@@ -98,7 +114,7 @@ def output_directory_manager(tmpdir) -> str:
             [],
             (
                 ValueError,
-                "Can't find model weights at {model_weights_path}. Trained model weights should either be saved as `pytorch_model.bin` for regular model training, or have `adapter_model.bin`or `adapter_model.safetensors` if using parameter efficient fine-tuning methods like LoRA.",
+                "Can't find model weights at {model_weights_path}. Trained model weights should either be saved as `model.safetensors` or `pytorch_model.bin` for regular model training, or have `adapter_model.bin` or `adapter_model.safetensors` if using parameter efficient fine-tuning methods like LoRA.",
             ),
             id="model_weights_missing",
         ),
@@ -108,7 +124,7 @@ def output_directory_manager(tmpdir) -> str:
             ],
             (
                 ValueError,
-                "Can't find model weights at {model_weights_path}. Trained model weights should either be saved as `pytorch_model.bin` for regular model training, or have `adapter_model.bin`or `adapter_model.safetensors` if using parameter efficient fine-tuning methods like LoRA.",
+                "Can't find model weights at {model_weights_path}. Trained model weights should either be saved as `model.safetensors` or `pytorch_model.bin` for regular model training, or have `adapter_model.bin` or `adapter_model.safetensors` if using parameter efficient fine-tuning methods like LoRA.",
             ),
             id="model_weights_unexpected_name_format_combination",
         ),
@@ -118,7 +134,7 @@ def output_directory_manager(tmpdir) -> str:
             ],
             (
                 ValueError,
-                "Can't find model weights at {model_weights_path}. Trained model weights should either be saved as `pytorch_model.bin` for regular model training, or have `adapter_model.bin`or `adapter_model.safetensors` if using parameter efficient fine-tuning methods like LoRA.",
+                "Can't find model weights at {model_weights_path}. Trained model weights should either be saved as `model.safetensors` or `pytorch_model.bin` for regular model training, or have `adapter_model.bin` or `adapter_model.safetensors` if using parameter efficient fine-tuning methods like LoRA.",
             ),
             id="model_weights_unrecognized_format",
         ),
@@ -128,7 +144,7 @@ def output_directory_manager(tmpdir) -> str:
             ],
             (
                 ValueError,
-                "Can't find model weights at {model_weights_path}. Trained model weights should either be saved as `pytorch_model.bin` for regular model training, or have `adapter_model.bin`or `adapter_model.safetensors` if using parameter efficient fine-tuning methods like LoRA.",
+                "Can't find model weights at {model_weights_path}. Trained model weights should either be saved as `model.safetensors` or `pytorch_model.bin` for regular model training, or have `adapter_model.bin` or `adapter_model.safetensors` if using parameter efficient fine-tuning methods like LoRA.",
             ),
             id="model_weights_unrecognized_name",
         ),

@@ -33,6 +33,19 @@ LATEST = "latest"
 BEST = "best"
 
 
+def _describes_any(key: str, weight_names: set[str]) -> bool:
+    """Returns whether a state dict key holds bitsandbytes metadata of one of the given weights.
+
+    The metadata of a 4-bit weight is nested below its name (`layer.weight.quant_map`), that of an 8-bit weight is next to
+    it (`layer.SCB`).
+    """
+    parent, _, name = key.rpartition(".")
+    if name in {"SCB", "CB", "weight_format"}:
+        return f"{parent}.weight" in weight_names
+    parts = key.split(".")
+    return any(".".join(parts[:end]) in weight_names for end in range(1, len(parts)))
+
+
 @DeveloperAPI
 def mkdir(s):
     """Create a directory if it doesn't already exist."""
@@ -235,12 +248,10 @@ class MultiNodeCheckpoint(Checkpoint):
     def get_model_state_dict(self) -> dict[str, Any]:
         state = self.model.state_dict()
 
-        # Remove frozen parameter weights from state_dict for adapters and pretrained models
-        for n, p in self.model.named_parameters():
-            if n in state and not p.requires_grad:
-                del state[n]
-
-        return state
+        # Remove frozen parameter weights from state_dict for adapters and pretrained models, along with the metadata
+        # bitsandbytes saves for them. Without the weights it is useless, and loading it back fails.
+        frozen = {n for n, p in self.model.named_parameters() if not p.requires_grad}
+        return {key: value for key, value in state.items() if key not in frozen and not _describes_any(key, frozen)}
 
     def is_local_rank_0(self) -> bool:
         return self.distributed.local_rank() == 0

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from zlib import crc32
 
 import numpy as np
+import pandas as pd
 from sklearn.model_selection import train_test_split
 
 from ludwig.api_annotations import DeveloperAPI
@@ -28,6 +29,7 @@ from ludwig.error import ConfigValidationError
 from ludwig.schema.split import (
     DateTimeSplitConfig,
     FixedSplitConfig,
+    GroupSplitConfig,
     HashSplitConfig,
     RandomSplitConfig,
     StratifySplitConfig,
@@ -65,6 +67,14 @@ class Splitter(ABC):
     def required_columns(self) -> list[str]:
         """Returns the list of columns that are required for splitting."""
         return []
+
+    @property
+    def accepts_missing_values(self) -> bool:
+        """Whether rows without a value in the required columns can be split.
+
+        If not, they are dropped.
+        """
+        return False
 
 
 def _make_divisions_ensure_minimum_rows(
@@ -337,6 +347,9 @@ class HashSplitter(Splitter):
         thresholds = [v * max_value for v in self.probabilities]
 
         def hash_column(x):
+            # Nullable pandas columns use a value for missing entries that cannot be hashed.
+            if x is pd.NA:
+                x = None
             value = hash_dict({"value": x}, max_length=None)
             hash_value = crc32(value)
             if hash_value < thresholds[0]:
@@ -358,9 +371,129 @@ class HashSplitter(Splitter):
     def required_columns(self) -> list[str]:
         return [self.column]
 
+    @property
+    def accepts_missing_values(self) -> bool:
+        return True
+
     @staticmethod
     def get_schema_cls():
         return HashSplitConfig
+
+
+def _assign_groups_to_splits(
+    group_sizes: dict[str, int], probabilities: list[float], random_seed: int
+) -> dict[str, int]:
+    """Assigns whole groups to splits so that the splits' row counts approach the requested proportions.
+
+    Groups are visited in a seeded random order and each one goes to the split that is currently missing the most rows.
+    Visiting them at random rather than largest first keeps different seeds producing different splits. Only groups that
+    do not fit in every split are visited first, largest first: later on, the split missing the most rows could be a
+    small one. A split exceeds its target by less than the size of the largest group.
+
+    Args:
+        group_sizes: Number of rows of each group.
+        probabilities: Requested proportion of rows of the train, validation and test splits.
+        random_seed: Seed of the visiting order.
+
+    Returns:
+        Split index (0 train, 1 validation, 2 test) of each group.
+
+    Raises:
+        ValueError: If there are fewer groups than splits with a nonzero probability.
+
+    Example:
+        >>> sorted(_assign_groups_to_splits({"a": 5, "b": 5}, [0.5, 0.0, 0.5], random_seed=0).values())
+        [0, 2]
+    """
+    nonempty_splits = [index for index, probability in enumerate(probabilities) if probability > 0]
+    if len(group_sizes) < len(nonempty_splits):
+        raise ValueError(
+            f"Group split needs at least one group per non-empty split: probabilities {list(probabilities)} ask for "
+            f"{len(nonempty_splits)} non-empty splits, but the split column has only {len(group_sizes)} distinct "
+            "value(s)."
+        )
+
+    total_rows = sum(group_sizes.values())
+    total_probability = sum(probabilities)
+    missing_rows = {index: total_rows * probabilities[index] / total_probability for index in nonempty_splits}
+
+    # Sorting first makes the result independent of the order of the rows in the dataset.
+    groups = sorted(group_sizes)
+    np.random.RandomState(random_seed).shuffle(groups)
+    smallest_split = min(missing_rows.values())
+    # The sort is stable, so the other groups stay in random order.
+    groups.sort(key=lambda group: -group_sizes[group] if group_sizes[group] > smallest_split else 0)
+
+    group_to_split = {}
+    unfilled_splits = set(nonempty_splits)
+    for position, group in enumerate(groups):
+        # Once the groups left are only enough to give one to each split still without any, reserve them for those.
+        must_fill = len(groups) - position <= len(unfilled_splits)
+        candidates = [index for index in nonempty_splits if not must_fill or index in unfilled_splits]
+        split_index = max(candidates, key=missing_rows.__getitem__)
+        group_to_split[group] = split_index
+        missing_rows[split_index] -= group_sizes[group]
+        unfilled_splits.discard(split_index)
+    return group_to_split
+
+
+@split_registry.register("group")
+class GroupSplitter(Splitter):
+    """Splits by the values of a column so that rows sharing a value always land in the same split.
+
+    Unlike the ``hash`` splitter, it takes group sizes into account to approach the requested proportions of rows, and
+    it depends on the random seed. In exchange, a group may change split when rows are added to the dataset.
+    Rows whose value is missing are treated as one group.
+    """
+
+    def __init__(self, column: str | None = None, probabilities: list[float] = DEFAULT_PROBABILITIES, **kwargs):
+        self.column = column
+        self.probabilities = probabilities
+
+    def split(
+        self, df: DataFrame, backend: Backend, random_seed: int = default_random_seed
+    ) -> tuple[DataFrame, DataFrame, DataFrame]:
+        if self.column not in df.columns:
+            raise ValueError(
+                f"Group split column '{self.column}' was not found in the dataset. Set `preprocessing.split.column` "
+                "to the name of the column that identifies the groups."
+            )
+
+        # Strings give every type of value, including missing ones, a sortable and hashable key.
+        group_keys = backend.df_engine.map_objects(df[self.column], str)
+        group_sizes = backend.df_engine.compute(group_keys.value_counts()).to_dict()
+        group_to_split = _assign_groups_to_splits(group_sizes, self.probabilities, random_seed)
+
+        split_column = backend.df_engine.map_objects(group_keys, group_to_split.__getitem__).astype(np.int8)
+        dfs = split_dataset_ttv(df.assign(**{TMP_SPLIT_COL: split_column}), TMP_SPLIT_COL)
+        train, test, val = tuple(df.drop(columns=TMP_SPLIT_COL) if df is not None else None for df in dfs)
+        return train, val, test
+
+    def validate(self, config: "ModelConfig"):
+        if not self.column:
+            raise ConfigValidationError(
+                "The group split requires `preprocessing.split.column`, the column that identifies the groups."
+            )
+        if len(self.probabilities) != 3 or min(self.probabilities) < 0 or self.probabilities[0] <= 0:
+            raise ConfigValidationError(
+                "The group split requires three non-negative `probabilities` (train, validation, test) with a "
+                f"positive one for train, got {list(self.probabilities)}."
+            )
+
+    def has_split(self, split_index: int) -> bool:
+        return self.probabilities[split_index] > 0
+
+    @property
+    def required_columns(self) -> list[str]:
+        return [self.column]
+
+    @property
+    def accepts_missing_values(self) -> bool:
+        return True
+
+    @staticmethod
+    def get_schema_cls():
+        return GroupSplitConfig
 
 
 @DeveloperAPI

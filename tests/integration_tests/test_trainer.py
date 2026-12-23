@@ -3,6 +3,7 @@ import os
 import shutil
 from unittest import mock
 
+import pandas as pd
 import pytest
 import torch
 from packaging.version import parse as parse_version
@@ -20,6 +21,7 @@ from ludwig.constants import (
     TRAINER,
 )
 from ludwig.globals import MODEL_FILE_NAME
+from ludwig.trainers.trainer import Trainer
 from tests.integration_tests.utils import (
     binary_feature,
     category_feature,
@@ -299,3 +301,33 @@ def test_enable_gradient_checkpointing(tmpdir, caplog):
     # Check that the warning is emitted when the model does not support gradient checkpointing
     # but does not prevent training from starting.
     assert "Gradient checkpointing is currently only supported for model_type: llm. Skipping..." in caplog.text
+
+
+@pytest.mark.parametrize("examples", [None, {"inputs": ["a", "b"], "targets": ["c", "d"], "outputs": ["e", "f"]}])
+def test_llm_eval_examples_are_written_only_when_there_are_any(tmp_path, monkeypatch, examples):
+    evaluation = Trainer.evaluation
+
+    def evaluation_with_examples(trainer, dataset, dataset_name, metrics_log, batch_size, progress_tracker):
+        if examples:
+            progress_tracker.llm_eval_examples = examples
+        return evaluation(trainer, dataset, dataset_name, metrics_log, batch_size, progress_tracker)
+
+    monkeypatch.setattr(Trainer, "evaluation", evaluation_with_examples)
+    config = {
+        INPUT_FEATURES: [number_feature()],
+        OUTPUT_FEATURES: [number_feature()],
+        TRAINER: {"train_steps": 2, "steps_per_checkpoint": 1, BATCH_SIZE: 16},
+    }
+    dataset_path = generate_data(config[INPUT_FEATURES], config[OUTPUT_FEATURES], str(tmp_path / "data.csv"))
+    model = LudwigModel(config, backend=LocalTestBackend())
+    train_stats, _, _ = model.train(dataset=dataset_path, output_directory=str(tmp_path / "results"))
+
+    assert len(train_stats.validation["combined"]["loss"]) == 2  # validation ran, so files could have been written
+    example_files = sorted(tmp_path.rglob("llm_eval_examples/*.csv"))
+    if examples is None:
+        assert example_files == []
+        assert not list(tmp_path.rglob("llm_eval_examples"))
+    else:
+        assert len(example_files) == 2
+        for example_file in example_files:
+            assert pd.read_csv(example_file).to_dict(orient="list") == examples
