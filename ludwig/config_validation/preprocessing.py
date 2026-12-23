@@ -6,8 +6,10 @@ def check_global_max_sequence_length_fits_prompt_template(metadata, global_prepr
         and global_preprocessing_parameters["global_max_sequence_length"] is not None
     ):
         for _feature_name, feature_metadata in metadata.items():
+            # The metadata also holds entries that do not describe a feature, such as the checksum and the random seed.
             if (
-                "prompt_template_num_tokens" in feature_metadata
+                isinstance(feature_metadata, dict)
+                and "prompt_template_num_tokens" in feature_metadata
                 and feature_metadata["prompt_template_num_tokens"]
                 > global_preprocessing_parameters["global_max_sequence_length"]
             ):

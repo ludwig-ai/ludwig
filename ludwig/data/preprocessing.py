@@ -51,6 +51,7 @@ from ludwig.constants import (
     TEST,
     TEXT,
     TRAINING,
+    TRAINING_RANDOM_SEED,
     TYPE,
     VALIDATION,
 )
@@ -167,7 +168,15 @@ class DataFormatPreprocessor:
         raise NotImplementedError
 
     def preprocess_for_prediction(
-        self, config, dataset, features, preprocessing_params, training_set_metadata, backend, callbacks
+        self,
+        config,
+        dataset,
+        features,
+        preprocessing_params,
+        training_set_metadata,
+        backend,
+        callbacks,
+        required_columns=(),
     ):
         raise NotImplementedError
 
@@ -230,7 +239,15 @@ class FileBasedPreprocessor(DataFormatPreprocessor):
         )
 
     def preprocess_for_prediction(
-        self, config, dataset, features, preprocessing_params, training_set_metadata, backend, callbacks
+        self,
+        config,
+        dataset,
+        features,
+        preprocessing_params,
+        training_set_metadata,
+        backend,
+        callbacks,
+        required_columns=(),
     ):
         dataset_df = self._read_fn(dataset, backend.df_engine.df_lib)
         training_set_metadata[SRC] = dataset
@@ -240,6 +257,7 @@ class FileBasedPreprocessor(DataFormatPreprocessor):
             features,
             preprocessing_params,
             mode="prediction",
+            required_columns=required_columns,
             metadata=training_set_metadata,
             backend=backend,
             callbacks=callbacks,
@@ -327,7 +345,15 @@ class DictPreprocessor(DataFormatPreprocessor):
         )
 
     def preprocess_for_prediction(
-        self, config, dataset, features, preprocessing_params, training_set_metadata, backend, callbacks
+        self,
+        config,
+        dataset,
+        features,
+        preprocessing_params,
+        training_set_metadata,
+        backend,
+        callbacks,
+        required_columns=(),
     ):
         dataset, training_set_metadata = build_dataset(
             config,
@@ -335,6 +361,7 @@ class DictPreprocessor(DataFormatPreprocessor):
             features,
             preprocessing_params,
             mode="prediction",
+            required_columns=required_columns,
             metadata=training_set_metadata,
             backend=backend,
             callbacks=callbacks,
@@ -380,7 +407,15 @@ class DataFramePreprocessor(DataFormatPreprocessor):
         )
 
     def preprocess_for_prediction(
-        self, config, dataset, features, preprocessing_params, training_set_metadata, backend, callbacks
+        self,
+        config,
+        dataset,
+        features,
+        preprocessing_params,
+        training_set_metadata,
+        backend,
+        callbacks,
+        required_columns=(),
     ):
         if isinstance(dataset, pd.DataFrame):
             dataset = backend.df_engine.from_pandas(dataset)
@@ -391,6 +426,7 @@ class DataFramePreprocessor(DataFormatPreprocessor):
             features,
             preprocessing_params,
             mode="prediction",
+            required_columns=required_columns,
             metadata=training_set_metadata,
             backend=backend,
             callbacks=callbacks,
@@ -428,7 +464,15 @@ class HDF5Preprocessor(DataFormatPreprocessor):
         )
 
     def preprocess_for_prediction(
-        self, config, dataset, features, preprocessing_params, training_set_metadata, backend, callbacks
+        self,
+        config,
+        dataset,
+        features,
+        preprocessing_params,
+        training_set_metadata,
+        backend,
+        callbacks,
+        required_columns=(),
     ):
         hdf5_fp = dataset
         dataset = load_hdf5(dataset, preprocessing_params, backend, split_data=False, shuffle_training=False)
@@ -521,6 +565,7 @@ def build_dataset(
     random_seed=default_random_seed,
     skip_save_processed_input=False,
     callbacks=None,
+    required_columns=(),
 ):
     """Builds a dataset from a dataframe and a list of features.
 
@@ -535,6 +580,7 @@ def build_dataset(
         random_seed: Random seed
         skip_save_processed_input: Whether to skip saving the processed input
         callbacks: List of callbacks
+        required_columns: Rows without a value in one of these columns are dropped, if the dataframe has the column
 
     Returns:
         A tuple of (dataset, metadata)
@@ -567,6 +613,10 @@ def build_dataset(
     # Ensure that column names with non-word characters won't cause problems for downstream operations.
     # NOTE: Must be kept consistent with config sanitization in schema/model_types/base.py.
     dataset_df = sanitize_column_names(dataset_df)
+
+    required_columns = [column for column in required_columns if column in dataset_df.columns]
+    if required_columns:
+        dataset_df = dataset_df.dropna(subset=required_columns)
 
     if mode == "training":
         sample_ratio = global_preprocessing_parameters["sample_ratio"]
@@ -1377,7 +1427,9 @@ def preprocess_for_training(
         # check if there's a cached hdf5 file with the same name,
         # and in case move on with the hdf5 branch.
         cached = False
-        cache = backend.cache.get_dataset_cache(config_dict, dataset, training_set, test_set, validation_set)
+        cache = backend.cache.get_dataset_cache(
+            config_dict, dataset, training_set, test_set, validation_set, random_seed
+        )
 
         # Unwrap dataset into the form used for preprocessing
         dataset = dataset.unwrap() if dataset is not None else None
@@ -1415,6 +1467,8 @@ def preprocess_for_training(
                     )
 
         training_set_metadata[CHECKSUM] = cache.checksum
+        # Lets `preprocess_for_prediction` select the same splits again.
+        training_set_metadata[TRAINING_RANDOM_SEED] = random_seed
         data_format_processor = get_from_registry(data_format, data_format_preprocessor_registry)
 
         if cached or data_format == "hdf5":
@@ -1746,7 +1800,10 @@ def preprocess_for_prediction(
     cached = False
 
     dataset = wrap(dataset)
-    cache = backend.cache.get_dataset_cache(config_dict, dataset)
+    # The splits of the dataset have to be those of training: with another seed, the test split has training rows in it.
+    # Models trained before the seed was saved fall back to the default one.
+    random_seed = (training_set_metadata or {}).get(TRAINING_RANDOM_SEED, default_random_seed)
+    cache = backend.cache.get_dataset_cache(config_dict, dataset, random_seed=random_seed)
     dataset = dataset.unwrap()
 
     training_set = test_set = validation_set = None
@@ -1778,7 +1835,16 @@ def preprocess_for_prediction(
             training_set, test_set, validation_set, training_set_metadata = processed
     else:
         processed = data_format_processor.preprocess_for_prediction(
-            config_dict, dataset, features, preprocessing_params, training_set_metadata, backend, callbacks
+            config_dict,
+            dataset,
+            features,
+            preprocessing_params,
+            training_set_metadata,
+            backend,
+            callbacks,
+            # Training dropped the rows without a target before splitting. To get the same splits they have to be
+            # dropped here too, even if the targets are not loaded.
+            required_columns=[] if split == FULL else _get_columns_of_dropped_rows(config_dict["output_features"]),
         )
         dataset, training_set_metadata, new_cache_fp = processed
         training_set_metadata = training_set_metadata.copy()
@@ -1789,7 +1855,7 @@ def preprocess_for_prediction(
         if split != FULL:
             logger.debug("split train-val-test")
             training_set, validation_set, test_set = drop_extra_cols(
-                features, split_dataset(dataset, preprocessing_params, backend)
+                features, split_dataset(dataset, preprocessing_params, backend, random_seed)
             )
 
     if split == TRAINING:
@@ -1813,6 +1879,15 @@ def preprocess_for_prediction(
         )
 
     return dataset, training_set_metadata
+
+
+def _get_columns_of_dropped_rows(features: list[FeatureConfigDict]) -> list[str]:
+    """Returns the columns of the features whose rows are dropped if they have no value."""
+    return [
+        feature[COLUMN]
+        for feature in features
+        if feature.get(PREPROCESSING, {}).get("missing_value_strategy") == DROP_ROW
+    ]
 
 
 def _get_cache_hit_message(cache: DatasetCache) -> str:
