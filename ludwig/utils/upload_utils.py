@@ -12,6 +12,8 @@ from ludwig.globals import (
     MODEL_HYPERPARAMETERS_FILE_NAME,
     model_weights_exist,
     MODEL_WEIGHTS_FILE_NAME,
+    MODEL_WEIGHTS_SAFETENSORS_FILE_NAME,
+    TRAIN_SET_METADATA_FILE_NAME,
 )
 
 logger = logging.getLogger(__name__)
@@ -114,6 +116,14 @@ class BaseModelUpload(ABC):
             )
 
 
+def _has_weights_directory(model_directory: str) -> bool:
+    """Whether the weights are a directory in the format of `transformers` or `peft`, as for LLMs.
+
+    The weights of other models are a single file.
+    """
+    return os.path.isdir(os.path.join(model_directory, MODEL_WEIGHTS_FILE_NAME))
+
+
 def hf_hub_login():
     """Login to huggingface hub using the token stored in ~/.cache/huggingface/token and returns a HfApi client
     object that can be used to interact with HF Hub."""
@@ -196,7 +206,14 @@ class HuggingFaceHub(BaseModelUpload):
             commit_description,
         )
 
-        trained_model_artifacts_path = os.path.join(model_path, MODEL_FILE_NAME, MODEL_WEIGHTS_FILE_NAME)
+        model_directory = os.path.join(model_path, MODEL_FILE_NAME)
+        if not _has_weights_directory(model_directory):
+            for file_name in (MODEL_HYPERPARAMETERS_FILE_NAME, TRAIN_SET_METADATA_FILE_NAME):
+                if not os.path.exists(os.path.join(model_directory, file_name)):
+                    raise ValueError(f"Can't find '{file_name}' at {model_directory}.")
+            return
+
+        trained_model_artifacts_path = os.path.join(model_directory, MODEL_WEIGHTS_FILE_NAME)
         """Make sure the model's saved artifacts either contain:
 
         1. pytorch_model.bin or model.safetensors (with an index file if split into shards) -> LLMs trained in full,
@@ -238,6 +255,10 @@ class HuggingFaceHub(BaseModelUpload):
     ) -> bool:
         """Create an empty repo on the HuggingFace Hub and upload trained model artifacts to that repo.
 
+        For LLMs, the repo has the format of the `transformers` or `peft` libraries, plus the Ludwig config. For other
+        models it has the files that `LudwigModel.load` needs, so a downloaded copy of the repo can be loaded. They
+        include the training set metadata, which holds values of the training data such as category names and vocabularies.
+
         Args:
             repo_id (`str`):
                 A namespace (user or an organization) and a repo name separated
@@ -275,6 +296,25 @@ class HuggingFaceHub(BaseModelUpload):
             repo_type=repo_type,
             exist_ok=True,
         )
+
+        model_directory = os.path.join(model_path, MODEL_FILE_NAME)
+        if not _has_weights_directory(model_directory):
+            upload_path_model: CommitInfo = self.api.upload_folder(
+                folder_path=model_directory,
+                repo_id=repo_id,
+                repo_type=repo_type,
+                commit_message=commit_message,
+                commit_description=commit_description,
+                # Leaves out the training checkpoints and logs.
+                allow_patterns=[
+                    MODEL_WEIGHTS_SAFETENSORS_FILE_NAME,
+                    MODEL_WEIGHTS_FILE_NAME,
+                    MODEL_HYPERPARAMETERS_FILE_NAME,
+                    TRAIN_SET_METADATA_FILE_NAME,
+                ],
+            )
+            logger.info(f"Model uploaded to `{upload_path_model}` with repository name `{repo_id}`")
+            return bool(upload_path_model)
 
         # Upload all artifacts in model weights folder
         commit_message_weights: str | None = f"{commit_message} (weights)" if commit_message else commit_message
