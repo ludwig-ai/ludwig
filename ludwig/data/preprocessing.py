@@ -178,6 +178,7 @@ class DataFormatPreprocessor:
         backend,
         callbacks,
         required_columns=(),
+        random_seed=default_random_seed,
     ):
         raise NotImplementedError
 
@@ -249,6 +250,7 @@ class FileBasedPreprocessor(DataFormatPreprocessor):
         backend,
         callbacks,
         required_columns=(),
+        random_seed=default_random_seed,
     ):
         dataset_df = self._read_fn(dataset, backend.df_engine.df_lib)
         training_set_metadata[SRC] = dataset
@@ -259,6 +261,7 @@ class FileBasedPreprocessor(DataFormatPreprocessor):
             preprocessing_params,
             mode="prediction",
             required_columns=required_columns,
+            random_seed=random_seed,
             metadata=training_set_metadata,
             backend=backend,
             callbacks=callbacks,
@@ -355,6 +358,7 @@ class DictPreprocessor(DataFormatPreprocessor):
         backend,
         callbacks,
         required_columns=(),
+        random_seed=default_random_seed,
     ):
         dataset, training_set_metadata = build_dataset(
             config,
@@ -363,6 +367,7 @@ class DictPreprocessor(DataFormatPreprocessor):
             preprocessing_params,
             mode="prediction",
             required_columns=required_columns,
+            random_seed=random_seed,
             metadata=training_set_metadata,
             backend=backend,
             callbacks=callbacks,
@@ -417,6 +422,7 @@ class DataFramePreprocessor(DataFormatPreprocessor):
         backend,
         callbacks,
         required_columns=(),
+        random_seed=default_random_seed,
     ):
         if isinstance(dataset, pd.DataFrame):
             dataset = backend.df_engine.from_pandas(dataset)
@@ -428,6 +434,7 @@ class DataFramePreprocessor(DataFormatPreprocessor):
             preprocessing_params,
             mode="prediction",
             required_columns=required_columns,
+            random_seed=random_seed,
             metadata=training_set_metadata,
             backend=backend,
             callbacks=callbacks,
@@ -474,6 +481,7 @@ class HDF5Preprocessor(DataFormatPreprocessor):
         backend,
         callbacks,
         required_columns=(),
+        random_seed=default_random_seed,
     ):
         hdf5_fp = dataset
         dataset = load_hdf5(dataset, preprocessing_params, backend, split_data=False, shuffle_training=False)
@@ -615,13 +623,10 @@ def build_dataset(
     # NOTE: Must be kept consistent with config sanitization in schema/model_types/base.py.
     dataset_df = sanitize_column_names(dataset_df)
 
-    required_columns = [column for column in required_columns if column in dataset_df.columns]
-    if required_columns:
-        dataset_df = dataset_df.dropna(subset=required_columns)
-
-    if mode == "training":
-        sample_ratio = global_preprocessing_parameters["sample_ratio"]
-        sample_size = global_preprocessing_parameters["sample_size"]
+    # For predictions, the parameters are only set if the splits of training have to be reproduced.
+    sample_ratio = global_preprocessing_parameters.get("sample_ratio", 1.0)
+    sample_size = global_preprocessing_parameters.get("sample_size")
+    if sample_ratio < 1.0 or sample_size:
         dataset_df = _get_sampled_dataset_df(dataset_df, df_engine, sample_ratio, sample_size, random_seed)
 
     # If persisting DataFrames in memory is enabled, we want to do this after
@@ -772,14 +777,23 @@ def build_dataset(
                         proc_cols[proc_column], lambda x: x.reshape(-1)
                     )
 
+        # The split depends on the order of the rows, and joining columns with different rows can change it. To get the
+        # splits of training, the rows have to be dropped here, as training does, and not earlier.
+        presence_cols = {
+            f"{column}_presence": dataset_df[column].dropna()
+            for column in required_columns
+            if column in dataset_df.columns
+        }
+        columns_without_missing_values += list(presence_cols)
+
         # Implements an outer join of proc_cols
-        dataset = backend.df_engine.df_like(dataset_df, proc_cols)
+        dataset = backend.df_engine.df_like(dataset_df, {**proc_cols, **presence_cols})
 
         # At this point, there should be no missing values left in the dataframe, unless
         # the DROP_ROW preprocessing option was selected, in which case we need to drop those
         # rows.
         len_dataset_before_drop_rows = len(dataset)
-        dataset = dataset.dropna(subset=columns_without_missing_values)
+        dataset = dataset.dropna(subset=columns_without_missing_values).drop(columns=list(presence_cols))
         len_dataset_after_drop_rows = len(dataset)
 
         if len_dataset_before_drop_rows != len_dataset_after_drop_rows:
@@ -1791,7 +1805,17 @@ def preprocess_for_prediction(
     config_defaults = config_dict.get(DEFAULTS, {})
     for feature_type in config_defaults:
         preprocessing_params[feature_type] = config_defaults[feature_type].get(PREPROCESSING, {})
-    preprocessing_params[SPLIT] = config_dict.get(PREPROCESSING, {}).get(SPLIT, {})
+    split_params = config_dict.get(PREPROCESSING, {}).get(SPLIT, {})
+    # The full dataset is not split, so rows without a value in the column of the splitter must not be dropped. The column
+    # of a fixed split is still used, by prompts that retrieve samples.
+    needs_split_column = split != FULL or split_params.get("type") == "fixed"
+    preprocessing_params[SPLIT] = split_params if needs_split_column else {"type": "random"}
+    if split != FULL:
+        # Training sampled the dataset before splitting it. Without the same sample, the splits would have other rows, and
+        # the test split would contain training rows.
+        for parameter in ("sample_ratio", "sample_size"):
+            if parameter in config_dict.get(PREPROCESSING, {}):
+                preprocessing_params[parameter] = config_dict[PREPROCESSING][parameter]
 
     preprocessing_params = merge_dict(default_prediction_preprocessing_parameters, preprocessing_params)
 
@@ -1860,6 +1884,7 @@ def preprocess_for_prediction(
             # Training dropped the rows without a target before splitting. To get the same splits they have to be
             # dropped here too, even if the targets are not loaded.
             required_columns=[] if split == FULL else _get_columns_of_dropped_rows(config_dict["output_features"]),
+            random_seed=random_seed,
         )
         dataset, training_set_metadata, new_cache_fp = processed
         training_set_metadata = training_set_metadata.copy()

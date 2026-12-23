@@ -34,8 +34,11 @@ from ludwig.constants import (
     PROC_COLUMN,
     PROMPT,
     SPLIT,
+    TEST,
     TRAINER,
+    TRAINING,
     TYPE,
+    VALIDATION,
 )
 from ludwig.data.concatenate_datasets import concatenate_df
 from ludwig.data.preprocessing import handle_features_with_prompt_config, preprocess_for_prediction
@@ -1200,3 +1203,42 @@ def test_handle_features_with_prompt_config_multi_col(backend, ray_cluster_2cpu)
     assert col[0].startswith("You are a helpful chatbot. USER: Name this province: Canada, 1871.00 ASSISTANT:")
     assert col[1].startswith("You are a helpful chatbot. USER: Name this city: France, 1789.00 ASSISTANT:")
     assert col[2].startswith("You are a helpful chatbot. USER: Name this country: UK, 1057.00 ASSISTANT:")
+
+
+@pytest.mark.parametrize("sampling", [{"sample_ratio": 0.5}, {"sample_size": 100}])
+@pytest.mark.parametrize("split_type", ["random", "stratify"])
+def test_predict_split_of_sampled_dataset(sampling, split_type, tmpdir):
+    """The splits of a prediction have the rows that they had in training if training used a part of the dataset."""
+    num_rows = 200
+    df = pd.DataFrame({"x": np.arange(num_rows, dtype=float), "y": ["a", "b"] * (num_rows // 2)})
+    # Training drops the rows without a target after sampling.
+    df.loc[::10, "y"] = None
+    split = {"type": split_type, "probabilities": [0.6, 0.2, 0.2]}
+    if split_type == "stratify":
+        split["column"] = "y"
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "category", "preprocessing": {"missing_value_strategy": "drop_row"}}],
+        "preprocessing": {"split": split, **sampling},
+        "trainer": {"epochs": 1},
+    }
+    model = LudwigModel(config, backend="local")
+    preprocessed = model.preprocess(df, random_seed=7, skip_save_processed_input=True)
+
+    for split_name, expected in [
+        (TRAINING, preprocessed.training_set),
+        (VALIDATION, preprocessed.validation_set),
+        (TEST, preprocessed.test_set),
+    ]:
+        actual, _ = preprocess_for_prediction(
+            model.config_obj, df, preprocessed.training_set_metadata, split=split_name, backend=model.backend
+        )
+        x = next(column for column in expected.dataset if column.startswith("x"))
+        assert len(expected.dataset[x]) > 0
+        np.testing.assert_array_equal(np.sort(actual.dataset[x]), np.sort(expected.dataset[x]))
+
+    # All rows are predicted without a split.
+    full, _ = preprocess_for_prediction(
+        model.config_obj, df, preprocessed.training_set_metadata, include_outputs=False, backend=model.backend
+    )
+    assert full.size == num_rows
