@@ -92,6 +92,7 @@ from ludwig.utils.trainer_utils import (
     get_total_expected_checkpoints,
     get_total_steps,
     ProgressTracker,
+    round_down_to_divisor_of_effective_batch_size,
 )
 
 logger = logging.getLogger(__name__)
@@ -637,6 +638,9 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 best_batch_size = self.distributed.broadcast_object(best_batch_size)
 
                 if tune_for_training:
+                    best_batch_size = round_down_to_divisor_of_effective_batch_size(
+                        best_batch_size, self.effective_batch_size, self.distributed.size()
+                    )
                     # Update batch size / gradient accumulation before preparing the trainer.
                     self.config.batch_size = best_batch_size
                     self.config.update_batch_size_grad_accum(self.distributed.size())
