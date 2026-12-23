@@ -1,5 +1,6 @@
 from copy import deepcopy
 
+import pandas as pd
 import pytest
 import torch
 
@@ -13,7 +14,12 @@ from ludwig.constants import (
     LOGITS,
     TYPE,
 )
-from ludwig.features.image_feature import _ImagePreprocessing, ImageInputFeature, ImageOutputFeature
+from ludwig.features.image_feature import (
+    _ImagePreprocessing,
+    ImageFeatureMixin,
+    ImageInputFeature,
+    ImageOutputFeature,
+)
 from ludwig.schema.features.image_feature import ImageInputFeatureConfig, ImageOutputFeatureConfig
 from ludwig.schema.utils import load_config_with_kwargs
 from ludwig.utils.misc_utils import merge_dict
@@ -312,3 +318,16 @@ def test_image_preproc_module_class_map(height, width):
 
     assert res.shape == torch.Size((2, height, width))
     assert torch.all(res.ge(0)) and torch.all(res.le(7))
+
+
+@pytest.mark.parametrize("infer_num_channels,num_channels,is_converted", [(True, 3, True), (False, 1, False)])
+def test_number_of_channels(infer_num_channels: bool, num_channels: int, is_converted: bool):
+    # Most images have 3 channels, but the first one has 1.
+    images = pd.Series([torch.rand(channels, 8, 8) for channels in (1, 3, 3, 3)])
+    config = ImageInputFeatureConfig.from_dict(
+        {"name": "image", "type": "image", "preprocessing": {"infer_image_num_channels": infer_num_channels}}
+    )
+    parameters = ImageFeatureMixin._finalize_preprocessing_parameters(
+        config.preprocessing.to_dict(), config.encoder.type, images
+    )
+    assert parameters[3:5] == (num_channels, is_converted)

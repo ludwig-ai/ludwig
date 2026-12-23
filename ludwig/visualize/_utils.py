@@ -63,7 +63,9 @@ def _convert_ground_truth(ground_truth, feature_metadata, ground_truth_apply_idx
     """Converts non-np.array representation to be np.array."""
     if "str2idx" in feature_metadata:
         # categorical output feature as binary
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
         # convert category index to binary representation
         ground_truth = ground_truth == positive_label
@@ -81,6 +83,31 @@ def _convert_ground_truth(ground_truth, feature_metadata, ground_truth_apply_idx
 
     # convert to 0/1 representation and return
     return ground_truth.astype(int), positive_label
+
+
+class _LowercaseLabels(dict):
+    """Indices of lowercase labels, which can also be looked up with labels that have capital letters."""
+
+    def __missing__(self, label: str) -> int:
+        lowercase_label = label.strip().lower()
+        if lowercase_label not in self:
+            raise KeyError(label)
+        return self[lowercase_label]
+
+
+def _get_label_indices(feature_metadata: dict) -> dict[str, int]:
+    """Returns the indices of the labels in the ground truth, which is not preprocessed.
+
+    Args:
+        feature_metadata: Metadata of an output feature with labels.
+
+    Example:
+        >>> _get_label_indices({"str2idx": {"red": 0}, "preprocessing": {"lowercase": True}})["Red"]
+        0
+    """
+    if feature_metadata.get("preprocessing", {}).get("lowercase", False):
+        return _LowercaseLabels(feature_metadata["str2idx"])
+    return feature_metadata["str2idx"]
 
 
 def _vectorize_ground_truth(

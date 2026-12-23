@@ -994,7 +994,9 @@ class ImageFeatureMixin(FeaturePreprocessingMixin):
             num_channels = preprocessing_parameters[NUM_CHANNELS]
         else:
             user_specified_num_channels = False
-            if preprocessing_parameters[INFER_IMAGE_DIMENSIONS]:
+            if preprocessing_parameters[INFER_IMAGE_DIMENSIONS] and preprocessing_parameters.get(
+                "infer_image_num_channels", True
+            ):
                 user_specified_num_channels = True
                 num_channels = ImageFeatureMixin._infer_number_of_channels(sample)
             elif len(sample) > 0:

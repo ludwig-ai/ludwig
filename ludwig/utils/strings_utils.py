@@ -466,6 +466,7 @@ def create_vocabulary_single_token(
     num_most_frequent: int | None = None,
     processor: DataFrameEngine = PANDAS,
     unknown_symbol: str = UNKNOWN_SYMBOL,
+    lowercase: bool = False,
 ):
     """Computes a vocabulary over the provided data frame.
 
@@ -480,6 +481,7 @@ def create_vocabulary_single_token(
         num_most_frequent: Upper limit on vocabulary size.
         unknown_symbol: String representation for the UNKNOWN symbol.
         processor: Which processor to use to process data.
+        lowercase: Whether to convert the values to lowercase.
 
     Returns:
         Tuple of:
@@ -487,7 +489,11 @@ def create_vocabulary_single_token(
             str2idx: Map of symbol to index.
             str2freq: Map of symbol to frequency.
     """
-    processed_counts = data.str.strip().value_counts(sort=True)
+    symbols = data.str.strip()
+    if lowercase:
+        # Missing values were replaced with the unknown symbol, which has to stay the same.
+        symbols = symbols.str.lower().replace(unknown_symbol.lower(), unknown_symbol)
+    processed_counts = symbols.value_counts(sort=True)
     processed_counts = processor.compute(processed_counts)
     full_vocab = processed_counts.index.tolist()
     # Only add unknown symbol if num most frequent tokens is less than total number of unique tokens

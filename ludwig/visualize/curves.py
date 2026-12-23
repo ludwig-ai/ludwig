@@ -32,6 +32,7 @@ from ludwig.visualize._utils import (
     _convert_ground_truth,
     _extract_ground_truth_values,
     _get_cols_from_predictions,
+    _get_label_indices,
     _PROBABILITIES_SUFFIX,
     _vectorize_ground_truth,
     convert_to_list,
@@ -359,7 +360,7 @@ def calibration_1_vs_all_cli(
         ground_truth, output_feature_proc_name or output_feature_name, ground_truth_split, split_file
     )
     feature_metadata = metadata[output_feature_name]
-    ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+    ground_truth = _vectorize_ground_truth(ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx)
 
     col = f"{output_feature_name}{_PROBABILITIES_SUFFIX}"
     probabilities_per_model = _get_cols_from_predictions(probabilities, [col], metadata)
@@ -407,7 +408,9 @@ def calibration_1_vs_all(
     feature_metadata = metadata[output_feature_name]
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     probs = probabilities_per_model
     model_names_list = convert_to_list(model_names)
@@ -560,7 +563,9 @@ def calibration_multiclass(
     if not isinstance(ground_truth, np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
         feature_metadata = metadata[output_feature_name]
-        ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2idx"], ground_truth_apply_idx)
+        ground_truth = _vectorize_ground_truth(
+            ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
+        )
 
     probs = probabilities_per_model
     model_names_list = convert_to_list(model_names)
