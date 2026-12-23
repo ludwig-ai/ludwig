@@ -205,6 +205,9 @@ def _load_peft_config(pretrained_adapter_weights: str):
     if config_dict.get("peft_type") == "ADALORA" and not config_dict.get("total_step"):
         config_dict["total_step"] = 10000
 
+    # Ludwig used to save AdaLoRA adapters without it.
+    config_dict["task_type"] = config_dict.get("task_type") or "CAUSAL_LM"
+
     return PeftConfig.from_peft_type(**config_dict)
 
 

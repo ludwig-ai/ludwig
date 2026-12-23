@@ -1229,7 +1229,9 @@ def test_load_pretrained_adapter_weights(adapter):
     assert config_obj.output_features[0].preprocessing.max_sequence_length is None
 
 
-def _finetune_lora(tmpdir, csv_filename, adapter=None, **trainer_overrides) -> tuple[LudwigModel, str, pd.DataFrame]:
+def _finetune_lora(
+    tmpdir, csv_filename, adapter=None, config_overrides=None, **trainer_overrides
+) -> tuple[LudwigModel, str, pd.DataFrame]:
     input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
     output_features = [text_feature(name="output")]
     dataset = generate_data(input_features, output_features, filename=csv_filename, num_examples=25)
@@ -1242,6 +1244,7 @@ def _finetune_lora(tmpdir, csv_filename, adapter=None, **trainer_overrides) -> t
         TRAINER: {TYPE: "finetune", BATCH_SIZE: 4, EPOCHS: 1, "learning_rate": 0.01, **trainer_overrides},
         ADAPTER: {TYPE: "lora", **(adapter or {})},
         BACKEND: LOCAL_BACKEND,
+        **(config_overrides or {}),
     }
     model = LudwigModel(config)
     output_directory = model.train(dataset=dataset, output_directory=str(tmpdir)).output_directory
@@ -1587,3 +1590,27 @@ def test_llm_used_tokens(tmpdir):
         "5": 207,
         "6": 0,
     }
+
+
+@pytest.mark.llm
+def test_loaded_model_uses_the_same_adapter_of_several(tmpdir, csv_filename):
+    """The saved config is sorted by name, so the first adapter used to be another one after loading."""
+    adapters = {"adapters": {"second": {TYPE: "lora"}, "first": {TYPE: "lora"}}}
+    trained, model_directory, _ = _finetune_lora(
+        tmpdir, csv_filename, config_overrides={ADAPTER: None, "adapters": adapters}
+    )
+
+    loaded = LudwigModel.load(model_directory, backend=LOCAL_BACKEND)
+
+    assert trained.model.model.active_adapter == loaded.model.model.active_adapter == "second"
+
+
+@pytest.mark.llm
+def test_finetune_from_a_local_adalora_adapter(tmpdir, csv_filename):
+    """Its config used to be saved without a task type, which loading it needs."""
+    _, model_directory, _ = _finetune_lora(tmpdir.mkdir("first"), csv_filename, {TYPE: "adalora"})
+    adapter = {TYPE: "adalora", PRETRAINED_ADAPTER_WEIGHTS: os.path.join(model_directory, MODEL_WEIGHTS_FILE_NAME)}
+
+    continued, _, _ = _finetune_lora(tmpdir.mkdir("second"), csv_filename, adapter)
+
+    assert continued.model.model.peft_config["default"].task_type == "CAUSAL_LM"

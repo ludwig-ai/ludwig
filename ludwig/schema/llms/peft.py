@@ -581,7 +581,7 @@ class AdaloraConfig(LoraConfig):
         description="The allocated rank for each weight matrix by RankAllocator.",
     )
 
-    def to_config(self, **kwargs) -> "PeftConfig":
+    def to_config(self, task_type: str | None = None, **kwargs) -> "PeftConfig":
         from peft import AdaLoraConfig as _AdaLoraConfig
 
         return _AdaLoraConfig(
@@ -599,6 +599,7 @@ class AdaloraConfig(LoraConfig):
             orth_reg_weight=self.orth_reg_weight,
             total_step=self.total_step,
             rank_pattern=self.rank_pattern,
+            task_type=task_type,
         )
 
     @classmethod
