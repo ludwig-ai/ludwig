@@ -247,6 +247,10 @@ class LLM(BaseModel):
             logger.info("==================================================")
 
             self._adapter_initialized = True
+        elif self._adapter_initialized and hasattr(self.model, "peft_config"):
+            # PEFT loads a saved adapter frozen, and preparing a quantized model freezes every parameter.
+            # Activating an adapter makes its parameters trainable.
+            self.model.set_adapter(self.model.active_adapter)
 
     def prepare_for_training(self):
         """Prepare the model for training by setting up quantization and adapters.
@@ -790,9 +794,11 @@ class LLM(BaseModel):
 
                 if isinstance(self.model, PeftModel):
                     # Unwrap and reload PeftModel
-                    self.model = self.model.base_model
+                    self.model = self.model.unload()
 
                 self.model = PeftModel.from_pretrained(self.model, weights_save_path)
+                # Training this model further must continue with its adapter, not wrap it in a new one.
+                self._adapter_initialized = True
             else:
                 # Weights were already merged (merge_and_unload was done before save),
                 # so load as a regular pretrained model.
@@ -825,7 +831,7 @@ class LLM(BaseModel):
 
         if isinstance(self.model, PeftModel):
             # Already wrapped (e.g. resuming from an in-memory init); peel back to the base.
-            self.model = self.model.base_model
+            self.model = self.model.unload()
 
         first_name = names[0]
         first_adapter_dir = os.path.join(weights_save_path, first_name)
@@ -843,6 +849,7 @@ class LLM(BaseModel):
 
         active = adapters_cfg.active or names[0]
         self.model.set_adapter(active)
+        self._adapter_initialized = True
         logger.info("Reloaded adapters: %s (active=%s)", names, active)
 
     def get_args(self):

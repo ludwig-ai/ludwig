@@ -1229,6 +1229,81 @@ def test_load_pretrained_adapter_weights(adapter):
     assert config_obj.output_features[0].preprocessing.max_sequence_length is None
 
 
+def _finetune_lora(tmpdir, csv_filename, adapter=None, **trainer_overrides) -> tuple[LudwigModel, str, pd.DataFrame]:
+    input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
+    output_features = [text_feature(name="output")]
+    dataset = generate_data(input_features, output_features, filename=csv_filename, num_examples=25)
+    dataset = pd.read_csv(dataset) if isinstance(dataset, str) else dataset
+    config = {
+        MODEL_TYPE: MODEL_LLM,
+        BASE_MODEL: TEST_MODEL_NAME,
+        INPUT_FEATURES: input_features,
+        OUTPUT_FEATURES: output_features,
+        TRAINER: {TYPE: "finetune", BATCH_SIZE: 4, EPOCHS: 1, "learning_rate": 0.01, **trainer_overrides},
+        ADAPTER: {TYPE: "lora", **(adapter or {})},
+        BACKEND: LOCAL_BACKEND,
+    }
+    model = LudwigModel(config)
+    output_directory = model.train(dataset=dataset, output_directory=str(tmpdir)).output_directory
+    return model, os.path.join(output_directory, MODEL_FILE_NAME), dataset
+
+
+def _get_lora_weights(model: LudwigModel) -> dict[str, torch.Tensor]:
+    return {
+        name: weight.detach().cpu().clone() for name, weight in model.model.model.named_parameters() if "lora_" in name
+    }
+
+
+@pytest.mark.llm
+def test_training_a_loaded_model_continues_with_its_adapter(tmpdir, csv_filename):
+    """Creating a trainer for a loaded model used to wrap it in a new, untrained adapter."""
+    trained, model_directory, dataset = _finetune_lora(tmpdir, csv_filename)
+    trained_weights = _get_lora_weights(trained)
+
+    loaded = LudwigModel.load(model_directory, backend=LOCAL_BACKEND)
+    loaded.model.prepare_for_training()
+
+    loaded_weights = _get_lora_weights(loaded)
+    assert loaded_weights.keys() == trained_weights.keys()
+    assert all(torch.equal(loaded_weights[name], weight) for name, weight in trained_weights.items())
+    assert all(weight.requires_grad == ("lora_" in name) for name, weight in loaded.model.model.named_parameters())
+
+    loaded.train_online(dataset)
+    assert any(not torch.equal(weight, trained_weights[name]) for name, weight in _get_lora_weights(loaded).items())
+
+
+@pytest.mark.llm
+def test_loading_weights_into_a_trained_model_restores_its_adapter(tmpdir, csv_filename):
+    trained, model_directory, _ = _finetune_lora(tmpdir, csv_filename)
+    trained_weights = _get_lora_weights(trained)
+    with torch.no_grad():
+        for name, weight in trained.model.model.named_parameters():
+            if "lora_" in name:
+                weight.zero_()
+
+    trained.model.load(model_directory)
+
+    loaded_weights = _get_lora_weights(trained)
+    assert loaded_weights.keys() == trained_weights.keys()
+    assert all(torch.equal(loaded_weights[name], weight) for name, weight in trained_weights.items())
+
+
+@pytest.mark.llm
+def test_finetune_from_a_local_pretrained_adapter(tmpdir, csv_filename):
+    """Local directories used to be rejected, and a pretrained adapter was loaded frozen, so training it failed."""
+    trained, model_directory, _ = _finetune_lora(tmpdir.mkdir("first"), csv_filename)
+    trained_weights = _get_lora_weights(trained)
+    adapter = {PRETRAINED_ADAPTER_WEIGHTS: os.path.join(model_directory, MODEL_WEIGHTS_FILE_NAME)}
+
+    continued, _, _ = _finetune_lora(tmpdir.mkdir("second"), csv_filename, adapter, learning_rate=1e-6)
+
+    continued_weights = _get_lora_weights(continued)
+    assert any(not torch.equal(continued_weights[name], weight) for name, weight in trained_weights.items())
+    # The learning rate is tiny, so the weights stay near where the first training left them.
+    for name, weight in trained_weights.items():
+        assert torch.allclose(continued_weights[name], weight, atol=1e-3), name
+
+
 def _compare_models(model_1: torch.nn.Module, model_2: torch.nn.Module) -> bool:
     # For a full explanation of this 8-bit workaround, see https://github.com/ludwig-ai/ludwig/pull/3606
 
