@@ -38,6 +38,7 @@ from unittest.mock import patch
 import pytest
 import torch
 import torch.distributed
+from sklearn.metrics import roc_auc_score
 from torchmetrics.utilities.exceptions import TorchMetricsUserError
 
 from ludwig.constants import IGNORE_INDEX_TOKEN_ID, LOGITS, PROBABILITIES
@@ -678,3 +679,13 @@ def test_anomaly_metrics_after_a_synchronization_between_processes(metric_cls):
     metric.update(torch.tensor([0.1, 0.9]), torch.tensor([0.0, 1.0]))
     metric.scores, metric.labels = torch.cat(metric.scores), torch.cat(metric.labels)
     assert metric.compute().item() == 1
+
+
+def test_anomaly_auroc_of_large_scores():
+    """Scores are squared distances, which have no upper limit."""
+    scores = torch.tensor([50.0, 60.0, 60.0, 70.0, 900.0, 1e6])
+    labels = torch.tensor([0, 0, 1, 0, 1, 1])
+    metric = metric_modules.AnomalyAUROCMetric()
+    metric.update(scores[:3], labels[:3])
+    metric.update(scores[3:], labels[3:])
+    assert metric.compute().item() == pytest.approx(roc_auc_score(labels, scores))

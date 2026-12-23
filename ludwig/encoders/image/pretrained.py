@@ -19,12 +19,20 @@ from ludwig.schema.encoders.image.pretrained import (
 logger = logging.getLogger(__name__)
 
 
+def _is_in_checkpoint(saved_weights_in_checkpoint: bool, model_name: str, architecture: dict | None) -> bool:
+    """Returns whether the weights are loaded later.
+
+    A config that is copied from a trained model says so as well, but not if another pretrained model was chosen since.
+    """
+    return saved_weights_in_checkpoint and (not architecture or architecture["model_name"] == model_name)
+
+
 def _get_config(
     config_cls, encoder_cls: type[ImageEncoder], model_name: str, use_pretrained: bool, architecture: dict | None
 ):
     """Returns the architecture of a model whose weights are loaded later, or that starts with random weights."""
-    if architecture:
-        return config_cls.from_dict(architecture)
+    if architecture and architecture["model_name"] == model_name:
+        return config_cls.from_dict(architecture["config"])
     if not use_pretrained:
         return config_cls()
     # The default configs are those of the default models, so loading one does not need the Hugging Face Hub. Only the
@@ -77,7 +85,9 @@ class CLIPImageEncoder(ImageEncoder):
 
         from transformers import CLIPVisionConfig, CLIPVisionModel
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not _is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
+        ):
             logger.info(f"Loading pretrained CLIP vision model: {pretrained_model_name_or_path}")
             self.model = CLIPVisionModel.from_pretrained(pretrained_model_name_or_path)
         else:
@@ -86,7 +96,10 @@ class CLIPImageEncoder(ImageEncoder):
                 _get_config(CLIPVisionConfig, type(self), pretrained_model_name_or_path, use_pretrained, architecture)
             )
 
-        self.architecture = self.model.config.to_diff_dict()
+        self.architecture = {
+            "model_name": pretrained_model_name_or_path,
+            "config": self.model.config.to_diff_dict(),
+        }
         self._output_dim = self.model.config.hidden_size
 
         for p in self.model.parameters():
@@ -137,7 +150,9 @@ class DINOv2ImageEncoder(ImageEncoder):
 
         from transformers import Dinov2Config, Dinov2Model
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not _is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
+        ):
             logger.info(f"Loading pretrained DINOv2 model: {pretrained_model_name_or_path}")
             self.model = Dinov2Model.from_pretrained(pretrained_model_name_or_path)
         else:
@@ -146,7 +161,10 @@ class DINOv2ImageEncoder(ImageEncoder):
                 _get_config(Dinov2Config, type(self), pretrained_model_name_or_path, use_pretrained, architecture)
             )
 
-        self.architecture = self.model.config.to_diff_dict()
+        self.architecture = {
+            "model_name": pretrained_model_name_or_path,
+            "config": self.model.config.to_diff_dict(),
+        }
         self._output_dim = self.model.config.hidden_size
 
         for p in self.model.parameters():
@@ -197,7 +215,9 @@ class SigLIPImageEncoder(ImageEncoder):
 
         from transformers import SiglipVisionConfig, SiglipVisionModel
 
-        if use_pretrained and not saved_weights_in_checkpoint:
+        if use_pretrained and not _is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
+        ):
             logger.info(f"Loading pretrained SigLIP vision model: {pretrained_model_name_or_path}")
             self.model = SiglipVisionModel.from_pretrained(pretrained_model_name_or_path)
         else:
@@ -206,7 +226,10 @@ class SigLIPImageEncoder(ImageEncoder):
                 _get_config(SiglipVisionConfig, type(self), pretrained_model_name_or_path, use_pretrained, architecture)
             )
 
-        self.architecture = self.model.config.to_diff_dict()
+        self.architecture = {
+            "model_name": pretrained_model_name_or_path,
+            "config": self.model.config.to_diff_dict(),
+        }
         self._output_dim = self.model.config.hidden_size
 
         for p in self.model.parameters():

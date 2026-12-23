@@ -32,7 +32,6 @@ from torchmetrics.classification import (
     MulticlassAccuracy,
     MulticlassAUROC,
 )
-from torchmetrics.functional.classification import binary_auroc
 from torchmetrics.functional.regression.r2 import _r2_score_compute, _r2_score_update
 from torchmetrics.metric import jit_distributed_available
 from torchmetrics.text import BLEUScore, CharErrorRate, WordErrorRate
@@ -821,7 +820,14 @@ class AnomalyAUROCMetric(_AnomalyScoresMetric):
         scores, labels = _select_labeled(scores, labels)
         if labels.unique().numel() < 2:
             return torch.tensor(float("nan"))
-        return binary_auroc(scores, labels.long())
+        # Only the order of the scores matters. The function of torchmetrics turns values above 1 into probabilities with a
+        # sigmoid first, after which all large scores are the same.
+        _, group, group_sizes = scores.cpu().unique(return_inverse=True, return_counts=True)
+        ranks = (group_sizes.cumsum(0) - (group_sizes - 1) / 2).double()[group]  # equal scores share their mean rank
+        is_anomaly = labels.cpu() == 1
+        num_anomalies, num_normal = is_anomaly.sum().double(), (~is_anomaly).sum().double()
+        num_ordered_pairs = ranks[is_anomaly].sum() - num_anomalies * (num_anomalies + 1) / 2
+        return (num_ordered_pairs / (num_anomalies * num_normal)).float()
 
 
 @register_metric(F1_MAX, [ANOMALY], MAXIMIZE, ANOMALY_SCORE)
@@ -856,6 +862,8 @@ class DeepSVDDMetric(_AnomalyScoresMetric):
         self.loss_function = create_loss(config)
 
     def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
+        if not is_not_anomaly(labels).any():
+            return torch.tensor(float("nan"))  # 0 would be the best possible loss
         return self.loss_function(scores, labels)
 
     @classmethod

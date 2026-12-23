@@ -611,7 +611,7 @@ class EntropicOpenSetLossConfig(BaseLossConfig):
         ),
     )
 
-    background_class: int = schema_utils.Integer(
+    background_class: int | None = schema_utils.NonNegativeInteger(
         default=None,
         allow_none=True,
         description=(
@@ -663,7 +663,7 @@ class ObjectosphereLossConfig(BaseLossConfig):
         ),
     )
 
-    background_class: int = schema_utils.Integer(
+    background_class: int | None = schema_utils.NonNegativeInteger(
         default=None,
         allow_none=True,
         description=(

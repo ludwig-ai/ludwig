@@ -1648,15 +1648,20 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         eval_metric: TrainerMetric = all_validation_metrics[validation_metric][-1]
         eval_metric_value = eval_metric[-1]
 
-        if eval_metric_value != eval_metric_value:
-            # Fallback to 0 if the validation metric value is a NaN.
-            # This is potentially relevant for small datasets like those used in testing where if there's only a
-            # single output label, some metrics like ROC may turn out to be NaN.
-            # However, we want to guarantee that the model will be saved at least once over a full
-            # training-checkpoint-eval-loop.
-            eval_metric_value = 0
+        worst_metric_value = get_initial_validation_value(validation_metric)
+        is_undefined = eval_metric_value != eval_metric_value
+        if is_undefined:
+            # NaN if the model diverged, or if the metric cannot be computed, such as ROC AUC with a single class. It is
+            # never better than a number. As long as there was no number, the latest model is kept, so that one is saved.
+            eval_metric_value = worst_metric_value
+            if self.is_coordinator():
+                logger.warning(
+                    f"The metric '{validation_metric}' of '{validation_output_feature_name}' is not a number on the "
+                    "validation set, so it cannot tell which model is the best."
+                )
+        is_only_choice = is_undefined and progress_tracker.best_eval_metric_value == worst_metric_value
 
-        if improved_fn(eval_metric_value, progress_tracker.best_eval_metric_value):
+        if is_only_choice or improved_fn(eval_metric_value, progress_tracker.best_eval_metric_value):
             previous_best_eval_metric_value = progress_tracker.best_eval_metric_value
 
             # Save the value, steps, epoch, and checkpoint number.
@@ -1670,7 +1675,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             progress_tracker.best_eval_validation_metrics = get_latest_metrics_dict(progress_tracker.validation_metrics)
             progress_tracker.best_eval_test_metrics = get_latest_metrics_dict(progress_tracker.test_metrics)
 
-            if self.is_coordinator():
+            if self.is_coordinator() and not is_undefined:
                 logger.info(
                     f"Evaluation validation metric: '{validation_output_feature_name}' '{validation_metric}' improved."
                 )

@@ -29,7 +29,7 @@ class PretrainedImageEncoderConfig(BaseEncoderConfig):
     architecture: dict | None = schema_utils.Dict(
         default=None,
         description=(
-            "The Hugging Face config of the vision model. It is saved with trained models, which can be loaded without "
+            "The name and the Hugging Face config of the vision model. It is saved with trained models, which can be loaded without "
             "the original one then."
         ),
         parameter_metadata=INTERNAL_ONLY,

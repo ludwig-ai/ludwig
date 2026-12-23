@@ -335,9 +335,14 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
         """
         normal_scores = anomaly_scores[labels != 1]
         if not len(normal_scores):
+            consequence = (
+                "The previous threshold is kept."
+                if self.decoder_obj.is_threshold_chosen
+                else "No example will be predicted to be an anomaly."
+            )
             logger.warning(
                 f"No threshold was chosen for the anomaly feature '{self.feature_name}', because all examples to choose "
-                "it from are labeled as anomalies. No example will be predicted to be one."
+                f"it from are labeled as anomalies. {consequence}"
             )
             return
         threshold = float(np.percentile(normal_scores, self._threshold_percentile))
@@ -404,18 +409,14 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
 
         # F1-max: best F1 over all thresholds.
         try:
-            from sklearn.metrics import f1_score as sk_f1
+            from sklearn.metrics import precision_recall_curve
 
-            best_f1 = 0.0
-            best_threshold = None
-            for t in np.unique(labeled_scores):
-                preds_t = (labeled_scores >= t).astype(int)
-                f1 = sk_f1(labeled_targets, preds_t, zero_division=0)
-                if f1 > best_f1:
-                    best_f1 = f1
-                    best_threshold = float(t)
-            overall_stats["f1_max"] = best_f1
-            overall_stats["f1_max_threshold"] = best_threshold
+            precision, recall, thresholds = precision_recall_curve(labeled_targets, labeled_scores)
+            # The last point of the curve has no threshold.
+            f1_scores = 2 * precision[:-1] * recall[:-1] / np.maximum(precision[:-1] + recall[:-1], 1e-12)
+            best = int(np.argmax(f1_scores))
+            overall_stats["f1_max"] = float(f1_scores[best])
+            overall_stats["f1_max_threshold"] = float(thresholds[best])
         except Exception as e:
             logger.warning(f"Could not compute F1-max: {e}")
 

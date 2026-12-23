@@ -295,11 +295,11 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
         for of_name, of_obj in self.output_features.items():
             all_of_metrics[of_name] = of_obj.get_metrics()
         combined_loss = get_scalar_from_ludwig_metric(self.eval_loss_metric)
-        if len(self.output_features) == 1:
-            of_name, of_obj = next(iter(self.output_features.items()))
-            if not isinstance(of_obj.eval_loss_metric, MeanMetric):
-                # The loss of all examples is not the mean of the losses of the batches.
-                combined_loss = of_obj.loss.weight * all_of_metrics[of_name][LOSS]
+        if any(not isinstance(of_obj.eval_loss_metric, MeanMetric) for of_obj in self.output_features.values()):
+            # The loss of all examples is not the mean of the losses of the batches.
+            combined_loss = sum(
+                of_obj.loss.weight * all_of_metrics[of_name][LOSS] for of_name, of_obj in self.output_features.items()
+            )
         all_of_metrics[COMBINED] = {
             LOSS: combined_loss + get_scalar_from_ludwig_metric(self.eval_additional_losses_metrics)
         }

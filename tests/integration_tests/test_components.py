@@ -17,6 +17,7 @@ from transformers import CLIPVisionConfig, CLIPVisionModel, SiglipVisionConfig, 
 from ludwig.api import LudwigModel
 from ludwig.error import ConfigValidationError
 from ludwig.schema.features.loss.loss import get_loss_feature_registry
+from ludwig.schema.model_config import ModelConfig
 
 pytestmark = pytest.mark.integration_tests_i
 
@@ -226,15 +227,17 @@ def test_drocc_penalizes_a_collapsed_model(tmp_path, anomaly_dataset):
     model = LudwigModel(_anomaly_config(loss={"type": "drocc"}), backend="local", logging_level=logging.ERROR)
     model.train(anomaly_dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
     output_feature = model.model.output_features.get("anomaly").train()
-    combiner_output = torch.randn(8, output_feature.input_size)
-    outputs = output_feature({"combiner_output": combiner_output}, {}, target=torch.zeros(8))
+    device = output_feature.decoder_obj.center.device
+    combiner_output = torch.randn(8, output_feature.input_size, device=device)
+    target = torch.zeros(8, device=device)
+    outputs = output_feature({"combiner_output": combiner_output}, {}, target=target)
     assert 0 <= outputs["perturbation_loss"].item() < 1
 
     with torch.no_grad():  # collapse: any input is mapped to the center
         output_feature.decoder_obj.center.zero_()
         for parameter in output_feature.fc_stack.parameters():
             parameter.zero_()
-    outputs = output_feature({"combiner_output": combiner_output}, {}, target=torch.zeros(8))
+    outputs = output_feature({"combiner_output": combiner_output}, {}, target=target)
     assert outputs["perturbation_loss"].item() == pytest.approx(1)
 
 
@@ -271,13 +274,13 @@ def test_online_training_chooses_an_anomaly_threshold(anomaly_dataset):
 
 
 @pytest.mark.parametrize(
-    "encoder, model_cls, config",
+    "encoder, model_cls, vision_config",
     [("clip", CLIPVisionModel, CLIPVisionConfig), ("siglip", SiglipVisionModel, SiglipVisionConfig)],
 )
-def test_pretrained_image_encoder_is_loaded_without_the_original_model(tmp_path, encoder, model_cls, config):
+def test_pretrained_image_encoder_is_loaded_without_the_original_model(tmp_path, encoder, model_cls, vision_config):
     pretrained = tmp_path / "pretrained"
     sizes = {"hidden_size": 16, "intermediate_size": 16, "num_hidden_layers": 1, "num_attention_heads": 2}
-    model_cls(config(**sizes, image_size=32, patch_size=16)).save_pretrained(pretrained)
+    model_cls(vision_config(**sizes, image_size=32, patch_size=16)).save_pretrained(pretrained)
     rows = []
     for index in range(20):
         path = str(tmp_path / f"{index}.png")
@@ -300,3 +303,50 @@ def test_pretrained_image_encoder_is_loaded_without_the_original_model(tmp_path,
     pretrained.rename(tmp_path / "moved")
     predictions, _ = LudwigModel.load(f"{results.output_directory}/model", backend="local").predict(dataset)
     pd.testing.assert_frame_equal(predictions, expected)
+
+    # The config of the trained model with another pretrained model uses the architecture and the weights of the other one.
+    other = model_cls(vision_config(**{**sizes, "hidden_size": 32}, image_size=32, patch_size=16))
+    other.save_pretrained(tmp_path / "other")
+    trained_config = model.config
+    encoder_config = trained_config["input_features"][0]["encoder"]
+    encoder_config["pretrained_model_name_or_path"] = str(tmp_path / "other")
+    encoder_config["saved_weights_in_checkpoint"] = True
+    encoder_obj = (
+        LudwigModel.create_model(ModelConfig.from_dict(trained_config)).input_features.get("image").encoder_obj
+    )
+    for name, weights in other.state_dict().items():
+        assert torch.equal(encoder_obj.model.state_dict()[name].cpu(), weights), name
+
+
+@pytest.mark.parametrize("has_normal_examples", [False, True])
+def test_validation_set_with_only_anomalies_does_not_select_the_first_model(
+    tmp_path, anomaly_dataset, has_normal_examples
+):
+    dataset = anomaly_dataset.copy()
+    is_validation = dataset["split"] == 1
+    dataset.loc[is_validation, "anomaly"] = 1
+    if has_normal_examples:
+        dataset.loc[dataset.index[is_validation][:5], "anomaly"] = 0
+    config = _anomaly_config()
+    config["trainer"].update({"epochs": 8, "early_stop": 2})
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    results = model.train(dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    validation_losses = results.train_stats["validation"]["anomaly"]["loss"]
+    assert np.isnan(validation_losses).all() == (not has_normal_examples)
+    if not has_normal_examples:
+        assert len(validation_losses) == 8
+
+
+def test_combined_loss_is_the_sum_of_the_losses_for_any_batch_size(tmp_path, anomaly_dataset):
+    config = _anomaly_config()
+    config["output_features"].append(
+        {"name": "y", "type": "number", "loss": {"type": "mean_squared_error", "weight": 2}}
+    )
+    config["trainer"]["epochs"] = 2
+    dataset = anomaly_dataset.assign(y=np.linspace(0, 1, len(anomaly_dataset)))
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    model.train(dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    for batch_size in (7, 600):
+        metrics, _, _ = model.evaluate(dataset, batch_size=batch_size)
+        expected = metrics["anomaly"]["loss"] + 2 * metrics["y"]["loss"]
+        assert metrics["combined"]["loss"] == pytest.approx(expected, rel=1e-5)

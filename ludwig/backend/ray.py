@@ -68,6 +68,7 @@ from ludwig.trainers.trainer import BaseTrainer, RemoteTrainer
 from ludwig.utils.data_utils import use_credentials
 from ludwig.utils.fs_utils import get_fs_and_path
 from ludwig.utils.misc_utils import get_from_registry
+from ludwig.utils.ray_data_utils import keep_order
 from ludwig.utils.system_utils import Resources
 from ludwig.utils.torch_utils import get_torch_device, initialize_pytorch
 from ludwig.utils.types import Series
@@ -782,7 +783,7 @@ class RayPredictor(BasePredictor):
                 num_cpus=num_cpus,
                 num_gpus=num_gpus,
             )
-            predictions = self.df_engine.from_ray_dataset(predictions)
+            predictions = self.df_engine.from_ray_dataset(keep_order(predictions))
 
         return predictions
 
@@ -922,10 +923,6 @@ class RayBackend(RemoteTrainingMixin, Backend):
 
     def initialize(self):
         initialize_ray()
-
-        # Predictions, labels and rows of the input belong together by their position. By default, Ray Data returns the
-        # batches in the order in which they are finished.
-        ray.data.DataContext.get_current().execution_options.preserve_order = True
 
         dask.config.set(scheduler=ray_dask_get)
         # Disable placement groups on dask

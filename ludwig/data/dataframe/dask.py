@@ -32,6 +32,7 @@ from ludwig.data.dataframe.base import DataFrameEngine
 from ludwig.utils.data_utils import get_pa_schema, get_parquet_filename, split_by_slices
 from ludwig.utils.dataframe_utils import set_index_name
 from ludwig.utils.fs_utils import get_fs_and_path
+from ludwig.utils.ray_data_utils import keep_order
 
 TMP_COLUMN = "__TMP_COLUMN__"
 
@@ -177,7 +178,7 @@ class DaskEngine(DataFrameEngine):
         with tensor_extension_casting(enable_tensor_extension_casting):
             ds = ray.data.from_dask(series)
             ds = ds.map_batches(map_fn, batch_format="pandas")
-            return ds.to_dask()
+            return keep_order(ds).to_dask()
 
     def apply_objects(self, df, apply_fn, meta=None):
         meta = meta if meta is not None else ("result", "object")
