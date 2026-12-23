@@ -5,7 +5,7 @@ from torch import Tensor
 from torchmetrics.metric import Metric
 
 from ludwig.constants import COMBINED, LOSS, NAME, TYPE
-from ludwig.modules.metric_registry import get_metric_names_for_type
+from ludwig.modules.metric_registry import get_metric_classes, get_metric_names_for_type
 from ludwig.types import FeatureConfigDict
 
 
@@ -114,12 +114,20 @@ def get_feature_to_metric_names_map(output_features: list[FeatureConfigDict]) ->
     return metrics_names
 
 
-def get_feature_to_metric_names_map_from_feature_collection(
-    output_features: "FeatureCollection",  # noqa
-) -> dict[str, list[str]]:
-    """Returns a dict of output_feature_name -> list of metric names."""
-    metrics_names = {
-        output_feature.name: get_metric_names_for_type(output_feature.type) for output_feature in output_features
-    }
-    metrics_names[COMBINED] = [LOSS]
-    return metrics_names
+def describe_available_metrics(feature_type: str, metric_name: str) -> str:
+    """Returns a hint for users who chose a metric that an output feature does not report.
+
+    Args:
+        feature_type: Type of the output feature.
+        metric_name: The metric that the user chose.
+
+    Example:
+        >>> describe_available_metrics("binary", "focal")
+        "`focal` is a loss function: use `loss` for the loss that the model is trained with. Metrics of `binary` ..."
+    """
+    metrics = ", ".join(f"`{name}`" for name in [LOSS, *get_metric_names_for_type(feature_type)])
+    hint = f"Metrics of `{feature_type}` output features: {metrics}."
+    metric_class = get_metric_classes(feature_type).get(metric_name)
+    if metric_class is not None and metric_class.is_loss:
+        return f"`{metric_name}` is a loss function: use `{LOSS}` for the loss that the model is trained with. {hint}"
+    return hint
