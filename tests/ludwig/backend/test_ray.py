@@ -1,4 +1,5 @@
 import copy
+import os
 from unittest.mock import patch
 
 import pytest
@@ -9,7 +10,7 @@ ray = pytest.importorskip("ray")
 from ray.train.torch import TorchConfig  # noqa
 
 from ludwig.backend import initialize_backend  # noqa
-from ludwig.backend.ray import get_trainer_kwargs  # noqa
+from ludwig.backend.ray import get_trainer_kwargs, init_ray_local  # noqa
 from ludwig.constants import AUTO, EXECUTOR, MAX_CONCURRENT_TRIALS, RAY  # noqa
 
 # Mark the entire module as distributed
@@ -113,3 +114,18 @@ def test_set_max_concurrent_trials(hyperopt_config_old, hyperopt_config_expected
     if hyperopt_config_old[EXECUTOR].get(MAX_CONCURRENT_TRIALS) == AUTO:
         hyperopt_config_old[EXECUTOR][MAX_CONCURRENT_TRIALS] = backend.max_concurrent_trials(hyperopt_config_old)
     assert hyperopt_config_old == hyperopt_config_expected
+
+
+@pytest.mark.parametrize("user_setting, expected", [(None, "false"), ("true", "true")])
+def test_local_ray_does_not_export_its_metrics(user_setting, expected, monkeypatch):
+    """The thread that exports them can crash the process when it exits."""
+    # Setting it first makes monkeypatch restore the variable that `init_ray_local` changes.
+    monkeypatch.setenv("RAY_enable_open_telemetry", user_setting or "")
+    if user_setting is None:
+        monkeypatch.delenv("RAY_enable_open_telemetry")
+
+    with patch("ludwig.backend.ray.ray.init") as ray_init:
+        init_ray_local()
+
+    ray_init.assert_called_once()
+    assert os.environ["RAY_enable_open_telemetry"] == expected  # noqa: SIM112 - the case matters to Ray
