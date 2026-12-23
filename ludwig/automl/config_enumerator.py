@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from ludwig.api_annotations import DeveloperAPI
-from ludwig.automl.search_space import _default_search_space, SearchSpace
+from ludwig.automl.search_space import _default_search_space, CombinerSpec, SearchSpace
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +116,35 @@ def get_valid_decoders(feature_type: str, search_space: SearchSpace | None = Non
 
 
 @DeveloperAPI
+def is_combiner_compatible(combiner_spec: CombinerSpec, input_features: list[FeatureSpec]) -> bool:
+    """Returns whether *combiner_spec*'s constraints hold for the given input features.
+
+    # Inputs
+    :param combiner_spec: (:class:`~ludwig.automl.search_space.CombinerSpec`) The combiner to check.
+    :param input_features: (list[FeatureSpec]) The input feature specifications.
+
+    # Return
+    :return: (bool) True when every constraint of the combiner is satisfied.
+
+    Example:
+        >>> spec = CombinerSpec(name="tabnet", constraints={"requires_all_tabular": True})
+        >>> is_combiner_compatible(spec, [FeatureSpec("review", "text")])
+        False
+    """
+    tabular_types = frozenset({"binary", "category", "number"})
+    sequential_types = frozenset({"sequence", "text", "timeseries"})
+    input_types = {feature.type for feature in input_features}
+
+    constraints = combiner_spec.constraints
+    if constraints.get("requires_all_tabular") and not input_types.issubset(tabular_types):
+        return False
+    exact_n_inputs = constraints.get("exact_n_inputs")
+    if exact_n_inputs is not None and len(input_features) != exact_n_inputs:
+        return False
+    return not constraints.get("requires_sequential") or bool(input_types & sequential_types)
+
+
+@DeveloperAPI
 def get_valid_combiners(
     input_features: list[FeatureSpec],
     search_space: SearchSpace | None = None,
@@ -139,28 +168,7 @@ def get_valid_combiners(
     :return: (list[str]) Compatible combiner names.
     """
     ss = search_space or _default_search_space()
-
-    _tabular = frozenset({"binary", "category", "number"})
-    _sequential = frozenset({"sequence", "text", "timeseries"})
-
-    input_types = {f.type for f in input_features}
-    n_inputs = len(input_features)
-    all_tabular = input_types.issubset(_tabular)
-    has_sequential = bool(input_types & _sequential)
-
-    valid: list[str] = []
-    for spec in ss.combiners.values():
-        c = spec.constraints
-        if c.get("requires_all_tabular") and not all_tabular:
-            continue
-        exact_n = c.get("exact_n_inputs")
-        if exact_n is not None and n_inputs != exact_n:
-            continue
-        if c.get("requires_sequential") and not has_sequential:
-            continue
-        valid.append(spec.name)
-
-    return valid
+    return [spec.name for spec in ss.combiners.values() if is_combiner_compatible(spec, input_features)]
 
 
 # ---------------------------------------------------------------------------

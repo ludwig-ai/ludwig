@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 import tempfile
 from typing import TYPE_CHECKING, Union
 
@@ -185,13 +186,17 @@ def to_device(
 
 
 def _load_peft_config(pretrained_adapter_weights: str):
-    """Load a PeftConfig, fixing known compatibility issues with newer PEFT versions."""
+    """Load the PeftConfig of a Hugging Face Hub repository or local directory, fixing known compatibility issues
+    with newer PEFT versions."""
     import json
 
     from huggingface_hub import hf_hub_download
     from peft import PeftConfig
 
-    config_file = hf_hub_download(pretrained_adapter_weights, "adapter_config.json")
+    if os.path.isdir(pretrained_adapter_weights):
+        config_file = os.path.join(pretrained_adapter_weights, "adapter_config.json")
+    else:
+        config_file = hf_hub_download(pretrained_adapter_weights, "adapter_config.json")
     with open(config_file) as f:
         config_dict = json.load(f)
 
@@ -199,6 +204,9 @@ def _load_peft_config(pretrained_adapter_weights: str):
     # configs may have total_step=None.
     if config_dict.get("peft_type") == "ADALORA" and not config_dict.get("total_step"):
         config_dict["total_step"] = 10000
+
+    # Ludwig used to save AdaLoRA adapters without it.
+    config_dict["task_type"] = config_dict.get("task_type") or "CAUSAL_LM"
 
     return PeftConfig.from_peft_type(**config_dict)
 
@@ -232,8 +240,11 @@ def initialize_adapter(model: PreTrainedModel, config_obj: "LLMModelConfig") -> 
 
             peft_config = _load_peft_config(config_obj.adapter.pretrained_adapter_weights)
 
+            # PEFT freezes a loaded adapter unless told otherwise. Only the "none" trainer leaves it as it is.
+            trainer_config = getattr(config_obj, "trainer", None)
+            is_trainable = trainer_config is None or trainer_config.type != "none"
             model = MODEL_TYPE_TO_PEFT_MODEL_MAPPING[peft_config.task_type].from_pretrained(
-                model, config_obj.adapter.pretrained_adapter_weights, config=peft_config
+                model, config_obj.adapter.pretrained_adapter_weights, config=peft_config, is_trainable=is_trainable
             )
         else:
             # Leave this import inline to support a minimal install of Ludwig

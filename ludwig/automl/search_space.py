@@ -166,7 +166,6 @@ _DEFAULT_ALL_COMBINERS: list[str] = [
     "transformer",
     "tabtransformer",
     "ft_transformer",
-    "tabpfn_v2",
     "project_aggregate",
     "comparator",
     "sequence",
@@ -179,12 +178,17 @@ _DEFAULT_ALL_COMBINERS: list[str] = [
 
 _DEFAULT_COMBINER_CONSTRAINTS: dict[str, dict] = {
     "tabnet": {"requires_all_tabular": True},
-    "tabpfn_v2": {"requires_all_tabular": True},
     "tabtransformer": {"requires_all_tabular": True},
     "ft_transformer": {"requires_all_tabular": True},
     "comparator": {"exact_n_inputs": 2},
     "sequence": {"requires_sequential": True},
     "sequence_concat": {"requires_sequential": True},
+}
+
+# Combiners that a user may select but that the default search never proposes. ``tabpfn_v2`` is only a linear
+# projection (it does not run TabPFN), so searching over it spends trials on a weaker ``concat``.
+EXPLICIT_ONLY_COMBINERS: dict[str, CombinerSpec] = {
+    "tabpfn_v2": CombinerSpec(name="tabpfn_v2", constraints={"requires_all_tabular": True}),
 }
 
 # Shared FC-layer hyperparam grid used by several combiners.
