@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from ludwig.utils.server_utils import deserialize_payload, NumpyJSONResponse, serialize_payload
+from ludwig.utils.server_utils import deserialize_payload, json_media_error, NumpyJSONResponse, serialize_payload
 
 
 def test_numpy_json_response():
@@ -43,3 +43,16 @@ def test_deserialize_payload_rejects_unknown_source_type():
     payload = json.dumps({"raw_data": json.dumps({"a": 1}), "source_type": "list", "ndarray_dtype": {}})
     with pytest.raises(ValueError, match='Unknown "source_type" found'):
         deserialize_payload(payload)
+
+
+@pytest.mark.parametrize(
+    "column, is_refused", [("my_photo", True), ("my.photo", True), ("my:photo", True), ("caption", False), (0, False)]
+)
+def test_json_media_error_compares_names_like_preprocessing(column, is_refused):
+    config = {
+        "input_features": [
+            {"name": "my_photo", "column": "my_photo", "type": "image"},
+            {"name": "caption", "column": "caption", "type": "text"},
+        ]
+    }
+    assert (json_media_error(config, [column]) is not None) == is_refused

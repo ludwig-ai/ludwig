@@ -214,7 +214,7 @@ class SequenceSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
             target: Tensor of shape [batch x sequence_length], where each element is integral between 0 and vocab_size.
         """
         target = target.long()
-        return self.loss_fn(preds[1:].view(-1, preds.size(-1)), target[1:].view(-1))
+        return self.loss_fn(preds.reshape(-1, preds.size(-1)), target.reshape(-1))
 
 
 @register_loss(NextTokenSoftmaxCrossEntropyLossConfig)
