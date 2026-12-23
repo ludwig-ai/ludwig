@@ -13,7 +13,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import time
 from datetime import date, datetime, UTC
 
 import numpy as np
@@ -21,7 +20,8 @@ from dateutil.parser import parse, ParserError
 
 from ludwig.api_annotations import DeveloperAPI
 
-SCALE_S = np.floor(np.log10(time.time()))
+# Numeric timestamps from this value on (the year 2286 in seconds) are not in seconds.
+MAX_TIMESTAMP_S = 1e10
 
 
 @DeveloperAPI
@@ -82,13 +82,10 @@ def convert_number_to_datetime(timestamp: float | int | str) -> datetime:
     except TypeError:
         raise ValueError(f"Provided value {timestamp} is not a valid numeric timestamp")
 
-    # Determine the unit of the timestamp
-    ts_scale = np.floor(np.log10(timestamp))
-
-    # `datetime.datetime.fromtimestamp` expects a timestamp in seconds. Rescale the timestamp if it is not in seconds.
-    if ts_scale > SCALE_S:
-        delta = ts_scale - SCALE_S
-        timestamp = timestamp / np.power(10, delta)
+    # `datetime.datetime.fromtimestamp` expects a timestamp in seconds. Larger values are in milliseconds, microseconds or
+    # nanoseconds, which are factors of 1000 apart.
+    while MAX_TIMESTAMP_S <= abs(timestamp) < np.inf:
+        timestamp /= 1000
 
     # Convert the timestamp to a datetime object. If it is not a valid timestamp, `ValueError` is raised.
     dt = datetime.fromtimestamp(timestamp, tz=UTC).replace(tzinfo=None)
