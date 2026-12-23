@@ -1133,5 +1133,16 @@ def initialize_ray():
 
 
 def init_ray_local():
+    """Starts a Ray cluster on this machine.
+
+    Example:
+        >>> init_ray_local()
+        >>> ray.is_initialized()
+        True
+    """
     logger.info("Initializing new Ray cluster...")
+    # Ray exports its internal metrics from a thread that still runs while the process exits. If it logs a message after
+    # the logger was destroyed, the process crashes with a segmentation fault although everything succeeded. Ray reads
+    # the variable when it starts, also in the processes that it starts.
+    os.environ.setdefault("RAY_enable_open_telemetry", "false")
     ray.init(ignore_reinit_error=True)
