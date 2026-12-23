@@ -16,6 +16,8 @@ from ludwig.constants import (
     MODEL_ECD,
     NAME,
     OUTPUT_FEATURES,
+    PREPROCESSING,
+    SPLIT,
     TIED,
 )
 from ludwig.error import ConfigValidationError
@@ -111,6 +113,11 @@ class ModelConfig(schema_utils.LudwigBaseConfig, ABC):
             output_feature[NAME] = get_sanitized_feature_name(output_feature[NAME])
             if output_feature.get(COLUMN):
                 output_feature[COLUMN] = get_sanitized_feature_name(output_feature[COLUMN])
+
+        # Sanitize the split column.
+        split_config = (config.get(PREPROCESSING) or {}).get(SPLIT)
+        if isinstance(split_config, dict) and split_config.get(COLUMN):
+            split_config[COLUMN] = get_sanitized_feature_name(split_config[COLUMN])
 
         # Sanitize tied feature names.
         for input_feature in config[INPUT_FEATURES]:

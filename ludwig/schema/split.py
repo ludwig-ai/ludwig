@@ -144,6 +144,40 @@ class HashSplitConfig(BaseSplitConfig):
 
 
 @DeveloperAPI
+@split_config_registry.register("group")
+class GroupSplitConfig(BaseSplitConfig):
+    """This Dataclass generates a schema for the group splitting config.
+
+    All the rows that share a value of `column` (e.g. a user, patient or document ID) go to the same split, which avoids
+    leaking information about a group from the training set into the validation and test sets.
+
+    Whole groups are assigned so that the number of rows in each split approaches `probabilities`; the fewer and the
+    more uneven the groups, the less exact the proportions. The assignment depends only on the group sizes and the
+    random seed. Use the `hash` split instead when each ID must keep its split as rows are added to the dataset.
+    """
+
+    type: str = schema_utils.ProtectedString(
+        "group",
+        description="Type of splitting to use during preprocessing.",
+    )
+
+    column: str = schema_utils.String(
+        default=None,
+        allow_none=True,
+        description="The column that identifies the groups. Rows with the same value never end up in different splits.",
+        parameter_metadata=PREPROCESSING_METADATA["column"],
+    )
+
+    probabilities: list = schema_utils.List(
+        list_type=float,
+        default=DEFAULT_PROBABILITIES,
+        description="Proportion of rows to assign to the train, validation, and test sets, approached as closely as "
+        "whole groups allow.",
+        parameter_metadata=PREPROCESSING_METADATA["split_probabilities"],
+    )
+
+
+@DeveloperAPI
 def get_split_conds():
     """Returns a JSON schema of conditionals to validate against optimizer types defined in
     `ludwig.modules.optimization_modules.optimizer_registry`."""
