@@ -265,7 +265,8 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
             of_obj.update_metrics(targets[of_name], predictions[of_name])
 
         eval_loss, additional_losses = self.eval_loss(targets, predictions)
-        self.eval_loss_metric.update(eval_loss)
+        # Batches count according to their size, as in the metrics of the output features.
+        self.eval_loss_metric.update(eval_loss, len(next(iter(targets.values()))))
         self.eval_additional_losses_metrics.update(additional_losses)
 
     @property

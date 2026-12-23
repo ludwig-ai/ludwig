@@ -13,6 +13,8 @@ from ludwig.utils.llm_utils import (
     generate_merged_ids,
     get_context_len,
     get_effective_generation_settings,
+    get_remote_code_arguments,
+    get_response_ids,
     has_padding_token,
     locate_targets,
     remove_left_padding,
@@ -186,9 +188,9 @@ def test_generate_merged_ids_attends_to_eos_when_pad_is_eos():
 
     merged_ids, attention_masks = generate_merged_ids(input_ids, target_ids, PAD_IS_EOS_TOKENIZER)
 
-    assert torch.equal(merged_ids[0, 3:], torch.tensor([1, 5, 2, 1, 6, 1, 9, 2]))
-    assert torch.equal(attention_masks[0], torch.tensor([0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]))
-    assert torch.equal(attention_masks[1], torch.ones(11, dtype=torch.int64))
+    assert torch.equal(merged_ids[0, 3:], torch.tensor([1, 5, 2, 1, 6, 9, 2]))
+    assert torch.equal(attention_masks[0], torch.tensor([0, 0, 0, 1, 1, 1, 1, 1, 1, 1]))
+    assert torch.equal(attention_masks[1], torch.ones(10, dtype=torch.int64))
 
 
 def test_generate_merged_ids_with_max_sequence_length(tokenizer, input_ids, target_ids):
@@ -331,3 +333,48 @@ def test_neftune_hook_with_noise_alpha_eval_mode():
     """Test that the NEFTuneHook is not applied when the module is in eval mode."""
     module_without_hook, module_with_hook = _setup_models_for_neftune()
     _forward_pass_and_assert_neftune_hook(module_without_hook, module_with_hook, mode="eval")
+
+
+def test_response_ids_have_no_bos_and_one_eos():
+    """OPT and Llama start every encoded text with BOS, and some tokenizers end it with EOS."""
+    same_bos_and_eos = SimpleNamespace(pad_token_id=1, bos_token_id=2, eos_token_id=2)
+    assert get_response_ids(torch.tensor([0, 1, 7, 8]), PAD_IS_ZERO_TOKENIZER).tolist() == [7, 8, 2]
+    assert get_response_ids(torch.tensor([0, 1, 7, 2]), PAD_IS_ZERO_TOKENIZER).tolist() == [7, 2]
+    assert get_response_ids(torch.tensor([1, 2, 7, 8]), same_bos_and_eos).tolist() == [7, 8, 2]
+    assert get_response_ids(torch.tensor([0, 0]), PAD_IS_ZERO_TOKENIZER).tolist() == [2]
+
+
+@pytest.mark.parametrize(
+    "generated, expected_ids, expected_targets",
+    [
+        ([7, 8], [7, 8, -1], [7, 8, -100]),  # stopped at the maximum length, before it could end the response
+        ([7, 9], [7, 9, -1], [7, 8, -100]),
+        ([7, 2], [7, 2, -1, -1], [7, 8, 2, -100]),
+        ([1, 7, 8, 2], [7, 8, 2, -1], [7, 8, 2, -100]),  # a model that was trained with BOS before the response
+    ],
+)
+def test_align_generated_ids_at_the_maximum_length_and_with_bos(generated, expected_ids, expected_targets):
+    ids, targets = align_generated_ids_with_targets(
+        torch.tensor([generated]), torch.tensor([[1, 7, 8]]), PAD_IS_ZERO_TOKENIZER
+    )
+    assert ids.tolist() == [expected_ids]
+    assert targets.tolist() == [expected_targets]
+
+
+@pytest.mark.parametrize(
+    "settings, mode",
+    [
+        ({"penalty_alpha": 0.1, "top_k": 2, "do_sample": False}, "contrastive search"),
+        ({"num_beams": 2, "num_beam_groups": 2, "diversity_penalty": 0.5}, "group beam search"),
+    ],
+)
+def test_decoding_with_remote_code_needs_permission(settings, mode):
+    config = GenerationConfig(**get_effective_generation_settings(settings))
+    assert get_remote_code_arguments(config, trust_remote_code=True) == {"trust_remote_code": True}
+    with pytest.raises(ValueError, match=f"select {mode}.*trust_remote_code: true"):
+        get_remote_code_arguments(config, trust_remote_code=False)
+
+
+@pytest.mark.parametrize("settings", [{}, {"num_beams": 2}, {"do_sample": True, "top_k": 5}])
+def test_decoding_without_remote_code(settings):
+    assert get_remote_code_arguments(GenerationConfig(**settings), trust_remote_code=False) == {}

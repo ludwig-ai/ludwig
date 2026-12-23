@@ -94,11 +94,35 @@ def pack_sequences(
             end = start + lengths[index]
             packed_ids[row, start:end] = input_ids[index]
             packed_targets[row, start:end] = target_ids[index]
+            packed_targets[row, start] = IGNORE_INDEX_TOKEN_ID  # what comes before belongs to another sequence
             position_ids[row, start:end] = torch.arange(lengths[index], device=device)
             start = end
 
     logger.debug(f"Packed {len(lengths)} sequences into {len(packs)} rows of {row_length} tokens.")
     return PackedSequences(packed_ids, packed_targets, position_ids)
+
+
+def unpack_sequences(packed: torch.Tensor, position_ids: torch.Tensor, padding_value: int) -> torch.Tensor:
+    """Puts each sequence of packed rows into a row of its own.
+
+    Args:
+        packed: [num_packs, length] values of the tokens.
+        position_ids: [num_packs, length] position ids of the packed sequences.
+        padding_value: Value after the end of the shorter sequences.
+
+    Returns:
+        [num_sequences, longest sequence] values. Every padding token of the packed rows is a sequence too.
+
+    Example:
+        >>> unpack_sequences(torch.tensor([[5, 6, 7]]), torch.tensor([[0, 1, 0]]), padding_value=-100)
+        tensor([[   5,    6],
+                [   7, -100]])
+    """
+    is_start = position_ids.flatten() == 0
+    lengths = torch.bincount(is_start.cumsum(0) - 1).tolist()
+    return torch.nn.utils.rnn.pad_sequence(
+        packed.flatten().split(lengths), batch_first=True, padding_value=padding_value
+    )
 
 
 def keeps_packed_sequences_apart(

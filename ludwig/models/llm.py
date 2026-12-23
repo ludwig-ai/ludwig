@@ -12,6 +12,7 @@ from transformers import AutoConfig, GenerationConfig
 
 from ludwig.accounting.used_tokens import get_used_tokens_for_llm
 from ludwig.constants import (
+    IGNORE_INDEX_TOKEN_ID,
     LLM_ADAPTER_TRAINER_TYPES,
     LOGITS,
     MODEL_LLM,
@@ -36,6 +37,9 @@ from ludwig.utils.llm_utils import (
     generate_merged_ids_packed,
     get_context_len,
     get_effective_generation_settings,
+    get_generated_responses,
+    get_remote_code_arguments,
+    get_response_ids,
     initialize_adapter,
     load_pretrained_from_config,
     locate_targets,
@@ -45,7 +49,7 @@ from ludwig.utils.llm_utils import (
 )
 from ludwig.utils.logging_utils import log_once
 from ludwig.utils.output_feature_utils import set_output_feature_tensor
-from ludwig.utils.sequence_packing import keeps_packed_sequences_apart
+from ludwig.utils.sequence_packing import keeps_packed_sequences_apart, unpack_sequences
 from ludwig.utils.tokenizers import HFTokenizer
 from ludwig.utils.torch_utils import reg_loss
 
@@ -157,6 +161,8 @@ class LLM(BaseModel):
         self.model_inputs = None
         # The tokens of `model_inputs` that belong to a target, at the same positions, and -100 everywhere else.
         self.model_targets = None
+        # The position ids of `model_inputs` if several sequences are packed into each row.
+        self.packed_position_ids = None
 
         # ================ Outputs ================
         self.output_feature_type = self.config_obj.output_features[0].type
@@ -208,6 +214,11 @@ class LLM(BaseModel):
             yield
         finally:
             self._set_generation_config(original_generation_config_dict)
+
+    @property
+    def generation_settings(self) -> dict[str, Any]:
+        """The current generation settings, including those that have no effect with the others."""
+        return dict(self._generation_settings)
 
     def _set_generation_config(self, new_generation_config_dict: dict[str, Any]):
         self._generation_settings = new_generation_config_dict
@@ -403,9 +414,11 @@ class LLM(BaseModel):
             )
             self.model_inputs, self.model_targets = packed.input_ids, packed.target_ids
             self.attention_masks = None
+            self.packed_position_ids = packed.position_ids
             # Transformers only looks for several sequences per row if there is neither a mask nor a cache.
             model_kwargs = {"position_ids": packed.position_ids, "use_cache": False}
         else:
+            self.packed_position_ids = None
             self.model_inputs, self.attention_masks = generate_merged_ids(
                 input_ids, target_ids, self.tokenizer, self.global_max_sequence_length
             )
@@ -502,6 +515,7 @@ class LLM(BaseModel):
                     "generation_config": self.generation,
                     "return_dict_in_generate": True,
                     "output_scores": True,
+                    **get_remote_code_arguments(self.generation, self.config_obj.trust_remote_code),
                 }
                 if logits_processor is not None:
                     generate_kwargs["logits_processor"] = logits_processor
@@ -627,8 +641,16 @@ class LLM(BaseModel):
             generated_ids, target_ids = align_generated_ids_with_targets(
                 predictions[of_name][PREDICTIONS], targets[of_name], self.tokenizer
             )
+            # The texts are compared as a whole, also what goes on after the end of the expected response.
+            expected_responses = [get_response_ids(target, self.tokenizer) for target in targets[of_name]]
+            generated_responses = get_generated_responses(predictions[of_name][PREDICTIONS], self.tokenizer)
             of_obj.update_metrics(
-                target_ids, {PREDICTIONS: generated_ids}, self.tokenizer, set(of_obj.metric_names) - compares_logits
+                target_ids,
+                {PREDICTIONS: generated_ids},
+                self.tokenizer,
+                set(of_obj.metric_names) - compares_logits,
+                self.tokenizer.batch_decode(expected_responses, skip_special_tokens=True),
+                self.tokenizer.batch_decode(generated_responses, skip_special_tokens=True),
             )
             self._update_next_token_metrics(next_token_predictions, of_name, compares_logits)
 
@@ -653,13 +675,30 @@ class LLM(BaseModel):
 
         shifting = {name for name in metric_names if of_obj.get_metric_function(name).shifts_targets}
         of_obj.update_metrics(target_ids, predictions[of_name], self.tokenizer, shifting)
-        of_obj.update_metrics(next_target_ids, predictions[of_name], self.tokenizer, metric_names - shifting)
+        remaining = metric_names - shifting
+        if self.packed_position_ids is not None:
+            # Some of these metrics are about whole sequences, not about rows.
+            comparing_tokens = {name for name in remaining if get_metric_tensor_input(name) != LOGITS}
+            sequence_targets = unpack_sequences(next_target_ids, self.packed_position_ids, IGNORE_INDEX_TOKEN_ID)
+            sequence_predictions = unpack_sequences(
+                predictions[of_name][PREDICTIONS], self.packed_position_ids, IGNORE_INDEX_TOKEN_ID
+            )
+            has_target = (sequence_targets != IGNORE_INDEX_TOKEN_ID).any(dim=1)
+            of_obj.update_metrics(
+                sequence_targets[has_target],
+                {PREDICTIONS: sequence_predictions[has_target]},
+                self.tokenizer,
+                comparing_tokens,
+            )
+            remaining -= comparing_tokens
+        of_obj.update_metrics(next_target_ids, predictions[of_name], self.tokenizer, remaining)
 
-        loss = of_obj.eval_loss(
-            target_ids if of_obj.eval_loss_metric.shifts_targets else next_target_ids, predictions[of_name]
-        )
+        loss_targets = target_ids if of_obj.eval_loss_metric.shifts_targets else next_target_ids
+        loss = of_obj.eval_loss(loss_targets, predictions[of_name])
+        weight = of_obj.eval_loss_metric.get_weight(predictions[of_name][LOGITS], loss_targets)
         self.eval_loss_metric = self.eval_loss_metric.to(loss.device)
-        self.eval_loss_metric.update(of_obj.loss.weight * loss)
+        if weight > 0:  # without any target, the loss is not a number
+            self.eval_loss_metric.update(of_obj.loss.weight * loss, weight.to(loss.device))
 
     def _update_without_loss(self, device: torch.device) -> None:
         # HACK(geoffrey): we need a non-empty loss, so we just fill it with zeros
@@ -998,9 +1037,10 @@ class LLM(BaseModel):
         self.discard_starting_weights()
         if not self._is_base_model_modified:
             return
-        # A second copy may not fit in the memory of the device. Quantized models cannot be moved, but are small.
+        # A second copy may not fit in the memory of the device. Quantized models cannot be moved, but are small, and
+        # those that are spread over several devices have to stay there.
         device = next(self.model.parameters()).device
-        is_movable = not self.config_obj.quantization
+        is_movable = not self.config_obj.quantization and self._device_map is None
         if is_movable:
             self.model.to("cpu")
         starting_model = copy.deepcopy(self.model)
@@ -1026,7 +1066,7 @@ class LLM(BaseModel):
         elif self._starting_weights_path is None:
             shutil.rmtree(path, ignore_errors=True)  # of another model that was saved here before
             return
-        elif os.path.abspath(self._starting_weights_path) != os.path.abspath(path):
+        elif not os.path.isdir(path) or not os.path.samefile(self._starting_weights_path, path):
             shutil.rmtree(path, ignore_errors=True)
             shutil.copytree(self._starting_weights_path, path)
         self._starting_weights_path = path
@@ -1047,10 +1087,23 @@ class LLM(BaseModel):
             >>> starting_model = llm.load_starting_model()
             >>> logits = starting_model(input_ids).logits
         """
-        device = next(self.model.parameters()).device
+        starting_model = self._read_starting_model()
+        quantization = self.config_obj.quantization
+        if quantization and quantization.backend == "bitsandbytes":
+            return starting_model  # it was placed when it was loaded
+        if self._device_map is None:
+            return starting_model.to(next(self.model.parameters()).device)
+        if getattr(starting_model, "hf_device_map", None):
+            return starting_model
+
+        from accelerate import dispatch_model
+
+        return dispatch_model(starting_model, device_map=self._device_map)
+
+    def _read_starting_model(self) -> torch.nn.Module:
+        """Returns the model that training started from, on whatever device it is."""
         if self._starting_model is not None:
-            starting_model = self._starting_model.module
-            return starting_model if self.config_obj.quantization else starting_model.to(device)
+            return self._starting_model.module
         starting_model = load_pretrained_from_config(
             self.config_obj, model_config=self.model_config, weights_save_path=self._starting_weights_path
         )
@@ -1059,22 +1112,40 @@ class LLM(BaseModel):
             from ludwig.utils.quantization import prepare_qat_model
 
             starting_model = prepare_qat_model(starting_model, quantization.mode)
-        if not quantization or quantization.backend == "torchao":  # bitsandbytes places models when it loads them
-            starting_model = starting_model.to(device)
         return starting_model
+
+    @property
+    def _device_map(self) -> dict[str, Any] | None:
+        """The device of each part of the model, or None if all of it is on the same one."""
+        device_map = getattr(self.model, "hf_device_map", None)
+        return device_map if device_map and len(set(device_map.values())) > 1 else None
 
     @property
     def has_starting_weights(self) -> bool:
         """Whether training started from other weights than those of the base model, and they are available."""
         return self._starting_model is not None or self._starting_weights_path is not None
 
-    def restore_starting_weights(self) -> None:
-        """Puts the saved starting weights under the adapter, in place, to resume its training.
+    def restore_starting_weights(self, save_path: str) -> bool:
+        """Prepares a model to load a checkpoint, by putting the starting weights that were saved with it in place.
 
-        Checkpoints only hold the weights that are trained.
+        Checkpoints only hold the weights that are trained, so an adapter needs the weights under it.
+
+        Args:
+            save_path: Directory of the model that the checkpoint belongs to.
+
+        Returns:
+            Whether the directory has starting weights.
+
+        Example:
+            >>> llm.restore_starting_weights("results/run/model")
+            True
         """
+        if not self.find_starting_weights(save_path):
+            return False
+        if not self.has_adapter:  # the checkpoint replaces all weights
+            return True
         layers = dict(self.model.get_base_model().named_modules())
-        for name, starting_parameter in self.load_starting_model().named_parameters():
+        for name, starting_parameter in self._read_starting_model().named_parameters():
             layer_name, _, parameter_name = name.rpartition(".")
             layer = layers[layer_name]
             # Layers with an adapter hold the original one.
@@ -1086,6 +1157,7 @@ class LLM(BaseModel):
             else:  # quantized parameters hold more than their data, and are always frozen
                 setattr(layer, parameter_name, starting_parameter.requires_grad_(False))
         self.mark_base_model_as_modified()
+        return True
 
     def get_args(self):
         """Returns init arguments for constructing this model."""

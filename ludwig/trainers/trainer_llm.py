@@ -465,10 +465,9 @@ class FineTuneTrainer(Trainer):
 
     def _prepare_starting_weights(self, save_path: str | None) -> None:
         """Keeps the weights that training starts from, or restores them to resume a run that kept them."""
-        if self.resume and save_path and self.model.find_starting_weights(save_path):
-            if self.model.has_adapter:
-                self.model.restore_starting_weights()
-        elif self.keeps_starting_weights:
+        if self.resume and save_path and self.model.restore_starting_weights(save_path):
+            return
+        if self.keeps_starting_weights:
             is_saving = self.is_coordinator() and not (self.skip_save_model and self.skip_save_progress)
             self.model.prepare_starting_weights(save_path if is_saving else None)
         else:

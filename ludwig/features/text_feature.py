@@ -328,6 +328,8 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
         predictions: dict[str, Tensor],
         tokenizer: PreTrainedTokenizer | None = None,
         metric_names: Collection[str] | None = None,
+        decoded_targets: list[str] | None = None,
+        decoded_predictions: list[str] | None = None,
     ) -> None:
         """Updates metrics with the given targets and predictions.
 
@@ -339,10 +341,17 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
             predictions: Dict of tensors returned by predictions().
             tokenizer: Tokenizer to decode the targets and predictions with.
             metric_names: Metrics to update. By default all of them.
+            decoded_targets: Texts of the targets. By default, they are decoded from the targets.
+            decoded_predictions: Texts of the predictions. By default, they are decoded from the predicted tokens that
+                have a target.
         """
         if metric_names is None:
             metric_names = self._metric_functions
-        if tokenizer is not None and any(get_metric_tensor_input(name) == RESPONSE for name in metric_names):
+        if (
+            decoded_targets is None
+            and tokenizer is not None
+            and any(get_metric_tensor_input(name) == RESPONSE for name in metric_names)
+        ):
             # Decode the targets and predictions to compute response-based metrics using the initialized tokenizer.
             decoded_targets, decoded_predictions = get_decoded_targets_and_predictions(targets, predictions, tokenizer)
 

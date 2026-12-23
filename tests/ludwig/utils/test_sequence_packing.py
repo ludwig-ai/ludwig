@@ -4,7 +4,7 @@ import pytest
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from ludwig.utils.sequence_packing import keeps_packed_sequences_apart, pack_sequences
+from ludwig.utils.sequence_packing import keeps_packed_sequences_apart, pack_sequences, unpack_sequences
 
 
 def _pack(lengths, max_length, **kwargs):
@@ -17,7 +17,7 @@ def test_rows_are_as_long_as_the_fullest_one():
     packed = _pack([3, 2, 1], max_length=100, pad_token_id=9)
 
     assert packed.input_ids.tolist() == [[10, 10, 10, 20, 20, 30]]
-    assert packed.target_ids.tolist() == [[11, 11, 11, 21, 21, 31]]
+    assert packed.target_ids.tolist() == [[-100, 11, 11, -100, 21, -100]]
     assert packed.position_ids.tolist() == [[0, 1, 2, 0, 1, 0]]
 
 
@@ -25,7 +25,7 @@ def test_sequences_that_do_not_fit_start_a_new_row():
     packed = _pack([2, 5], max_length=6, pad_token_id=9)
 
     assert packed.input_ids.tolist() == [[20, 20, 20, 20, 20], [10, 10, 9, 9, 9]]
-    assert packed.target_ids[1].tolist() == [11, 11, -100, -100, -100]
+    assert packed.target_ids[1].tolist() == [-100, 11, -100, -100, -100]
 
 
 def test_limits_the_sequences_per_row():
@@ -80,3 +80,10 @@ def test_detects_models_that_mix_sequences():
 def test_refuses_a_sequence_that_is_too_long():
     with pytest.raises(ValueError, match="Cannot pack a sequence of 7 tokens into rows of at most 6 tokens"):
         _pack([7], max_length=6)
+
+
+def test_unpack_sequences():
+    packed = _pack([2, 5], max_length=6, pad_token_id=9)
+    unpacked = unpack_sequences(packed.input_ids, packed.position_ids, padding_value=0)
+    padding = [[9, 0, 0, 0, 0]] * 3
+    assert unpacked.tolist() == [[20, 20, 20, 20, 20], [10, 10, 0, 0, 0], *padding]

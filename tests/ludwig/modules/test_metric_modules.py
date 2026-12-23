@@ -625,3 +625,31 @@ def test_token_metrics_skip_masked_targets():
 
     assert token_accuracy.compute() == 0.75
     assert sequence_accuracy.compute() == 0.5  # the last sequence has no target at all
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 5])
+def test_token_metrics_do_not_depend_on_the_batch_size(batch_size):
+    torch.manual_seed(0)
+    logits = torch.randn(5, 6, 8)
+    target = torch.randint(0, 8, (5, 6))
+    for row, num_ignored in enumerate([5, 1, 0, 3, 6]):  # the last row has no target
+        target[row, :num_ignored] = -100
+    preds = logits.argmax(dim=-1)
+    is_target = target != -100
+    has_next_target = is_target[:, 1:]
+    next_loss = torch.nn.functional.cross_entropy(logits[:, :-1].flatten(0, 1), target[:, 1:].flatten())
+    assert has_next_target.any()
+
+    token_accuracy = metric_modules.TokenAccuracyMetric()
+    sequence_accuracy = metric_modules.SequenceAccuracyMetric()
+    next_token_perplexity = metric_modules.NextTokenPerplexityMetric()
+    for start in range(0, 5, batch_size):
+        batch = slice(start, start + batch_size)
+        token_accuracy.update(preds[batch], target[batch])
+        sequence_accuracy.update(preds[batch], target[batch])
+        next_token_perplexity.update(logits[batch], target[batch])
+
+    is_right = (preds == target) | ~is_target
+    assert torch.isclose(token_accuracy.compute(), (preds == target)[is_target].float().mean())
+    assert torch.isclose(sequence_accuracy.compute(), is_right[:4].all(dim=1).float().mean())
+    assert next_token_perplexity.compute().item() == pytest.approx(next_loss.exp().item(), rel=1e-5)

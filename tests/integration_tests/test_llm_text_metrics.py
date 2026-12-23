@@ -17,7 +17,10 @@ from tokenizers.pre_tokenizers import WhitespaceSplit
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from ludwig.api import LudwigModel
+from ludwig.constants import MAXIMIZE, RESPONSE, TEXT
 from ludwig.models.llm import LLM
+from ludwig.modules.metric_modules import LudwigMetric
+from ludwig.modules.metric_registry import get_metric_feature_type_registry, get_metric_registry, register_metric
 
 pytestmark = pytest.mark.integration_tests_i
 
@@ -76,7 +79,7 @@ def _train(base_model_path: str, tmp_path, loss: str = "next_token_softmax_cross
             "learning_rate": 0.01,
             "learning_rate_scheduler": {"warmup_fraction": 0.0},
             "batch_size": 4,
-            "eval_batch_size": 10,
+            "eval_batch_size": 4,  # the last batch is smaller, but must not count more
             **trainer_overrides,
         },
         "backend": {"type": "local"},
@@ -167,3 +170,43 @@ def test_packing_trains_the_same_model(tmp_path, base_model_path, monkeypatch):
     assert shapes and all(num_rows < num_examples for num_rows, num_examples in shapes)
     for weight, packed_weight in zip(model.model.model.parameters(), packed_model.model.model.parameters()):
         assert torch.allclose(weight, packed_weight, atol=1e-4)
+
+
+def test_packing_reports_the_same_training_metrics(tmp_path, base_model_path):
+    """Several sequences share a row, but each one counts for the sequence accuracy."""
+    overrides = {"epochs": 8, "should_shuffle": False}
+    _, _, padded = _train(base_model_path, tmp_path / "padded", **overrides)
+    _, _, packed = _train(base_model_path, tmp_path / "packed", packing=True, **overrides)
+
+    metrics = padded.train_stats.training["answer"]
+    assert max(metrics["sequence_accuracy"]) > 0
+    for name in ("loss", "token_accuracy", "sequence_accuracy", "perplexity", "next_token_perplexity"):
+        assert packed.train_stats.training["answer"][name] == pytest.approx(metrics[name], rel=0.02), name
+
+
+def test_metrics_of_texts_get_the_whole_response(tmp_path, base_model_path, monkeypatch):
+    """The generated text goes on where the expected one ends, and both can be decoded."""
+    texts = []
+
+    @register_metric("recorded_text", [TEXT], MAXIMIZE, RESPONSE)
+    class RecordedText(LudwigMetric):
+        def __init__(self, **kwargs):
+            super().__init__()
+
+        def update(self, preds, target):
+            texts.extend(zip(target, preds))
+
+        def compute(self):
+            return torch.tensor(0.0)
+
+    try:
+        model, dataset, _ = _train(base_model_path, tmp_path, epochs=1)
+        texts.clear()
+        _, predictions, _ = model.evaluate(dataset, split="test", collect_predictions=True)
+    finally:
+        get_metric_registry().pop("recorded_text")
+        get_metric_feature_type_registry()[TEXT].pop("recorded_text")
+
+    assert [target for target, _ in texts] == [answer for _, answer in TEST_ROWS]
+    assert [text for _, text in texts] == [" ".join(filter(None, row)) for row in predictions["answer_predictions"]]
+    assert any(len(text) > len(target) for target, text in texts)

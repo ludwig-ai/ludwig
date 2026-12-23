@@ -76,6 +76,7 @@ from ludwig.globals import (
 )
 from ludwig.models.base import BaseModel
 from ludwig.models.calibrator import Calibrator
+from ludwig.models.llm import LLM
 from ludwig.models.predictor import (
     calculate_overall_stats,
     print_evaluation_stats,
@@ -101,7 +102,7 @@ from ludwig.utils.dataset_utils import generate_dataset_statistics
 from ludwig.utils.defaults import default_random_seed
 from ludwig.utils.fs_utils import makedirs, path_exists, upload_output_directory
 from ludwig.utils.heuristics import get_auto_learning_rate
-from ludwig.utils.llm_utils import create_text_streamer, TextStreamer
+from ludwig.utils.llm_utils import create_text_streamer, get_remote_code_arguments, TextStreamer
 from ludwig.utils.misc_utils import (
     get_file_names,
     get_from_registry,
@@ -902,6 +903,7 @@ class LudwigModel:
                     input_ids=input_ids[i].unsqueeze(0),
                     attention_mask=attention_mask[i].unsqueeze(0),
                     generation_config=self.model.generation,
+                    **get_remote_code_arguments(self.model.generation, self.config_obj.trust_remote_code),
                     streamer=streamer,
                 )
                 logger.debug("----------------------")
@@ -932,6 +934,7 @@ class LudwigModel:
                 input_ids=input_ids,
                 attention_mask=attention_mask,
                 generation_config=self.model.generation,
+                **get_remote_code_arguments(self.model.generation, self.config_obj.trust_remote_code),
             )
 
     def predict(
@@ -1699,9 +1702,13 @@ class LudwigModel:
                     model=self.model,
                     config=self.config_obj.trainer,
                 ) as trainer:
+                    if isinstance(self.model, LLM):
+                        self.model.restore_starting_weights(model_dir)
                     checkpoint = trainer.create_checkpoint_handle()
                     training_checkpoints_path = os.path.join(model_dir, TRAINING_CHECKPOINTS_DIR_PATH)
                     trainer.resume_weights_and_optimizer(training_checkpoints_path, checkpoint)
+                    if isinstance(self.model, LLM) and not self.model.has_adapter:
+                        self.model.mark_base_model_as_modified()
             else:
                 self.model.load(model_dir)
 

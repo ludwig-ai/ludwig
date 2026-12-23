@@ -26,6 +26,7 @@ from functools import cached_property
 
 import numpy as np
 import torch
+from transformers import GenerationConfig
 
 from ludwig.constants import (
     COMBINED,
@@ -46,7 +47,13 @@ from ludwig.trainers.registry import register_llm_trainer
 from ludwig.trainers.trainer_llm import FineTuneTrainer, MAX_EVALUATION_EXAMPLES
 from ludwig.types import FeatureConfigDict
 from ludwig.utils.batch_size_tuner import BatchSizeEvaluator, LLMFinetuneTrainerBatchSizeEvaluator
-from ludwig.utils.llm_utils import generate_merged_ids, locate_targets, remove_left_padding
+from ludwig.utils.llm_utils import (
+    generate_merged_ids,
+    get_effective_generation_settings,
+    get_remote_code_arguments,
+    locate_targets,
+    remove_left_padding,
+)
 from ludwig.utils.preference_data import get_preference_features
 from ludwig.utils.torch_utils import reg_loss
 from ludwig.utils.trainer_utils import append_metrics
@@ -804,11 +811,12 @@ class GRPOTrainer(AlignmentTrainer):
         llm = self.model
         tokenizer = llm.tokenizer
         hf_model = llm.model
-        generation_config = copy.deepcopy(llm.generation)
-        generation_config.do_sample = True
-        generation_config.num_return_sequences = self.num_generations
-        if not generation_config.temperature:
-            generation_config.temperature = 1.0
+        # Not `llm.generation`, which has no sampling settings if the config asks for greedy decoding.
+        settings = llm.generation_settings
+        settings.update(do_sample=True, num_return_sequences=self.num_generations)
+        settings["temperature"] = settings.get("temperature") or 1.0
+        generation_config = GenerationConfig(**get_effective_generation_settings(settings))
+        generation_config.pad_token_id = llm.generation.pad_token_id
         if generation_config.temperature < 0.5 and not self._warned_low_temperature:
             # Ludwig's default generation temperature (0.1) suits inference, but GRPO learns from differences between
             # the completions of a group: near-greedy samples barely differ, so their rewards and advantages are ~0.
@@ -832,6 +840,7 @@ class GRPOTrainer(AlignmentTrainer):
                         input_ids=prompt_no_padding,
                         attention_mask=torch.ones_like(prompt_no_padding),
                         generation_config=generation_config,
+                        **get_remote_code_arguments(generation_config, llm.config_obj.trust_remote_code),
                     )
                     new_tokens = sequences[:, prompt_no_padding.shape[1] :]
                     # Normalize like generate_merged_ids treats targets, so the labels line up with the merged ids.

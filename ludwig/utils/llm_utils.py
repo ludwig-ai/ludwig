@@ -15,7 +15,7 @@ try:
     from bitsandbytes.nn.modules import Embedding as BnbEmbedding
 except ImportError:
     BnbEmbedding = None
-from transformers import AutoModelForCausalLM, TextStreamer
+from transformers import AutoModelForCausalLM, GenerationConfig, TextStreamer
 
 from ludwig.constants import IGNORE_INDEX_TOKEN_ID, PREDICTIONS
 from ludwig.schema.trainer import LLMTrainerConfig
@@ -507,6 +507,33 @@ def create_attention_mask(input_ids: torch.Tensor, tokenizer: PreTrainedTokenize
     return attention_mask
 
 
+def get_response_ids(target_ids: torch.Tensor, tokenizer: PreTrainedTokenizer) -> torch.Tensor:
+    """Returns the tokens of an encoded target as a model has to generate them after a prompt.
+
+    Tokenizers like those of Llama start every text with a BOS token. A response continues the text of its prompt, so it
+    has none. If the BOS token is also the EOS token, as for OPT, it would even end the response before it starts.
+
+    Args:
+        target_ids: [length] token ids of the target, possibly with left padding.
+        tokenizer: Tokenizer of the model.
+
+    Returns:
+        [response length] token ids, with exactly one EOS token at the end.
+
+    Example:
+        >>> get_response_ids(torch.tensor([0, 1, 7, 8]), tokenizer)  # padding is 0, BOS is 1, EOS is 2
+        tensor([7, 8, 2])
+    """
+    if tokenizer.pad_token_id is not None:
+        is_token = target_ids != tokenizer.pad_token_id
+        target_ids = target_ids[is_token.int().argmax() :] if is_token.any() else target_ids[:0]
+    if len(target_ids) and target_ids[0] == tokenizer.bos_token_id:
+        target_ids = target_ids[1:]
+    if len(target_ids) and target_ids[-1] == tokenizer.eos_token_id:
+        target_ids = target_ids[:-1]
+    return torch.cat([target_ids, target_ids.new_tensor([tokenizer.eos_token_id])])
+
+
 def locate_targets(
     merged_ids: torch.Tensor,
     input_ids: Sequence[torch.Tensor],
@@ -536,7 +563,7 @@ def locate_targets(
     located = torch.full_like(merged_ids, IGNORE_INDEX_TOKEN_ID)
     for row, (prompt, target) in enumerate(zip(input_ids, target_ids)):
         prompt_length = remove_left_padding(prompt, tokenizer).shape[1]
-        row_length = prompt_length + remove_left_padding(target, tokenizer).shape[1] + 1  # + EOS
+        row_length = prompt_length + get_response_ids(target, tokenizer).shape[0]
         if max_sequence_length:
             row_length = min(row_length, max_sequence_length)
         start = merged_length - row_length + prompt_length
@@ -569,16 +596,13 @@ def generate_merged_ids(
     merged_input_and_targets = []
     lengths = []
 
-    eos_tensor = torch.tensor([tokenizer.eos_token_id]).to(target_ids[0].device)
-
     # Merge input_ids and target_ids by concatenating them together.
     # We remove the left padding from both input_ids and target_ids before concatenating them.
     for input_id_sample, target_id_sample in zip(input_ids, target_ids):
         input_id_sample_no_padding = remove_left_padding(input_id_sample, tokenizer)[0]
-        target_id_sample_no_padding = remove_left_padding(target_id_sample, tokenizer)[0]
-        target_id_sample_no_padding = torch.cat((target_id_sample_no_padding, eos_tensor), dim=-1)
+        response_ids = get_response_ids(target_id_sample, tokenizer)
 
-        merged_sample_ids = torch.cat((input_id_sample_no_padding, target_id_sample_no_padding), dim=-1)
+        merged_sample_ids = torch.cat((input_id_sample_no_padding, response_ids), dim=-1)
         # If the merged tensor is longer than the maximum sequence length, we truncate it.
         if max_sequence_length and merged_sample_ids.shape[0] > max_sequence_length:
             merged_sample_ids = merged_sample_ids[:max_sequence_length]
@@ -644,13 +668,37 @@ def shift_targets_to_logits(target_ids: torch.Tensor) -> torch.Tensor:
     return F.pad(target_ids[:, 1:], (0, 1), value=IGNORE_INDEX_TOKEN_ID)
 
 
+def get_generated_responses(generated_ids: torch.Tensor, tokenizer: PreTrainedTokenizer) -> list[torch.Tensor]:
+    """Returns the tokens that the model generated for each prompt, up to the EOS token.
+
+    Args:
+        generated_ids: [batch, max_new_tokens] generated token ids, padded on the right.
+        tokenizer: Tokenizer of the model.
+
+    Returns:
+        One tensor per prompt. It has no EOS token if generation stopped at the maximum length.
+
+    Example:
+        >>> get_generated_responses(torch.tensor([[7, 2, 0], [7, 8, 9]]), tokenizer)  # EOS is 2
+        [tensor([7, 2]), tensor([7, 8, 9])]
+    """
+    responses = []
+    for row in generated_ids:
+        # Models that were trained with a BOS token before each response generate it.
+        if tokenizer.bos_token_id != tokenizer.eos_token_id and row[0] == tokenizer.bos_token_id:
+            row = row[1:]
+        eos_positions = torch.where(row == tokenizer.eos_token_id)[0]
+        responses.append(row[: eos_positions[0] + 1] if len(eos_positions) else row)
+    return responses
+
+
 def align_generated_ids_with_targets(
     generated_ids: torch.Tensor, target_ids: torch.Tensor, tokenizer: PreTrainedTokenizer
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Aligns generated responses with the expected ones, so that they can be compared token by token.
 
-    Generated responses start at position 0, while the expected ones are padded on the left. The model has to end its
-    response where the expected one ends, so the EOS token is compared too.
+    The model has to end its response where the expected one ends, so the EOS token is compared too, unless the maximum
+    length left no room for it.
 
     Args:
         generated_ids: [batch, max_new_tokens] generated token ids, padded on the right.
@@ -665,19 +713,20 @@ def align_generated_ids_with_targets(
         >>> align_generated_ids_with_targets(torch.tensor([[7, 2]]), torch.tensor([[0, 7]]), tokenizer)  # EOS is 2
         (tensor([[7, 2, -1]]), tensor([[   7,    2, -100]]))
     """
-    eos = target_ids.new_tensor([tokenizer.eos_token_id])
-    responses = [torch.cat([remove_left_padding(row, tokenizer)[0], eos]) for row in target_ids]
+    aligned_ids, aligned_targets = [], []
+    for generated, target in zip(get_generated_responses(generated_ids, tokenizer), target_ids):
+        expected = get_response_ids(target, tokenizer)
+        has_reached_max_length = len(generated) == 0 or generated[-1] != tokenizer.eos_token_id
+        if has_reached_max_length and len(generated) == len(expected) - 1:
+            expected = expected[:-1]
+        aligned_ids.append(generated.to(expected))
+        aligned_targets.append(expected)
     # One more position than the longest response: there is always an ignored one, which tells metrics about the mask.
-    length = max(response.shape[0] for response in responses) + 1
-    aligned_targets = torch.stack(
-        [F.pad(response, (0, length - response.shape[0]), value=IGNORE_INDEX_TOKEN_ID) for response in responses]
+    length = max(len(expected) for expected in aligned_targets) + 1
+    return (
+        torch.stack([F.pad(ids[:length], (0, max(0, length - len(ids))), value=NO_TOKEN_ID) for ids in aligned_ids]),
+        torch.stack([F.pad(ids, (0, length - len(ids)), value=IGNORE_INDEX_TOKEN_ID) for ids in aligned_targets]),
     )
-    generated_ids = generated_ids[:, :length]
-    # What follows the EOS token is padding with 0, which may be the id of a real token.
-    is_eos = generated_ids == tokenizer.eos_token_id
-    generated_ids = generated_ids.masked_fill(is_eos.cumsum(dim=1) - is_eos.int() > 0, NO_TOKEN_ID)
-    aligned_ids = F.pad(generated_ids, (0, length - generated_ids.shape[1]), value=NO_TOKEN_ID)
-    return aligned_ids.to(aligned_targets), aligned_targets
 
 
 def update_embedding_layer(model: AutoModelForCausalLM, config_obj: LLMTrainerConfig) -> AutoModelForCausalLM:
@@ -775,6 +824,42 @@ _SAMPLING_SETTINGS = ("temperature", "top_k", "top_p", "min_p", "typical_p", "ep
 _BEAM_SEARCH_SETTINGS = ("early_stopping", "length_penalty")
 
 
+# Decoding strategies that transformers does not include any more: it downloads their code from the Hugging Face Hub.
+_REMOTE_CODE_GENERATION_MODES = {
+    "dola_generation",
+    "contrastive_search",
+    "group_beam_search",
+    "constrained_beam_search",
+}
+
+
+def get_remote_code_arguments(generation_config: GenerationConfig, trust_remote_code: bool) -> dict[str, Any]:
+    """Returns the arguments of `generate` that allow a decoding strategy to run code from the Hugging Face Hub.
+
+    Args:
+        generation_config: The generation settings.
+        trust_remote_code: Whether the user allows to run code from there.
+
+    Returns:
+        The arguments, none for strategies that are part of transformers. Raises a `ValueError` if the strategy needs
+        code that the user does not allow.
+
+    Example:
+        >>> get_remote_code_arguments(GenerationConfig(penalty_alpha=0.6, top_k=4), trust_remote_code=True)
+        {'trust_remote_code': True}
+    """
+    mode = generation_config.get_generation_mode().value
+    if mode not in _REMOTE_CODE_GENERATION_MODES:
+        return {}
+    if not trust_remote_code:
+        raise ValueError(
+            f"The `generation` settings select {mode.replace('_', ' ')}, whose code is downloaded from "
+            "https://huggingface.co/transformers-community and run on this machine. To allow it, set "
+            "`trust_remote_code: true` in the config."
+        )
+    return {"trust_remote_code": True}
+
+
 def get_effective_generation_settings(settings: dict[str, Any]) -> dict[str, Any]:
     """Removes the generation settings that have no effect with the others.
 
@@ -793,7 +878,9 @@ def get_effective_generation_settings(settings: dict[str, Any]) -> dict[str, Any
         settings["do_sample"] = False
     unused = []
     if not settings.get("do_sample"):
-        unused.extend(_SAMPLING_SETTINGS)
+        # Contrastive search chooses among the `top_k` most likely tokens without sampling.
+        is_contrastive = bool(settings.get("penalty_alpha"))
+        unused.extend(name for name in _SAMPLING_SETTINGS if not (is_contrastive and name == "top_k"))
     if (settings.get("num_beams") or 1) == 1:
         unused.extend(_BEAM_SEARCH_SETTINGS)
     if settings.get("max_new_tokens"):

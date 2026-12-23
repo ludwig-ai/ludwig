@@ -8,6 +8,7 @@ response should become more likely.
 import copy
 import logging
 import math
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -24,7 +25,7 @@ from ludwig.data.preprocessing import preprocess_for_prediction
 from ludwig.models.llm import LLM
 from ludwig.modules.dpo_loss import compute_token_log_probs
 from ludwig.trainers.trainer import Trainer
-from ludwig.trainers.trainer_dpo import AlignmentTrainer, DPOTrainer, KTOTrainer
+from ludwig.trainers.trainer_dpo import AlignmentTrainer, DPOTrainer, GRPOTrainer, KTOTrainer
 
 pytestmark = pytest.mark.integration_tests_i
 
@@ -436,9 +437,9 @@ def test_resumed_adapter_training_keeps_the_merged_weights_under_it(
     restore_starting_weights = LLM.restore_starting_weights
     trainable = []
 
-    def record_trainable(llm):
+    def record_trainable(llm, save_path):
         parameters = dict(llm.model.named_parameters())
-        restore_starting_weights(llm)
+        assert restore_starting_weights(llm, save_path)
         restored = dict(llm.model.named_parameters())
         assert all(restored[name] is parameter for name, parameter in parameters.items())
         trainable.extend(name for name, parameter in restored.items() if parameter.requires_grad)
@@ -451,6 +452,45 @@ def test_resumed_adapter_training_keeps_the_merged_weights_under_it(
     assert trainable and all("lora_" in name for name in trainable)
     for name, weight in resumed.model.model.cpu().state_dict().items():
         assert torch.allclose(weight, trained[name], atol=1e-5), name
+
+    # Loading the last checkpoint instead of the final weights needs them too. It has the adapter, not merged yet.
+    checkpoint = LudwigModel.load(f"{run_directory}/model", backend={"type": "local"}, from_checkpoint=True)
+    under_adapter = checkpoint.model.model.unload().cpu().state_dict()
+    starting = AutoModelForCausalLM.from_pretrained(f"{run_directory}/model/starting_weights").state_dict()
+    for name, weight in under_adapter.items():
+        assert torch.equal(weight, starting[name]), name
+
+
+def test_saving_through_a_symbolic_link_keeps_the_starting_weights(tmp_path, base_model_path):
+    config = _config(base_model_path, "dpo", adapter=None, train_steps=2)
+    _train(config, _pairs(True), tmp_path / "first")
+    _, _, run_directory = _continue_training(
+        str(next((tmp_path / "first").glob("*/model"))), _pairs(True), tmp_path / "second"
+    )
+    (tmp_path / "link").symlink_to(run_directory)
+    model = LudwigModel.load(f"{run_directory}/model", backend={"type": "local"})
+    before = sorted(path.name for path in Path(run_directory, "model", "starting_weights").iterdir())
+
+    model.save(str(tmp_path / "link" / "model"))
+
+    assert before and before == sorted(path.name for path in Path(run_directory, "model", "starting_weights").iterdir())
+
+
+def test_grpo_samples_with_the_settings_of_the_config(base_model_path):
+    """The settings have no effect on inference with `do_sample: false`, but GRPO always samples."""
+    config = _config(base_model_path, "grpo", grpo_reward_function="tests.unused:reward")
+    config["generation"] = {"do_sample": False, "temperature": 0.7, "top_p": 0.5, "max_new_tokens": 2}
+    model = LudwigModel(config, logging_level=logging.WARN)
+    llm = LudwigModel.create_model(model.config_obj)
+    used = []
+    trainer = GRPOTrainer.__new__(GRPOTrainer)  # without creating an optimizer
+    trainer.model, trainer.num_generations, trainer._warned_low_temperature = llm, 2, False
+    llm.model.generate = lambda input_ids, generation_config, **_: used.append(generation_config) or input_ids
+
+    trainer._sample_completions(torch.tensor([[4, 5]]))
+
+    assert (used[0].do_sample, used[0].temperature, used[0].top_p) == (True, 0.7, 0.5)
+    assert llm.generation.temperature is None
 
 
 @pytest.mark.parametrize("split", ["full", "test"])
