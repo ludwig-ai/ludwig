@@ -97,8 +97,8 @@ class BaseModelUpload(ABC):
         Raises:
             FileNotFoundError: If the model_path does not exist.
             Exception: If the trained model artifacts are not found at the expected location within model_path, or
-                if the artifacts are not in the required format (i.e., 'pytorch_model.bin'; or 'adapter_model.bin' or
-                'adapter_model.safetensors').
+                if the artifacts are not in the required format (i.e., 'pytorch_model.bin' or
+                'model.safetensors'; or 'adapter_model.bin' or 'adapter_model.safetensors').
         """
         # Make sure the model's save path is actually a valid path
         if not os.path.exists(model_path):
@@ -199,7 +199,8 @@ class HuggingFaceHub(BaseModelUpload):
         trained_model_artifacts_path = os.path.join(model_path, MODEL_FILE_NAME, MODEL_WEIGHTS_FILE_NAME)
         """Make sure the model's saved artifacts either contain:
 
-        1. pytorch_model.bin -> regular model training, such as ECD or for LLMs
+        1. pytorch_model.bin or model.safetensors (with an index file if split into shards) -> LLMs trained in full,
+           or with an adapter merged into the base model
         2. adapter_model.bin or adapter_model.safetensors -> LLM fine-tuning using PEFT
            <Alex(12/10/2023): TODO>
                 As of PEFT version "0.7.0", "adapter_model" storage format was changed from ".bin" to ".safetensors".
@@ -209,14 +210,17 @@ class HuggingFaceHub(BaseModelUpload):
         files = set(os.listdir(trained_model_artifacts_path))
         acceptable_model_artifact_file_names: set[str] = {
             "pytorch_model.bin",
+            "model.safetensors",
+            "model.safetensors.index.json",
             "adapter_model.bin",  # Delete per formal deprecation policy TBD (per above comment).
             "adapter_model.safetensors",  # New format as of PEFT version "0.7.0" (per above comment).
         }
         if not (files & acceptable_model_artifact_file_names):
             raise ValueError(
                 f"Can't find model weights at {trained_model_artifacts_path}. Trained model weights should "
-                "either be saved as `pytorch_model.bin` for regular model training, or have `adapter_model.bin`"
-                "or `adapter_model.safetensors` if using parameter efficient fine-tuning methods like LoRA."
+                "either be saved as `model.safetensors` or `pytorch_model.bin` for regular model training, or have "
+                "`adapter_model.bin` or `adapter_model.safetensors` if using parameter efficient fine-tuning methods like "
+                "LoRA."
             )
         model_hyperparameters_path: str = os.path.join(model_path, MODEL_FILE_NAME)
         if MODEL_HYPERPARAMETERS_FILE_NAME not in os.listdir(model_hyperparameters_path):

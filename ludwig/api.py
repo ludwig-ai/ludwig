@@ -108,7 +108,7 @@ from ludwig.utils.misc_utils import (
 )
 from ludwig.utils.print_utils import print_boxed
 from ludwig.utils.tokenizers import HFTokenizer
-from ludwig.utils.trainer_utils import get_training_report
+from ludwig.utils.trainer_utils import get_training_report, round_down_to_divisor_of_effective_batch_size
 from ludwig.utils.types import DataFrame
 from ludwig.utils.upload_utils import HuggingFaceHub
 
@@ -742,6 +742,9 @@ class LudwigModel:
                 )
                 tuned_batch_size = FALLBACK_BATCH_SIZE
 
+            tuned_batch_size = round_down_to_divisor_of_effective_batch_size(
+                tuned_batch_size, self.config_obj.trainer.effective_batch_size, num_workers
+            )
             self.config_obj.trainer.batch_size = tuned_batch_size
 
             # Re-render the gradient_accumulation_steps to account for the explicit batch size.
@@ -1687,7 +1690,13 @@ class LudwigModel:
         self.save_config(save_path)
 
         # save model weights
-        self.model.save(save_path)
+        if self.is_merge_and_unload_set():
+            # The base model has to be saved too. The adapter alone is not enough after an earlier one was merged.
+            if self.model.has_adapter:
+                self.model.merge_and_unload(progressbar=self.config_obj.adapter.postprocessor.progressbar)
+            self.model.save_base_model(save_path)
+        else:
+            self.model.save(save_path)
 
         # save training set metadata
         training_set_metadata_path = os.path.join(save_path, TRAIN_SET_METADATA_FILE_NAME)

@@ -490,6 +490,11 @@ class LLM(BaseModel):
             and self.config_obj.adapter.postprocessor.merge_adapter_into_base_model
         )
 
+    @property
+    def has_adapter(self) -> bool:
+        """Whether the model is wrapped with an adapter that is not merged into it."""
+        return hasattr(self.model, "peft_config")
+
     def merge_and_unload(self, progressbar: bool = False) -> None:
         """This method merges the LoRa layers into the base model.  This is needed if someone wants to use the base
         model as a standalone model. The implementation calls merge_and_unload() of the underlying LoraModel class
@@ -501,7 +506,9 @@ class LLM(BaseModel):
         from peft import LoraModel
 
         if isinstance(self.model.base_model, LoraModel):
-            self.model.base_model.merge_and_unload(progressbar=progressbar)
+            self.model = self.model.base_model.merge_and_unload(progressbar=progressbar)
+            # Without its adapter the model is a plain one again, so training it further needs a new adapter.
+            self._adapter_initialized = False
         else:
             raise ValueError("This operation requires an LLM model trained with a LoRA adapter.")
 
@@ -720,11 +727,19 @@ class LLM(BaseModel):
         self._torchao_quantized = True
 
     def save_base_model(self, save_path):
-        """Saves the base LLM model to the given path."""
+        """Saves the LLM, after merging its adapter with `merge_and_unload`, to the given path."""
         # TODO: see the "TODO" statement from "LLM.save()" in this module.
         if self.config_obj.trainer.type != "none":
             weights_save_path = os.path.join(save_path, MODEL_WEIGHTS_FILE_NAME)
-            self.model.base_model.save_pretrained(weights_save_path)
+            # As in `save`, to avoid a validation error.
+            self.model.generation_config = self.generation
+            self.model.save_pretrained(weights_save_path)
+            # Training saved the adapter here. Transformers applies an adapter it finds next to the weights, so leaving
+            # it would add the adapter a second time on top of the weights it was merged into.
+            for file_name in ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin"):
+                adapter_path = os.path.join(weights_save_path, file_name)
+                if os.path.exists(adapter_path):
+                    os.remove(adapter_path)
             # While this class initializes the tokenizer (from the base_model) automatically, and hence does not
             # need to be saved if inference is to be done using LudwigModel.predict(), the rationale for saving the
             # tokenizer to HuggingFace Hub is to provide access to models fine-tuned and persisted to HuggingFace Hub

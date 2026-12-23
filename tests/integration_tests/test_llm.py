@@ -956,8 +956,6 @@ quantization section from your Ludwig configuration."""
             32,
             [
                 "README.md",
-                "adapter_config.json",
-                "adapter_model.safetensors",
                 "config.json",
                 "generation_config.json",
                 "model.safetensors",
@@ -985,8 +983,6 @@ quantization section from your Ludwig configuration."""
             32,
             [
                 "README.md",
-                "adapter_config.json",
-                "adapter_model.safetensors",
                 "config.json",
                 "generation_config.json",
                 "model.safetensors",
@@ -1007,9 +1003,6 @@ def test_llm_lora_finetuning_merge_and_unload(
     expected_lora_out_features: int,
     expected_file_names: list[str],
 ):
-    from peft.tuners.lora.config import LoraConfig
-    from peft.tuners.lora.model import LoraModel
-
     finetune_strategy: str = "lora"
 
     adapter_args: dict = {
@@ -1034,14 +1027,15 @@ def test_llm_lora_finetuning_merge_and_unload(
     model = LudwigModel(config)
     model.train(dataset=train_df, output_directory=output_directory, skip_save_processed_input=False)
 
-    # Get actual "target_modules" from trained model (to be used in assertions).
-    lora_model: LoraModel = model.model.model.base_model
-    peft_config: dict = lora_model.peft_config
-    lora_config: LoraConfig = peft_config["default"]
-    target_modules = lora_config.target_modules
+    def unwrap(wrapped_model):
+        # Merged weights are in a plain model, without a PEFT wrapper.
+        return wrapped_model if merge_adapter_into_base_model else wrapped_model.base_model.model
+
+    trained_model = unwrap(model.model.model)
+    target_modules = target_modules or {"q_proj", "v_proj"}
 
     _verify_lm_lora_finetuning_layers(
-        attention_layer=model.model.model.base_model.model.transformer.h[1].attn,
+        attention_layer=trained_model.transformer.h[1].attn,
         target_modules=target_modules,
         merge_adapter_into_base_model=merge_adapter_into_base_model,
         model_weights_directory=model_weights_directory,
@@ -1051,9 +1045,11 @@ def test_llm_lora_finetuning_merge_and_unload(
     )
 
     # Make sure we can load the saved model and verify that the LoRA layers have expected shapes.
+    trained_weights = trained_model.state_dict()
     model = LudwigModel.load(str(model_directory), backend=backend)
+    loaded_model = unwrap(model.model.model)
     _verify_lm_lora_finetuning_layers(
-        attention_layer=model.model.model.base_model.model.transformer.h[1].attn,
+        attention_layer=loaded_model.transformer.h[1].attn,
         target_modules=target_modules,
         merge_adapter_into_base_model=merge_adapter_into_base_model,
         model_weights_directory=model_weights_directory,
@@ -1061,6 +1057,16 @@ def test_llm_lora_finetuning_merge_and_unload(
         expected_lora_out_features=expected_lora_out_features,
         expected_file_names=expected_file_names,
     )
+
+    if merge_adapter_into_base_model:
+        # Other tools must get the fine-tuned weights as well, not the weights with the adapter applied twice.
+        from transformers import AutoModelForCausalLM
+
+        standalone_weights = AutoModelForCausalLM.from_pretrained(model_weights_directory).state_dict()
+        for loaded_weights in (loaded_model.state_dict(), standalone_weights):
+            assert loaded_weights.keys() == trained_weights.keys()
+            for name, weight in loaded_weights.items():
+                assert torch.allclose(weight.cpu().float(), trained_weights[name].cpu().float()), name
 
 
 @pytest.mark.llm
@@ -1614,3 +1620,43 @@ def test_finetune_from_a_local_adalora_adapter(tmpdir, csv_filename):
     continued, _, _ = _finetune_lora(tmpdir.mkdir("second"), csv_filename, adapter)
 
     assert continued.model.model.peft_config["default"].task_type == "CAUSAL_LM"
+
+
+@pytest.mark.llm
+def test_model_with_merged_adapter_can_be_saved_and_trained_again(tmpdir, csv_filename):
+    """Saving it used to write an empty adapter, so the fine-tuning was lost, and training it again failed."""
+    input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
+    output_features = [text_feature(name="output")]
+    dataset = generate_data(input_features, output_features, filename=csv_filename, num_examples=25)
+    config = {
+        MODEL_TYPE: MODEL_LLM,
+        BASE_MODEL: TEST_MODEL_NAME,
+        INPUT_FEATURES: input_features,
+        OUTPUT_FEATURES: output_features,
+        TRAINER: {TYPE: "finetune", BATCH_SIZE: 4, EPOCHS: 1, "learning_rate": 0.01},
+        ADAPTER: {TYPE: "lora", "postprocessor": {"merge_adapter_into_base_model": True}},
+        BACKEND: LOCAL_BACKEND,
+    }
+
+    def save_and_load(model, name):
+        """Returns the loaded model and the weights, after checking that they are those of the saved model."""
+        model.save(str(tmpdir.join(name)))
+        loaded = LudwigModel.load(str(tmpdir.join(name)), backend=LOCAL_BACKEND)
+        weights = {key: weight.cpu().float().clone() for key, weight in model.model.model.state_dict().items()}
+        loaded_weights = loaded.model.model.state_dict()
+        assert loaded_weights.keys() == weights.keys()
+        for key, weight in weights.items():
+            assert torch.allclose(loaded_weights[key].cpu().float(), weight), key
+        return loaded, weights
+
+    model = LudwigModel(config)
+    model.train(dataset=dataset, output_directory=str(tmpdir.join("first")))
+    loaded, first_weights = save_and_load(model, "saved")
+
+    model.train(dataset=dataset, output_directory=str(tmpdir.join("second")))
+    _, second_weights = save_and_load(model, "saved_again")
+    assert any(not torch.equal(second_weights[key], weight) for key, weight in first_weights.items())
+
+    loaded.train_online(dataset)
+    _, online_weights = save_and_load(loaded, "saved_after_online_training")
+    assert any(not torch.equal(online_weights[key], weight) for key, weight in first_weights.items())

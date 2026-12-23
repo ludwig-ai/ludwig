@@ -2,20 +2,20 @@
 Hyperparameter Optimization with Native Optuna Executor
 ========================================================
 
-NOTE: Requires PR #4090 to be merged, or Ludwig >= 0.14.
-      Install dependencies: pip install ludwig optuna
+Requires Ludwig >= 0.18.1. Install: pip install 'ludwig[hyperopt]'
 
 Usage:
     python optuna_executor.py
 
 The script downloads the UCI Wine Quality dataset, binarises the target
 (quality >= 7), and runs Ludwig HPO using the native Optuna executor.
-Results are persisted in `optuna_results.db` so interrupted runs can
-be resumed by simply re-running the script.
+Trials are persisted in `optuna_results.db`. Running the script again adds
+20 trials to the same study.
 """
 
-# Colab: !pip install ludwig optuna --quiet
+# Colab: !pip install 'ludwig[hyperopt]' --quiet
 
+import logging
 import pathlib
 import urllib.request
 
@@ -69,18 +69,15 @@ config = {
     "trainer": {
         "epochs": 20,
     },
-    # NOTE: Optuna executor is available from Ludwig >= 0.14 (PR #4090).
     "hyperopt": {
         "executor": {
             "type": "optuna",
             "num_samples": 20,
-            # 'auto' lets Optuna pick the best sampler given the search space.
-            # Alternatives: 'tpe', 'gp', 'cmaes', 'random'
+            # 'auto' is the same as 'tpe'. Alternatives: 'gp', 'cmaes', 'random'
             "sampler": "auto",
             # Hyperband pruner stops unpromising trials early.
             "pruner": "hyperband",
-            # SQLite storage makes runs resumable: re-run the script and
-            # Optuna will continue from where it left off.
+            # SQLite storage keeps the trials: re-running the script adds to them.
             "storage": "sqlite:///optuna_results.db",
         },
         "parameters": {
@@ -90,22 +87,23 @@ config = {
                 "upper": 1e-2,
             },
             "trainer.batch_size": {
-                "space": "int",
+                "space": "randint",
                 "lower": 16,
                 "upper": 256,
             },
             "trainer.optimizer.type": {
                 "space": "choice",
-                "categories": ["adam", "adamw", "radam", "schedule_free_adamw"],
+                "categories": ["adam", "adamw", "radam"],
             },
             "combiner.dropout": {
-                "space": "float",
+                "space": "uniform",
                 "lower": 0.0,
                 "upper": 0.5,
             },
         },
         "goal": "minimize",
-        "metric": "validation.combined.loss",
+        "output_feature": "combined",
+        "metric": "loss",
         "split": "validation",
     },
 }
@@ -114,19 +112,16 @@ config = {
 # 3. Run HPO
 # ---------------------------------------------------------------------------
 try:
-    from ludwig.api import LudwigModel
+    from ludwig.hyperopt.run import hyperopt
 except ImportError:
-    raise SystemExit("Ludwig is not installed. Run: pip install ludwig optuna")
+    raise SystemExit("Ludwig is not installed. Run: pip install 'ludwig[hyperopt]'")
 
 print("\nStarting hyperparameter optimisation with Optuna …")
-print("Results are persisted in optuna_results.db — re-run to resume.\n")
+print("Results are persisted in optuna_results.db — re-run to add trials.\n")
 
-model = LudwigModel(config=config, logging_level=20)  # INFO
+logging.basicConfig(level=logging.INFO)
 
-hyperopt_results, _, _ = model.hyperopt(
-    dataset=str(combined_path),
-    output_directory="hyperopt_output",
-)
+hyperopt_results = hyperopt(config, dataset=str(combined_path), output_directory="hyperopt_output")
 
 # ---------------------------------------------------------------------------
 # 4. Report results
@@ -135,11 +130,11 @@ print("\n" + "=" * 60)
 print("HPO complete")
 print("=" * 60)
 
-if hyperopt_results:
-    best = min(hyperopt_results, key=lambda r: r.get("metric_score", float("inf")))
-    print(f"\nBest metric (validation.combined.loss): {best.get('metric_score', 'n/a'):.4f}")
+if hyperopt_results.ordered_trials:
+    best = hyperopt_results.ordered_trials[0]
+    print(f"\nBest validation loss: {best.metric_score:.4f}")
     print("\nBest hyperparameters:")
-    for param, value in best.get("parameters", {}).items():
+    for param, value in best.parameters.items():
         print(f"  {param}: {value}")
 else:
     print("No results returned — check logs above for errors.")
