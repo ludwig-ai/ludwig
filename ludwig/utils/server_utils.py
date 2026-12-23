@@ -11,6 +11,10 @@ from starlette.responses import JSONResponse
 
 from ludwig.constants import AUDIO, COLUMN, IMAGE, NAME, TYPE
 from ludwig.utils.data_utils import get_sanitized_feature_name, NumpyEncoder
+from ludwig.utils.serving_limits import check_batch_rows, RequestTooLarge
+
+# Columns that a JSON request may have besides those of the input features.
+MAX_OTHER_COLUMNS = 1000
 
 
 def json_media_error(config: dict, columns: Iterable[str]) -> str | None:
@@ -39,6 +43,61 @@ def json_media_error(config: dict, columns: Iterable[str]) -> str | None:
     if supplied := {str(column) for column in columns if get_sanitized_feature_name(str(column)) in media_columns}:
         return f"JSON requests do not support image or audio inputs: {', '.join(sorted(supplied))}."
     return None
+
+
+class InvalidRecords(ValueError):
+    """The rows of a JSON request cannot be predicted. The message is meant for the client."""
+
+
+def check_records(records: list, config: dict) -> set[str]:
+    """Checks the rows of a JSON request before a table is made of them.
+
+    Args:
+        records: The rows, which must be dictionaries.
+        config: Config of the served model.
+
+    Returns:
+        The names of all columns. Raises `RequestTooLarge` or `InvalidRecords`.
+
+    Example:
+        >>> check_records([{"age": 3}], {"input_features": [{"name": "age", "column": "age", "type": "number"}]})
+        {'age'}
+    """
+    check_batch_rows(len(records))
+    if not records or not all(isinstance(record, dict) for record in records):
+        raise InvalidRecords("Invalid request body: Expected a JSON object or a list of them.")
+    columns = {name for record in records for name in record}
+    if error := json_media_error(config, columns):
+        raise InvalidRecords(error)
+    # The table has a cell for each row and column, however few of them the rows have. Prompts can use other columns than
+    # the features, so some are allowed.
+    if len(columns) > len(config.get("input_features", [])) + MAX_OTHER_COLUMNS:
+        raise RequestTooLarge(f"The rows have more than {MAX_OTHER_COLUMNS} columns that are not input features.")
+    return columns
+
+
+def read_records(body: bytes, config: dict) -> tuple[list[dict], bool]:
+    """Parses and checks the JSON body of a prediction request.
+
+    Args:
+        body: A JSON object, or a list of them.
+        config: Config of the served model.
+
+    Returns:
+        The rows, and whether the body was a list. Raises `RequestTooLarge` or `InvalidRecords`.
+
+    Example:
+        >>> read_records(b'{"age": 3}', {"input_features": []})
+        ([{'age': 3}], False)
+    """
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError) as exc:
+        raise InvalidRecords(f"Invalid request body: {exc}") from exc
+    is_batch = isinstance(payload, list)
+    records = payload if is_batch else [payload]
+    check_records(records, config)
+    return records, is_batch
 
 
 def serialize_payload(data_source: pd.DataFrame | pd.Series) -> tuple:

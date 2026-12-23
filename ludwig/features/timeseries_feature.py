@@ -67,6 +67,13 @@ def incremental_time_delay_embedding(
     return window.astype(np.float32)
 
 
+def _to_strings(column: Series, backend: "Backend") -> Series:
+    """Write lists of values, which JSON requests and Parquet files can have, like the strings of CSV files."""
+    return backend.df_engine.map_objects(
+        column, lambda x: " ".join(map(str, x)) if isinstance(x, (list, tuple, np.ndarray)) else str(x)
+    )
+
+
 def create_time_delay_embedding(
     series: Series, window_size: int, horizon: int, padding_value: int, backend: "Backend"
 ) -> Series:
@@ -190,7 +197,7 @@ class TimeseriesFeatureMixin(FeaturePreprocessingMixin):
             # Column-major data
             return {"max_timeseries_length": window_size}
 
-        column = column.astype(str)
+        column = _to_strings(column, backend)
         tokenizer = get_tokenizer_from_registry(preprocessing_parameters["tokenizer"])()
         max_length = 0
         for timeseries in column:
@@ -257,7 +264,7 @@ class TimeseriesFeatureMixin(FeaturePreprocessingMixin):
         skip_save_processed_input,
     ):
         proc_df[feature_config[PROC_COLUMN]] = TimeseriesFeatureMixin.feature_data(
-            input_df[feature_config[COLUMN]].astype(str),
+            _to_strings(input_df[feature_config[COLUMN]], backend),
             metadata[feature_config[NAME]],
             preprocessing_parameters,
             backend,

@@ -15,6 +15,7 @@
 # ==============================================================================
 import logging
 import os
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -24,7 +25,7 @@ import torchaudio
 from packaging import version
 
 from ludwig.constants import AUDIO, AUDIO_FEATURE_KEYS, COLUMN, NAME, PROC_COLUMN, SRC, TYPE
-from ludwig.data.lazy_utils import resolve_lazy_cache_dir
+from ludwig.data.lazy_utils import cache_media_file, resolve_lazy_cache_dir
 from ludwig.features.base_feature import BasePreprocessingModule, FeaturePreprocessingMixin
 from ludwig.features.sequence_feature import SequenceInputFeature
 from ludwig.schema.encoders.audio_encoders import PretrainedAudioEncoderConfig
@@ -90,9 +91,8 @@ def _cache_audio_column_to_disk(
     Entries that are dicts with an existing on-disk ``"path"`` are reused
     without copying.  All other entries (dicts with only ``"array"`` /
     ``"sampling_rate"``, or bare ``torch.Tensor`` objects) are saved as
-    16-bit WAV files.  Files that already exist in *cache_dir* are not
-    overwritten (idempotent behaviour), which makes re-runs after a crash
-    safe.
+    WAV files, whose names are made of their contents.  Files that already
+    exist in *cache_dir* are not written again.
 
     Parameters
     ----------
@@ -159,10 +159,10 @@ def _cache_audio_column_to_disk(
         if waveform.ndim == 1:
             waveform = waveform.unsqueeze(0)
 
-        dest_path = str(cache_dir / f"{feature_name}_{idx:08d}.wav")
-        if not os.path.isfile(dest_path):
-            torchaudio.save(dest_path, waveform, sr)
-        paths.append(dest_path)
+        waveform = waveform.detach().cpu().contiguous()
+        contents = [repr((sr, tuple(waveform.shape))).encode(), waveform.numpy().tobytes()]
+        write = partial(torchaudio.save, src=waveform, sample_rate=sr)
+        paths.append(cache_media_file(cache_dir, feature_name, contents, ".wav", write))
 
     return paths
 

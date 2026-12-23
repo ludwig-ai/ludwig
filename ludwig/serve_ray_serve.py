@@ -28,11 +28,11 @@ import logging
 from typing import Any
 
 from ludwig.utils.serving_limits import (
-    check_batch_rows,
     MAX_CONCURRENT_PREDICTIONS,
     PREDICTION_TIMEOUT,
-    read_json,
+    read_body,
     RequestTooLarge,
+    RequestTooSlow,
     run_bounded,
     WorkersBusy,
 )
@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 # Requests that wait for a replica in each HTTP proxy. Ray Serve answers further ones with status 503.
 MAX_QUEUED_REQUESTS = 100
+# Requests that a replica receives or predicts. More than it can predict at once, so slow clients do not block it.
+MAX_ONGOING_REQUESTS = 8
 
 
 def _import_ray_serve():
@@ -80,14 +82,15 @@ def make_ludwig_deployment_class(num_replicas: int = 1, ray_actor_options: dict 
     @serve.deployment(
         num_replicas=num_replicas,
         ray_actor_options=ray_actor_options or {},
-        max_ongoing_requests=MAX_CONCURRENT_PREDICTIONS,
+        max_ongoing_requests=MAX_ONGOING_REQUESTS,
         max_queued_requests=MAX_QUEUED_REQUESTS,
     )
     class LudwigDeployment:
         def __init__(self, model_path: str) -> None:
             from ludwig.api import LudwigModel
 
-            self._model = LudwigModel.load(model_path)
+            # Each replica predicts by itself. By default, it would start Ray jobs that need resources of the cluster.
+            self._model = LudwigModel.load(model_path, backend="local")
             self._slots = asyncio.Semaphore(MAX_CONCURRENT_PREDICTIONS)
             logger.info("Ray Serve replica loaded Ludwig model from %s", model_path)
 
@@ -99,32 +102,30 @@ def make_ludwig_deployment_class(num_replicas: int = 1, ray_actor_options: dict 
 
             from starlette.responses import JSONResponse
 
-            from ludwig.utils.server_utils import json_media_error
+            from ludwig.utils.server_utils import InvalidRecords, read_records
+
+            def predict_body(body: bytes) -> tuple[list[dict], bool]:
+                records, is_batch = read_records(body, self._model.config)
+                return self._predict_records(records), is_batch
 
             try:
-                payload = await read_json(request.stream())
-                records = payload if isinstance(payload, list) else [payload]
-                check_batch_rows(len(records))
-                if not all(isinstance(record, dict) for record in records):
-                    raise ValueError("Expected a JSON object or a list of them.")
+                body = await read_body(request.stream())
+
+                async def work():
+                    return await asyncio.to_thread(predict_body, body)
+
+                predictions, is_batch = await run_bounded(self._slots, work, PREDICTION_TIMEOUT, waits=True)
             except RequestTooLarge as exc:
                 return JSONResponse({"error": str(exc)}, status_code=413)
-            except ValueError as exc:
-                return JSONResponse({"error": f"Invalid request body: {exc}"}, status_code=400)
-
-            if error := json_media_error(self._model.config, {name for record in records for name in record}):
-                return JSONResponse({"error": error}, status_code=400)
-
-            async def work():
-                return await asyncio.to_thread(self._predict_records, records)
-
-            try:
-                predictions = await run_bounded(self._slots, work, PREDICTION_TIMEOUT)
+            except RequestTooSlow as exc:
+                return JSONResponse({"error": str(exc)}, status_code=408)
+            except InvalidRecords as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
             except WorkersBusy:
                 return JSONResponse({"error": "Prediction workers are busy."}, status_code=503)
             except TimeoutError:
                 return JSONResponse({"error": "Prediction timed out."}, status_code=504)
-            return _format_predictions(predictions, is_batch=isinstance(payload, list))
+            return _format_predictions(predictions, is_batch=is_batch)
 
         async def predict(self, payload: dict | list[dict]) -> list[dict]:
             """Programmatic entry point for Ray Serve ``handle.predict.remote(...)`` calls."""
