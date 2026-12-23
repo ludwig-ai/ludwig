@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import pathlib
+import shutil
 from typing import Any
 
 import numpy as np
@@ -1311,6 +1312,71 @@ def test_finetune_from_a_local_pretrained_adapter(tmpdir, csv_filename):
     # The learning rate is tiny, so the weights stay near where the first training left them.
     for name, weight in trained_weights.items():
         assert torch.allclose(continued_weights[name], weight, atol=1e-3), name
+
+
+@pytest.mark.llm
+@pytest.mark.parametrize("is_merged", [False, True])
+@pytest.mark.parametrize("is_saved_by_an_earlier_version", [False, True])
+def test_pretrained_adapter_without_training(tmpdir, csv_filename, is_merged, is_saved_by_an_earlier_version):
+    """The adapter was not saved, and loading the model failed after several attempts to download a local path."""
+    trained, model_directory, dataset = _finetune_lora(tmpdir.mkdir("trained"), csv_filename)
+    config = trained.config_obj.to_dict()
+    config = {
+        **{key: config[key] for key in (MODEL_TYPE, BASE_MODEL, INPUT_FEATURES, OUTPUT_FEATURES)},
+        TRAINER: {TYPE: "none"},
+        ADAPTER: {
+            TYPE: "lora",
+            PRETRAINED_ADAPTER_WEIGHTS: os.path.join(model_directory, MODEL_WEIGHTS_FILE_NAME),
+            "postprocessor": {"merge_adapter_into_base_model": is_merged},
+        },
+        BACKEND: LOCAL_BACKEND,
+    }
+    input_ids = torch.arange(1, 9).unsqueeze(0)
+
+    def get_logits(model):
+        hf_model = model.model.model.cpu().eval()
+        with torch.no_grad():
+            return hf_model(input_ids=input_ids).logits
+
+    model = LudwigModel(config)
+    base_logits = get_logits(model)
+    expected_logits = get_logits(trained)
+    assert not torch.allclose(base_logits, expected_logits, atol=1e-4)
+
+    output_directory = model.train(dataset=dataset, output_directory=str(tmpdir.mkdir("used"))).output_directory
+    assert torch.allclose(get_logits(model), expected_logits, atol=1e-4)
+
+    saved_directory = os.path.join(output_directory, MODEL_FILE_NAME)
+    weights_directory = os.path.join(saved_directory, MODEL_WEIGHTS_FILE_NAME)
+    if is_saved_by_an_earlier_version:
+        shutil.rmtree(weights_directory)
+    else:
+        # The saved model does not need the original adapter anymore.
+        shutil.rmtree(model_directory)
+    loaded = LudwigModel.load(saved_directory, backend=LOCAL_BACKEND)
+    assert loaded.model.has_adapter != is_merged
+    assert torch.allclose(get_logits(loaded), expected_logits, atol=1e-4)
+
+
+@pytest.mark.llm
+def test_pretrained_adapter_is_used_without_calling_train(tmpdir, csv_filename):
+    trained, model_directory, dataset = _finetune_lora(tmpdir, csv_filename)
+    adapter = {PRETRAINED_ADAPTER_WEIGHTS: os.path.join(model_directory, MODEL_WEIGHTS_FILE_NAME)}
+    model = LudwigModel({**trained.config, TRAINER: {TYPE: "none"}, ADAPTER: {TYPE: "lora", **adapter}})
+    model.training_set_metadata = trained.training_set_metadata
+
+    model.evaluate(dataset.head(2))
+
+    assert model.model.has_adapter
+    assert _get_lora_weights(model).keys() == _get_lora_weights(trained).keys()
+
+
+@pytest.mark.llm
+def test_loading_a_trained_model_without_weights_fails_at_once(tmpdir, csv_filename):
+    _, model_directory, _ = _finetune_lora(tmpdir, csv_filename)
+    shutil.rmtree(os.path.join(model_directory, MODEL_WEIGHTS_FILE_NAME))
+    with pytest.raises(FileNotFoundError, match="no saved weights"):
+        LudwigModel.load(model_directory, backend=LOCAL_BACKEND)
 
 
 def _compare_models(model_1: torch.nn.Module, model_2: torch.nn.Module) -> bool:

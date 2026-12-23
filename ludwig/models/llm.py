@@ -98,6 +98,7 @@ class LLM(BaseModel):
         self.config_obj = config_obj
         self._random_seed = random_seed
         self._adapter_initialized = False
+        self._is_adapter_merged = False
 
         self.model_name = self.config_obj.base_model
         self.model_config = AutoConfig.from_pretrained(
@@ -259,6 +260,26 @@ class LLM(BaseModel):
             # PEFT loads a saved adapter frozen, and preparing a quantized model freezes every parameter.
             # Activating an adapter makes its parameters trainable.
             self.model.set_adapter(self.model.active_adapter)
+
+    def apply_pretrained_adapter(self) -> None:
+        """Applies the pretrained adapter of a config that does not train, if the model does not have it yet.
+
+        Training sets the adapter up. Without training, the model would silently answer like its base model.
+
+        Example:
+            >>> model.apply_pretrained_adapter()
+            >>> model.has_adapter
+            True
+        """
+        adapter = self.config_obj.adapter
+        if (
+            self.config_obj.trainer.type == "none"
+            and adapter
+            and adapter.pretrained_adapter_weights
+            and not self._adapter_initialized
+            and not self._is_adapter_merged
+        ):
+            self.initialize_adapter()
 
     def prepare_for_training(self):
         """Prepare the model for training by setting up quantization and adapters.
@@ -517,6 +538,7 @@ class LLM(BaseModel):
             self.model = self.model.base_model.merge_and_unload(progressbar=progressbar)
             # Without its adapter the model is a plain one again, so training it further needs a new adapter.
             self._adapter_initialized = False
+            self._is_adapter_merged = True
         else:
             raise ValueError("This operation requires an LLM model trained with a LoRA adapter.")
 
@@ -699,7 +721,8 @@ class LLM(BaseModel):
         """Saves the model to the given path."""
         # TODO(travis): use the implementation of trainer itself to decide whether to save the model, to
         # avoid this hack
-        if self.config_obj.trainer.type != "none":
+        # A pretrained adapter is saved even without training, so that the model does not depend on its origin.
+        if self.config_obj.trainer.type != "none" or self.has_adapter:
             weights_save_path = os.path.join(save_path, MODEL_WEIGHTS_FILE_NAME)
             self._apply_torchao_save_time_quantization()
             # We initialize the model's generation configuration; otherwise, we get a validation error.
@@ -736,25 +759,21 @@ class LLM(BaseModel):
 
     def save_base_model(self, save_path):
         """Saves the LLM, after merging its adapter with `merge_and_unload`, to the given path."""
-        # TODO: see the "TODO" statement from "LLM.save()" in this module.
-        if self.config_obj.trainer.type != "none":
-            weights_save_path = os.path.join(save_path, MODEL_WEIGHTS_FILE_NAME)
-            # As in `save`, to avoid a validation error.
-            self.model.generation_config = self.generation
-            self.model.save_pretrained(weights_save_path)
-            # Training saved the adapter here. Transformers applies an adapter it finds next to the weights, so leaving
-            # it would add the adapter a second time on top of the weights it was merged into.
-            for file_name in ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin"):
-                adapter_path = os.path.join(weights_save_path, file_name)
-                if os.path.exists(adapter_path):
-                    os.remove(adapter_path)
-            # While this class initializes the tokenizer (from the base_model) automatically, and hence does not
-            # need to be saved if inference is to be done using LudwigModel.predict(), the rationale for saving the
-            # tokenizer to HuggingFace Hub is to provide access to models fine-tuned and persisted to HuggingFace Hub
-            # using Ludwig at a later time, with the ability to perform inference, independently of Ludwig itself.
-            self.tokenizer.save_pretrained(weights_save_path)
-        else:
-            logger.info("Skipped saving LLM without weight adjustments.")
+        weights_save_path = os.path.join(save_path, MODEL_WEIGHTS_FILE_NAME)
+        # As in `save`, to avoid a validation error.
+        self.model.generation_config = self.generation
+        self.model.save_pretrained(weights_save_path)
+        # Training saved the adapter here. Transformers applies an adapter it finds next to the weights, so leaving
+        # it would add the adapter a second time on top of the weights it was merged into.
+        for file_name in ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin"):
+            adapter_path = os.path.join(weights_save_path, file_name)
+            if os.path.exists(adapter_path):
+                os.remove(adapter_path)
+        # While this class initializes the tokenizer (from the base_model) automatically, and hence does not
+        # need to be saved if inference is to be done using LudwigModel.predict(), the rationale for saving the
+        # tokenizer to HuggingFace Hub is to provide access to models fine-tuned and persisted to HuggingFace Hub
+        # using Ludwig at a later time, with the ability to perform inference, independently of Ludwig itself.
+        self.tokenizer.save_pretrained(weights_save_path)
 
     def save_dequantized_base_model(self, save_path: str) -> None:
         """Upscales quantized weights of a model to fp16 and saves the result in a folder specified by save_path.
@@ -807,7 +826,19 @@ class LLM(BaseModel):
     def load(self, save_path):
         """Loads the model from the given path."""
         weights_save_path = os.path.join(save_path, MODEL_WEIGHTS_FILE_NAME)
-        if getattr(self.config_obj, "adapters", None) is not None:
+        is_trained = self.config_obj.trainer.type != "none"
+        if not os.path.exists(weights_save_path):
+            if is_trained:
+                # Without this check, loading would look for the path on the Hugging Face Hub, again and again.
+                raise FileNotFoundError(f"The model has no saved weights: {weights_save_path} does not exist.")
+            if self.config_obj.adapter:
+                # Earlier versions did not save a pretrained adapter that was not trained further.
+                self.apply_pretrained_adapter()
+                if self.is_merge_and_unload_set():
+                    self.merge_and_unload(progressbar=self.config_obj.adapter.postprocessor.progressbar)
+            else:
+                logger.info("Skipped loading LLM without weight adjustments.")
+        elif getattr(self.config_obj, "adapters", None) is not None:
             self._load_multi_adapters(weights_save_path)
         elif self.config_obj.adapter:
             # Check if the saved weights are merged (no adapter_config.json) or adapter-only
@@ -826,15 +857,14 @@ class LLM(BaseModel):
                 # Weights were already merged (merge_and_unload was done before save),
                 # so load as a regular pretrained model.
                 logger.info("Loading merged LoRA weights (no adapter_config.json found).")
+                self._is_adapter_merged = True
                 self.model = load_pretrained_from_config(
                     self.config_obj, model_config=self.model_config, weights_save_path=weights_save_path
                 )
-        elif self.config_obj.trainer.type != "none":
+        elif is_trained:
             self.model = load_pretrained_from_config(
                 self.config_obj, model_config=self.model_config, weights_save_path=weights_save_path
             )
-        else:
-            logger.info("Skipped loading LLM without weight adjustments.")
 
     def _load_multi_adapters(self, weights_save_path: str) -> None:
         """Reload a multi-adapter PeftModel saved via `save_pretrained`.
