@@ -26,6 +26,7 @@ from ludwig.constants import (
     SEARCH_ALG,
     SPLIT,
     TEST,
+    TRAIN,
     TRAINING,
     TYPE,
     VALIDATION,
@@ -202,7 +203,8 @@ def hyperopt(
     search_alg = hyperopt_config[SEARCH_ALG]
     executor = hyperopt_config[EXECUTOR]
     parameters = hyperopt_config[PARAMETERS]
-    split = hyperopt_config[SPLIT]
+    # The config calls it "train", like the trainer parameters. Everything else calls it "training".
+    split = TRAINING if hyperopt_config[SPLIT] == TRAIN else hyperopt_config[SPLIT]
     output_feature = hyperopt_config["output_feature"]
     metric = hyperopt_config[METRIC]
     goal = hyperopt_config[GOAL]
@@ -237,7 +239,7 @@ def hyperopt(
             )
     else:
         raise ValueError(
-            f'unrecognized hyperopt split "{split}". Please provide one of: { ({TRAINING, VALIDATION, TEST}) }'
+            f'unrecognized hyperopt split "{split}". Please provide one of: { ({TRAIN, VALIDATION, TEST}) }'
         )
     if output_feature == COMBINED:
         if metric != LOSS:
