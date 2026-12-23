@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import torch
-from torch import Tensor, tensor
+from torch import nn, Tensor, tensor
 from torchmetrics import MeanAbsoluteError, MeanAbsolutePercentageError, MeanSquaredError, Metric
 from torchmetrics import MeanMetric as _MeanMetric
 from torchmetrics.classification import (
@@ -453,13 +453,30 @@ class SequenceAccuracyMetric(MeanMetric):
         return torch.sum(torch.all(preds == target, dim=1)) / target.size()[0]
 
 
+def _exp_of_loss(loss: Tensor) -> Tensor:
+    """Returns the perplexity of a mean cross-entropy loss.
+
+    Float32 overflows to infinity from a loss of 89, which a confidently wrong model can reach. The result is on the CPU
+    because MPS devices do not support float64.
+    """
+    return loss.detach().cpu().double().exp()
+
+
 @register_metric(PERPLEXITY, [SEQUENCE, TEXT], MINIMIZE, LOGITS)
 class PerplexityMetric(Perplexity, LudwigMetric):
     def __init__(self, **kwargs):
         super().__init__(ignore_index=IGNORE_INDEX_TOKEN_ID)
 
     def update(self, preds: Tensor, target: Tensor) -> None:
-        super().update(preds, target.type(torch.int64))
+        # torchmetrics takes the log of a softmax, which is minus infinity when the probability rounds to 0.
+        target = target.long().flatten()
+        self.total_log_probs += nn.functional.cross_entropy(
+            preds.flatten(0, 1).float(), target, ignore_index=IGNORE_INDEX_TOKEN_ID, reduction="sum"
+        )
+        self.count += (target != IGNORE_INDEX_TOKEN_ID).sum()
+
+    def compute(self) -> Tensor:
+        return _exp_of_loss(self.total_log_probs / self.count)
 
 
 @register_metric(NEXT_TOKEN_PERPLEXITY, [SEQUENCE, TEXT], MINIMIZE, LOGITS)
@@ -468,13 +485,14 @@ class NextTokenPerplexityMetric(MeanMetric):
         super().__init__()
         self.next_token_softmax_cross_entropy_function = NextTokenSoftmaxCrossEntropyLoss({})
 
-    def get_current_value(self, preds: Tensor, target: Tensor):
-        # Perplexity can be represented as the exponential of the cross-entropy loss.
-        # https://towardsdatascience.com/perplexity-in-language-models-87a196019a94
+    def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
         # We can't use torchmetrics perplexity because it calculates normal cross-entropy
         # loss as opposed to shifted cross entropy loss.
-        shifted_loss = self.next_token_softmax_cross_entropy_function(preds, target)
-        return torch.exp(shifted_loss)
+        return self.next_token_softmax_cross_entropy_function(preds.float(), target)
+
+    def compute(self) -> Tensor:
+        # The mean of the perplexities of the batches would be dominated by the worst batch.
+        return _exp_of_loss(super().compute())
 
 
 # @register_metric("bleu", [TEXT], MAXIMIZE, RESPONSE)
