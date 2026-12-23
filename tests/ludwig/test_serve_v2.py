@@ -7,11 +7,12 @@ from unittest.mock import Mock
 
 import pandas as pd
 import pytest
+from starlette.exceptions import HTTPException
 from starlette.testclient import TestClient
 
 from ludwig import serve_ray_serve, serve_v2
 from ludwig.serve_v2 import build_request_schema, build_response_schema, ModelManager
-from ludwig.utils import serving_limits
+from ludwig.utils import server_utils, serving_limits
 from ludwig.utils.data_utils import numpy_to_python
 
 
@@ -141,6 +142,78 @@ def test_too_many_rows_are_rejected(client, monkeypatch):
     client.model.predict.assert_not_called()
 
 
+def test_rows_with_different_columns_are_limited(client, monkeypatch):
+    """The table of the rows has a cell for each of their columns, so a small body could need gigabytes."""
+    monkeypatch.setattr(server_utils, "MAX_OTHER_COLUMNS", 2)
+    assert client.post("/batch_predict", json=[{"x": 1, "a": 1}, {"x": 1, "b": 1}]).status_code == 200
+    client.model.predict.reset_mock()
+    response = client.post("/batch_predict", json=[{"x": 1, name: 1} for name in "abc"])
+    assert response.status_code == 413
+    # Names that preprocessing takes for the one of a feature are columns, too.
+    aliases = ["a_b", "a.b", "a:b", "a[b", "a]b"]
+    config = {"input_features": [{"name": "a_b", "column": "a_b", "type": "number"}]}
+    with pytest.raises(serving_limits.RequestTooLarge):
+        server_utils.check_records([{alias: 1} for alias in aliases], config)
+    client.model.predict.assert_not_called()
+
+
+def _run_limited(chunks, *, app=None):
+    """Sends the chunks of a body, or waits forever for None, and returns the status of the middleware's exception."""
+
+    async def read_all(scope, receive, send):
+        while (await receive())["more_body"]:
+            pass
+
+    async def run():
+        remaining = list(chunks)
+
+        async def receive():
+            if remaining[0] is None:
+                await asyncio.Event().wait()
+            return {"type": "http.request", "body": remaining.pop(0), "more_body": bool(remaining)}
+
+        middleware = app or serving_limits.LimitRequestSize(read_all)
+        try:
+            await middleware({"type": "http"}, receive, None)
+        except HTTPException as exc:
+            return exc.status_code
+        return 200
+
+    return run()
+
+
+def test_slow_bodies_are_given_up(monkeypatch):
+    monkeypatch.setattr(serving_limits, "BODY_TIMEOUT", 0.05)
+    assert asyncio.run(_run_limited([b"a", b"b"])) == 200
+    assert asyncio.run(_run_limited([b"a", None])) == 408
+
+
+def test_simultaneous_large_bodies_are_limited(monkeypatch):
+    """Connections that send nothing do not count, so they cannot keep others from being served."""
+    monkeypatch.setattr(serving_limits, "MAX_INCOMPLETE_BYTES", 12)
+    monkeypatch.setattr(serving_limits, "SMALL_BODY_BYTES", 4)
+
+    async def read_all(scope, receive, send):
+        while (await receive())["more_body"]:
+            pass
+
+    async def run():
+        app = serving_limits.LimitRequestSize(read_all)
+        idle = [asyncio.create_task(_run_limited([None], app=app)) for _ in range(5)]
+        await asyncio.sleep(0)
+        assert await _run_limited([b"large body", b""], app=app) == 200
+        waiting = asyncio.create_task(_run_limited([b"large", None], app=app))
+        await asyncio.sleep(0.01)
+        statuses = [await _run_limited([body, b""], app=app) for body in (b"large body", b"large", b"tiny")]
+        for task in [waiting, *idle]:
+            task.cancel()
+        await asyncio.gather(waiting, *idle, return_exceptions=True)
+        assert await _run_limited([b"large body", b""], app=app) == 200  # nothing stays reserved
+        return statuses
+
+    assert asyncio.run(run()) == [503, 200, 200]
+
+
 def test_timed_out_predictions_keep_their_slot(client):
     """They cannot be interrupted, so new ones are refused instead of piling up behind them."""
     is_released = threading.Event()
@@ -173,7 +246,7 @@ def _ray_serve_deployment(monkeypatch, model):
         return lambda cls: cls
 
     monkeypatch.setattr(serve_ray_serve, "_import_ray_serve", lambda: SimpleNamespace(deployment=deployment))
-    monkeypatch.setattr("ludwig.api.LudwigModel.load", lambda path: model)
+    monkeypatch.setattr("ludwig.api.LudwigModel.load", lambda path, backend: model)
     return serve_ray_serve.make_ludwig_deployment_class()("model"), options
 
 
@@ -209,4 +282,35 @@ def test_ray_serve_limits(monkeypatch):
     assert call(_http_request(b'[{"x": 1}, {"x": 1}, {"x": 1}]')).status_code == 413
     assert call(_http_request(b'{"x": 1, "padding": "aaaaaaaaaaaaaaaaaaaaaaaaaaa"}')).status_code == 413
     assert call(_http_request(b"[1")).status_code == call(_http_request(b"[1]")).status_code == 400
-    assert options["max_ongoing_requests"] == 2 and options["max_queued_requests"] > 0
+    assert options["max_queued_requests"] > 0
+
+
+def test_slow_clients_do_not_block_ray_serve(monkeypatch):
+    """Every request that a replica receives takes one of its places, so each of them has to end."""
+    model = Mock(config={"input_features": [{"name": "x", "column": "x", "type": "number"}]})
+    model.predict.side_effect = lambda dataset: (dataset, None)
+    deployment, options = _ray_serve_deployment(monkeypatch, model)
+    assert options["max_ongoing_requests"] > serving_limits.MAX_CONCURRENT_PREDICTIONS
+    monkeypatch.setattr(serving_limits, "BODY_TIMEOUT", 0.05)
+
+    async def stalled():
+        yield b"{"
+        await asyncio.Event().wait()
+
+    async def run():
+        slow = [asyncio.create_task(deployment(SimpleNamespace(stream=stalled))) for _ in range(3)]
+        # More than are predicted at the same time, which wait for each other.
+        answers = await asyncio.gather(*(deployment(_http_request(b'{"x": 1}')) for _ in range(5)))
+        return answers, [(await response).status_code for response in slow]
+
+    assert asyncio.run(run()) == ([{"x": 1}] * 5, [408] * 3)
+
+
+def test_waiting_for_a_slot_ends():
+    async def run():
+        slots = asyncio.Semaphore(1)
+        await slots.acquire()
+        with pytest.raises(serving_limits.WorkersBusy):
+            await serving_limits.run_bounded(slots, Mock(), timeout=0.01, waits=True)
+
+    asyncio.run(run())

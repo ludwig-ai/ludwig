@@ -84,7 +84,7 @@ class DateFeatureMixin(FeaturePreprocessingMixin):
                 datetime_obj = parse_datetime(date_value)
         except Exception as e:
             logger.error(
-                f"Error parsing date: '{date_value}' with error '{e}' "
+                f"Error parsing date: '{str(date_value)[:100]}' with error '{e}' "
                 "Please provide a datetime format that parses it "
                 "in the preprocessing section of the date feature "
                 "in the config. "

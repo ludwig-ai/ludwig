@@ -89,21 +89,42 @@ def upgrade_http(urlpath):
 
 
 @DeveloperAPI
-@functools.lru_cache(maxsize=32)
 def get_bytes_obj_from_path(path: str) -> bytes | None:
-    if is_http(path):
-        try:
-            return get_bytes_obj_from_http_path(path)
-        except Exception:
-            logger.warning(f"Failed to fetch bytes from HTTP path: {path}", exc_info=True)
-            return None
-    else:
-        try:
-            with open_file(path) as f:
-                return f.read()
-        except OSError as e:
-            logger.warning(e)
-            return None
+    """Read a local or remote file, or return None if that fails.
+
+    The last remote files are kept in memory. Local files can change, and the operating system already caches them.
+
+    Args:
+        path: Path or URL.
+
+    Returns:
+        The contents of the file, or None.
+
+    Example:
+        >>> get_bytes_obj_from_path("/no/such/file") is None
+        True
+    """
+    return _read_remote_file(path) if has_remote_protocol(path) else _read_file(path)
+
+
+@functools.lru_cache(maxsize=32)
+def _read_remote_file(path: str) -> bytes | None:
+    if not is_http(path):
+        return _read_file(path)
+    try:
+        return get_bytes_obj_from_http_path(path)
+    except Exception:
+        logger.warning(f"Failed to fetch bytes from HTTP path: {path}", exc_info=True)
+        return None
+
+
+def _read_file(path: str) -> bytes | None:
+    try:
+        with open_file(path) as f:
+            return f.read()
+    except OSError as e:
+        logger.warning(e)
+        return None
 
 
 @DeveloperAPI

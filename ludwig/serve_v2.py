@@ -26,9 +26,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ludwig.constants import COLUMN
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.utils.data_utils import numpy_to_python
-from ludwig.utils.server_utils import json_media_error
+from ludwig.utils.server_utils import InvalidRecords, json_media_error, read_records
 from ludwig.utils.serving_limits import (
-    check_batch_rows,
     LimitRequestSize,
     MAX_CONCURRENT_PREDICTIONS,
     PREDICTION_TIMEOUT,
@@ -220,6 +219,12 @@ def create_app(
             record_error(endpoint)
             logger.error("prediction_timeout endpoint=%s timeout_seconds=%.1f", endpoint, prediction_timeout)
             raise HTTPException(status_code=504, detail=f"Prediction timed out after {prediction_timeout}s") from exc
+        except RequestTooLarge as exc:
+            record_error(endpoint)
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except InvalidRecords as exc:
+            record_error(endpoint)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             logger.exception("Failed to run %s", endpoint)
             record_error(endpoint)
@@ -327,35 +332,20 @@ def create_app(
     async def batch_predict(request: Request, model=Depends(get_model)):
         start = time.monotonic()
         try:
-            body = await request.json()
-            records = body if isinstance(body, list) else [body]
-            check_batch_rows(len(records))
-            df = pd.DataFrame(records)
+            body = await request.body()
         except StarletteHTTPException:  # from `LimitRequestSize`
             record_error("batch_predict")
             raise
-        except RequestTooLarge as exc:
-            record_error("batch_predict")
-            raise HTTPException(status_code=413, detail=str(exc)) from exc
-        except Exception as exc:
-            record_error("batch_predict")
-            raise HTTPException(status_code=400, detail=f"Invalid request body: {exc}")
 
-        if error := json_media_error(model.config, df.columns):
-            record_error("batch_predict")
-            raise HTTPException(status_code=400, detail=error)
+        def predict_rows():
+            records, _ = read_records(body, model.config)
+            df = pd.DataFrame(records)
+            if missing := model_manager._input_features_set - set(df.columns):
+                raise InvalidRecords(f"Missing input features: {sorted(missing)}")
+            _log_request("batch_predict", sorted(df.columns.tolist()), batch_size=len(df))
+            return model.predict(dataset=df)
 
-        missing = model_manager._input_features_set - set(df.columns)
-        if missing:
-            record_error("batch_predict")
-            raise HTTPException(
-                status_code=400,
-                detail=f"Missing input features: {sorted(missing)}",
-            )
-
-        _log_request("batch_predict", sorted(df.columns.tolist()), batch_size=len(df))
-
-        resp_df = await run_prediction("batch_predict", lambda: model.predict(dataset=df))
+        resp_df = await run_prediction("batch_predict", predict_rows)
 
         result = numpy_to_python(resp_df.to_dict("split"))
         latency = time.monotonic() - start

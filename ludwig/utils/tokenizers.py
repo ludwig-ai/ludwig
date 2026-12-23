@@ -26,10 +26,16 @@ logger = logging.getLogger(__name__)
 
 
 SPACE_PUNCTUATION_REGEX = re.compile(r"\w+|[^\w\s]")
-COMMA_REGEX = re.compile(r"\s*,\s*")
-UNDERSCORE_REGEX = re.compile(r"\s*_\s*")
 
 TORCHSCRIPT_COMPATIBLE_TOKENIZERS = {"space", "space_punct"}
+
+
+def _split_and_strip(text: str, separator: str) -> list[str]:
+    """Split a text, and remove the whitespace around each part.
+
+    A regular expression with the whitespace around the separator needs quadratic time for long runs of spaces.
+    """
+    return [part.strip() for part in text.split(separator)]
 
 
 class BaseTokenizer:
@@ -145,12 +151,12 @@ class NgramTokenizer(BaseTokenizer):
 
 class UnderscoreStringToListTokenizer(BaseTokenizer):
     def __call__(self, text):
-        return UNDERSCORE_REGEX.split(text.strip())
+        return _split_and_strip(text, "_")
 
 
 class CommaStringToListTokenizer(BaseTokenizer):
     def __call__(self, text):
-        return COMMA_REGEX.split(text.strip())
+        return _split_and_strip(text, ",")
 
 
 class UntokenizedStringToListTokenizer(BaseTokenizer):
