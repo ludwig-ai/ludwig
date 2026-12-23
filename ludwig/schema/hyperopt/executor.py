@@ -89,12 +89,12 @@ class ExecutorConfig(schema_utils.LudwigBaseConfig):
     )
 
     pruner: str | None = schema_utils.StringOptions(
-        options=["median", "hyperband"],
+        options=["median", "hyperband", "sha", "nop"],
         default=None,
         allow_none=True,
         description=(
             "Only for the `optuna` executor: how to stop trials early whose validation metric is worse than that of "
-            "other trials. By default no trial is stopped."
+            "other trials. `sha` is successive halving. By default, and with `nop`, no trial is stopped."
         ),
     )
 
@@ -109,7 +109,7 @@ class ExecutorConfig(schema_utils.LudwigBaseConfig):
         allow_none=True,
         description=(
             "Only for the `optuna` executor: URL of a database that keeps the trials, e.g. `sqlite:///trials.db`. "
-            "Running the same study again adds `num_samples` trials to it."
+            "Running the same study again adds `num_samples` trials to it. Use another `study_name` for another search."
         ),
     )
 

@@ -1,6 +1,7 @@
 """Tests for native Optuna executor."""
 
 import logging
+import signal
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,7 +10,7 @@ import pandas as pd
 import pytest
 
 from ludwig.callbacks import Callback
-from ludwig.hyperopt.optuna_executor import _create_sampler, _suggest_params, OptunaExecutor
+from ludwig.hyperopt.optuna_executor import _create_pruner, _create_sampler, _suggest_params, OptunaExecutor
 from ludwig.hyperopt.run import hyperopt
 from ludwig.hyperopt.utils import substitute_parameters
 from ludwig.schema.model_config import ModelConfig
@@ -109,6 +110,16 @@ class TestSuggestParams:
         assert "lr" in params
         assert "bs" in params
         assert "opt" in params
+
+
+class TestPruners:
+    @pytest.mark.parametrize("pruner_type", ["median", "hyperband", "sha"])
+    def test_create_pruner(self, pruner_type):
+        assert isinstance(_create_pruner(pruner_type), optuna.pruners.BasePruner)
+
+    @pytest.mark.parametrize("pruner_type", [None, "nop"])
+    def test_no_pruner(self, pruner_type):
+        assert _create_pruner(pruner_type) is None
 
 
 class TestSamplers:
@@ -267,12 +278,13 @@ class TestThroughConfig:
         x = np.random.default_rng(0).uniform(size=200)
         return pd.DataFrame({"x": x, "y": 2 * x + 1})
 
-    def _search(self, dataset, tmp_path, epochs=1, **executor):
+    def _search(self, dataset, tmp_path, epochs=1, objective=None, **executor):
         config = {
             "input_features": [{"name": "x", "type": "number"}],
             "output_features": [{"name": "y", "type": "number"}],
             "trainer": {"epochs": epochs, "batch_size": 32},
             "hyperopt": {
+                **(objective or {}),
                 "executor": {"type": "optuna", "num_samples": 2, **executor},
                 "parameters": {
                     # YAML reads 1e-4 as a string
@@ -301,6 +313,14 @@ class TestThroughConfig:
         assert first_rates < all_rates
         assert second.ordered_trials[0].metric_score == second.experiment_analysis.best_value
 
+    def test_study_of_another_search_is_not_resumed(self, dataset, tmp_path):
+        """Its trials would be ranked together with the new ones, although their scores are of another metric."""
+        storage = f"sqlite:///{tmp_path}/trials.db"
+        self._search(dataset, tmp_path, storage=storage)
+
+        with pytest.raises(ValueError, match="study_name"):
+            self._search(dataset, tmp_path, objective={"output_feature": "y", "metric": "r2"}, storage=storage)
+
     def test_same_seed_samples_the_same_parameters(self, dataset, tmp_path):
         searches = [self._search(dataset, tmp_path / name) for name in ("a", "b")]
         parameters = [[trial.parameters for trial in search.ordered_trials] for search in searches]
@@ -314,7 +334,10 @@ class TestThroughConfig:
         prune_after_two = optuna.pruners.ThresholdPruner(upper=-1.0, n_warmup_steps=2)
         monkeypatch.setattr(optuna.pruners, "MedianPruner", lambda: prune_after_two)
 
+        sigint_handler = signal.getsignal(signal.SIGINT)
         results = self._search(dataset, tmp_path, epochs=5, pruner="median")
+
+        assert signal.getsignal(signal.SIGINT) == sigint_handler, "Ctrl-C still calls the trainer of a pruned trial"
 
         assert results.ordered_trials == []
         for trial in results.experiment_analysis.trials:

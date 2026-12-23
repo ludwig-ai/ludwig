@@ -54,6 +54,22 @@ def _create_sampler(sampler_type: str, seed: int | None = None):
         raise ValueError(f"Unknown sampler: {sampler_type}. Options: auto, gp, tpe, cmaes, random")
 
 
+def _create_pruner(pruner_type: str | None):
+    """Create an Optuna pruner from type string. None creates no pruner."""
+    import optuna
+
+    if pruner_type is None or pruner_type == "nop":
+        return None
+    elif pruner_type == "median":
+        return optuna.pruners.MedianPruner()
+    elif pruner_type == "hyperband":
+        return optuna.pruners.HyperbandPruner()
+    elif pruner_type == "sha":
+        return optuna.pruners.SuccessiveHalvingPruner()
+    else:
+        raise ValueError(f"Unknown pruner: {pruner_type}. Options: median, hyperband, sha, nop")
+
+
 def _suggest_params(trial, parameters: dict) -> dict[str, Any]:
     """Suggest parameter values for a trial based on the search space definition."""
     params = {}
@@ -176,6 +192,30 @@ class OptunaExecutor:
         self.storage = storage
         self.time_budget_s = time_budget_s
 
+    def _check_same_search(self, study) -> None:
+        """Raises an error if the stored study optimizes something else, as its scores could not be compared."""
+        objective = {
+            "output_feature": self.output_feature,
+            "metric": self.metric,
+            "goal": self.goal,
+            "split": self.split,
+        }
+        stored_objective = study.user_attrs.get("ludwig_objective", objective)
+        if stored_objective != objective:
+            raise ValueError(
+                f"The study '{self.study_name}' in '{self.storage}' was created to optimize {stored_objective}, but "
+                f"this search optimizes {objective}. Set `hyperopt.executor.study_name` to another name."
+            )
+        study.set_user_attr("ludwig_objective", objective)
+
+        # A changed search space is a legitimate way to refine a search, but the results also have the earlier trials.
+        if study.user_attrs.get("ludwig_parameters", self.parameters) != self.parameters:
+            logger.warning(
+                f"The search space differs from that of the earlier trials of the study '{self.study_name}'. The "
+                "results include trials of both."
+            )
+        study.set_user_attr("ludwig_parameters", self.parameters)
+
     def execute(
         self,
         config,
@@ -211,11 +251,7 @@ class OptunaExecutor:
     ) -> HyperoptResults:
         import optuna
 
-        pruner_obj = None
-        if self.pruner_type == "median":
-            pruner_obj = optuna.pruners.MedianPruner()
-        elif self.pruner_type == "hyperband":
-            pruner_obj = optuna.pruners.HyperbandPruner()
+        pruner_obj = _create_pruner(self.pruner_type)
 
         direction = "minimize" if self.goal != MAXIMIZE else "maximize"
         study = optuna.create_study(
@@ -225,6 +261,7 @@ class OptunaExecutor:
             storage=self.storage,
             load_if_exists=True,
         )
+        self._check_same_search(study)
         # A resumed study must not sample the parameters of its first trials again, so the seed moves on with it.
         earlier_trials = study.get_trials(states=(optuna.trial.TrialState.COMPLETE,))
         study.sampler = _create_sampler(self.sampler_type, seed=random_seed + len(study.get_trials(deepcopy=False)))

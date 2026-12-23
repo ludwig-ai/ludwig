@@ -21,7 +21,7 @@ hyperopt:
     type: optuna
     num_samples: 50                # how many trials to run
     sampler: auto                  # auto (= tpe) | gp | tpe | cmaes | random
-    pruner: null                   # null | median | hyperband (optional early stopping)
+    pruner: null                   # null | median | hyperband | sha (optional early stopping)
     study_name: ludwig_wine_rmse
     storage: null                  # or sqlite:///wine_hpo.db to keep the trials
     time_budget_s: 1800            # start no more trials after this time (default: 3600)
@@ -63,7 +63,8 @@ hyperopt:
 
 Set `storage: sqlite:///wine_hpo.db` to persist trials to disk. Running a search with the same
 `study_name` again adds `num_samples` trials to the study. The results include the successful trials
-of earlier runs. Failed trials are not repeated.
+of earlier runs. Failed trials are not repeated. Use another
+`study_name` for a search with another metric, goal, split or output feature.
 
 ### Pruning
 

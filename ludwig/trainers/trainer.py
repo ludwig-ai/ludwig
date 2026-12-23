@@ -100,6 +100,28 @@ logger = logging.getLogger(__name__)
 _TORCH210 = packaging.version.parse(torch.__version__) >= packaging.version.parse("2.1.0")
 
 
+@contextlib.contextmanager
+def _restore_signal_handlers():
+    """Restores the signal handlers on exit, also when training is interrupted by an exception or a pruned trial.
+
+    Otherwise Ctrl-C would keep calling the trainer that is gone, and keep its model in memory.
+    """
+    if threading.current_thread() != threading.main_thread():
+        yield
+        return
+    names = ("SIGINT", "SIGUSR1", "SIGUSR2")
+    handlers = {
+        getattr(signal, name): signal.getsignal(getattr(signal, name)) for name in names if hasattr(signal, name)
+    }
+    try:
+        yield
+    finally:
+        for signal_number, handler in handlers.items():
+            # None is a handler that was not set from Python, which Python cannot restore.
+            if handler is not None:
+                signal.signal(signal_number, handler)
+
+
 @register_trainer(MODEL_ECD, default=True)
 class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin, BaseTrainer):
     """Trainer is a class that trains a model."""
@@ -885,6 +907,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             dist_model=self.dist_model, model=self.model, optimizer=self.optimizer, scheduler=self.scheduler
         )
 
+    @_restore_signal_handlers()
     def train(
         self,
         training_set,
@@ -1230,13 +1253,6 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         # state dict over the network than to load the model state here, serialize it back to a state dict, then
         # load it back on the head node.
         return_value = self.model if not return_state_dict else state_dict
-
-        # restore original signal handlers
-        if self.original_sigint_handler and threading.current_thread() == threading.main_thread():
-            signal.signal(signal.SIGINT, self.original_sigint_handler)
-            if hasattr(signal, "SIGUSR1"):
-                signal.signal(signal.SIGUSR1, signal.SIG_DFL)
-                signal.signal(signal.SIGUSR2, signal.SIG_DFL)
 
         return (
             return_value,
