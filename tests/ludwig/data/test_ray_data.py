@@ -1,5 +1,6 @@
 import os
 import shutil
+import time
 from unittest import mock
 
 import numpy as np
@@ -10,6 +11,7 @@ import pytest
 ray = pytest.importorskip("ray")
 dask = pytest.importorskip("dask")
 
+from ludwig.backend import initialize_backend  # noqa: E402
 from ludwig.data.dataset.ray import RayDataset, RayDatasetBatcher, RayDatasetShardBatcher, read_remote_parquet  # noqa
 
 # Mark the entire module as distributed
@@ -393,3 +395,17 @@ def test_lazy_decode_batcher_produces_tensors(ray_cluster_2cpu, tmp_path):
         assert arr.ndim == 3, f"Expected (batch, feature_dim, max_length), got shape {arr.shape}"
         assert arr.shape[1] == feature_dim
         assert arr.shape[2] == max_length
+
+
+def test_batches_keep_their_order(ray_cluster_2cpu):
+    """Predictions are assigned to the rows of the input by position."""
+    backend = initialize_backend("ray")
+
+    def square(batch: pd.DataFrame) -> pd.DataFrame:
+        if batch["row"].iloc[0] == 0:
+            time.sleep(2)  # the first batch is the last one to finish
+        return pd.DataFrame({"square": batch["row"] ** 2})
+
+    rows = dask.dataframe.from_pandas(pd.DataFrame({"row": range(400)}), npartitions=8)
+    squares = backend.df_engine.compute(backend.df_engine.map_batches(rows, square))
+    assert squares["square"].tolist() == [row**2 for row in range(400)]

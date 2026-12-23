@@ -425,12 +425,13 @@ class _ConfigLoader(yaml.SafeLoader):
     """Loads YAML in which numbers such as 1e-08 are numbers.
 
     PyYAML follows YAML 1.1, where they are text because they have no decimal point. They are numbers in JSON, which
-    saved configs are written in, and in what users mean.
+    saved configs are written in, and in what users mean. The exponent needs a sign, because text such as 12e34 can be an
+    identifier.
     """
 
 
 _ConfigLoader.add_implicit_resolver(
-    "tag:yaml.org,2002:float", re.compile(r"^[-+]?[0-9]+(?:\.[0-9]*)?[eE][-+]?[0-9]+$"), list("-+0123456789")
+    "tag:yaml.org,2002:float", re.compile(r"^[-+]?[0-9]+(?:\.[0-9]*)?[eE][-+][0-9]+$"), list("-+0123456789")
 )
 
 

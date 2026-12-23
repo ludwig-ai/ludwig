@@ -3,6 +3,7 @@ from ludwig.constants import IMAGE
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.encoders.base import BaseEncoderConfig
 from ludwig.schema.encoders.utils import register_encoder_config
+from ludwig.schema.metadata.parameter_metadata import INTERNAL_ONLY
 
 
 class PretrainedImageEncoderConfig(BaseEncoderConfig):
@@ -23,6 +24,15 @@ class PretrainedImageEncoderConfig(BaseEncoderConfig):
             "Automatically set to True for trained models to prevent loading pretrained "
             "encoder weights from the model hub."
         ),
+    )
+
+    architecture: dict | None = schema_utils.Dict(
+        default=None,
+        description=(
+            "The Hugging Face config of the vision model. It is saved with trained models, which can be loaded without "
+            "the original one then."
+        ),
+        parameter_metadata=INTERNAL_ONLY,
     )
 
     def is_pretrained(self) -> bool:

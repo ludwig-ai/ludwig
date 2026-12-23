@@ -247,8 +247,9 @@ class SequenceConcatCombiner(Combiner):
         if seq_size is None:
             raise ConfigValidationError(
                 "The sequence combiners need the output of at least one encoder to be a sequence, but the encoders of "
-                f"{list(self.handle.input_features)} all return a single vector. Set `reduce_output: null` in the "
-                "encoder of a text, sequence, audio or time series feature, or use another combiner, such as `concat`."
+                f"{list(self.handle.input_features)} all return a single vector. Use another combiner, such as `concat`, or "
+                "an encoder of a text, sequence, audio or time series feature that can return a vector for each element, "
+                "such as `rnn` or `transformer`, with `reduce_output: null`."
             )
 
         # collect the size of the last dimension for all input feature
@@ -392,8 +393,9 @@ class SequenceCombiner(Combiner):
         if seq_size is None:
             raise ConfigValidationError(
                 "The sequence combiners need the output of at least one encoder to be a sequence, but the encoders of "
-                f"{list(self.handle.input_features)} all return a single vector. Set `reduce_output: null` in the "
-                "encoder of a text, sequence, audio or time series feature, or use another combiner, such as `concat`."
+                f"{list(self.handle.input_features)} all return a single vector. Use another combiner, such as `concat`, or "
+                "an encoder of a text, sequence, audio or time series feature that can return a vector for each element, "
+                "such as `rnn` or `transformer`, with `reduce_output: null`."
             )
 
         # collect the size of the last dimension for all input feature

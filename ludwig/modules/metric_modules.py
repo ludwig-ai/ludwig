@@ -32,11 +32,13 @@ from torchmetrics.classification import (
     MulticlassAccuracy,
     MulticlassAUROC,
 )
+from torchmetrics.functional.classification import binary_auroc
 from torchmetrics.functional.regression.r2 import _r2_score_compute, _r2_score_update
 from torchmetrics.metric import jit_distributed_available
 from torchmetrics.text import BLEUScore, CharErrorRate, WordErrorRate
 from torchmetrics.text.perplexity import Perplexity
 from torchmetrics.text.rouge import ROUGEScore
+from torchmetrics.utilities.data import dim_zero_cat
 
 from ludwig.constants import (  # RESPONSE,
     ACCURACY,
@@ -49,6 +51,7 @@ from ludwig.constants import (  # RESPONSE,
     CATEGORY,
     CATEGORY_DISTRIBUTION,
     CORN,
+    DEEP_SVDD,
     F1_MAX,
     HITS_AT_K,
     HUBER,
@@ -89,7 +92,9 @@ from ludwig.modules.loss_modules import (
     BWCEWLoss,
     CORNLoss,
     create_loss,
+    DROCCLoss,
     HuberLoss,
+    is_not_anomaly,
     loss_impl_registry,
     NextTokenSoftmaxCrossEntropyLoss,
     SequenceSoftmaxCrossEntropyLoss,
@@ -107,6 +112,7 @@ from ludwig.schema.features.loss.loss import (
     BaseLossConfig,
     BWCEWLossConfig,
     CORNLossConfig,
+    DeepSVDDLossConfig,
     get_loss_feature_registry,
     HuberLossConfig,
     SequenceSoftmaxCrossEntropyLossConfig,
@@ -779,79 +785,82 @@ def _select_labeled(scores: Tensor, labels: Tensor) -> tuple[Tensor, Tensor]:
     return scores[labels >= 0], labels[labels >= 0]
 
 
+class _AnomalyScoresMetric(LudwigMetric):
+    """Base class of metrics that need the scores of all examples at once."""
+
+    def __init__(self, **kwargs):
+        super().__init__()
+        self.add_state("scores", default=[], dist_reduce_fx="cat")
+        self.add_state("labels", default=[], dist_reduce_fx="cat")
+
+    def update(self, preds: Tensor, target: Tensor) -> None:
+        self.scores.append(preds.detach().float())
+        self.labels.append(target.detach().float())
+
+    def compute(self) -> Tensor:
+        # After a synchronization between processes, the states are tensors instead of lists.
+        if not len(self.scores):
+            return torch.tensor(float("nan"))
+        return self.compute_from_scores(dim_zero_cat(self.scores), dim_zero_cat(self.labels))
+
+    @abstractmethod
+    def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
+        raise NotImplementedError()
+
+
 @register_metric(ANOMALY_AUROC, [ANOMALY], MAXIMIZE, ANOMALY_SCORE)
-class AnomalyAUROCMetric(LudwigMetric):
-    """AUROC for anomaly detection scores.
+class AnomalyAUROCMetric(_AnomalyScoresMetric):
+    """AUROC for anomaly detection output features.
 
     Computes area under the ROC curve between anomaly scores (higher = more anomalous) and binary ground-truth labels
     (1=anomaly, 0=normal). The primary threshold-independent metric for anomaly detection quality. Requires labeled
     validation/test data.
     """
 
-    def __init__(self, **kwargs):
-        super().__init__()
-        self.add_state("scores", default=[], dist_reduce_fx="cat")
-        self.add_state("labels", default=[], dist_reduce_fx="cat")
-
-    def update(self, preds: Tensor, target: Tensor) -> None:
-        self.scores.append(preds.detach().cpu().float())
-        self.labels.append(target.detach().cpu().float())
-
-    def compute(self) -> Tensor:
-        if not self.scores:
-            return torch.tensor(float("nan"))
-        scores, labels = _select_labeled(torch.cat(self.scores), torch.cat(self.labels))
+    def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
+        scores, labels = _select_labeled(scores, labels)
         if labels.unique().numel() < 2:
             return torch.tensor(float("nan"))
-        try:
-            from torchmetrics.functional.classification import binary_auroc
-
-            return binary_auroc(scores, labels.long())
-        except (ImportError, RuntimeError, ValueError):
-            return torch.tensor(float("nan"))
-
-    def reset(self):
-        super().reset()
-        self.scores = []
-        self.labels = []
+        return binary_auroc(scores, labels.long())
 
 
 @register_metric(F1_MAX, [ANOMALY], MAXIMIZE, ANOMALY_SCORE)
-class F1MaxMetric(LudwigMetric):
+class F1MaxMetric(_AnomalyScoresMetric):
     """Maximum F1 score over all anomaly score thresholds.
 
     Sweeps all unique threshold values and returns the best achievable F1, providing a threshold-independent estimate of
     classification performance.
     """
 
-    def __init__(self, **kwargs):
-        super().__init__()
-        self.add_state("scores", default=[], dist_reduce_fx="cat")
-        self.add_state("labels", default=[], dist_reduce_fx="cat")
-
-    def update(self, preds: Tensor, target: Tensor) -> None:
-        self.scores.append(preds.detach().cpu().float())
-        self.labels.append(target.detach().cpu().float())
-
-    def compute(self) -> Tensor:
-        if not self.scores:
-            return torch.tensor(float("nan"))
-        scores, labels = _select_labeled(torch.cat(self.scores), torch.cat(self.labels))
+    def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
+        scores, labels = _select_labeled(scores, labels)
         if labels.unique().numel() < 2:
             return torch.tensor(float("nan"))
         # Going through the examples from the highest score to the lowest one gives the counts for each threshold.
         order = scores.argsort(descending=True)
         sorted_scores, true_positives = scores[order], labels[order].cumsum(0)
-        num_predicted = torch.arange(1, len(scores) + 1)
+        num_predicted = torch.arange(1, len(scores) + 1, device=scores.device)
         f1_scores = 2 * true_positives / (num_predicted + labels.sum())
         # Examples with the same score are on the same side of any threshold, so only the last one of them counts.
-        is_threshold = torch.cat([sorted_scores[1:] != sorted_scores[:-1], torch.tensor([True])])
+        is_threshold = torch.ones_like(labels, dtype=torch.bool)
+        is_threshold[:-1] = sorted_scores[1:] != sorted_scores[:-1]
         return f1_scores[is_threshold].max()
 
-    def reset(self):
-        super().reset()
-        self.scores = []
-        self.labels = []
+
+@register_metric(DEEP_SVDD, [ANOMALY], MINIMIZE, ANOMALY_SCORE)
+class DeepSVDDMetric(_AnomalyScoresMetric):
+    """The Deep SVDD loss of all examples. With a soft boundary, it is not the mean of the losses of the batches."""
+
+    def __init__(self, config: DeepSVDDLossConfig, **kwargs):
+        super().__init__()
+        self.loss_function = create_loss(config)
+
+    def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
+        return self.loss_function(scores, labels)
+
+    @classmethod
+    def can_report(cls, feature: "OutputFeature") -> bool:  # noqa: F821
+        return False
 
 
 class TrainingLossMetric(LossMetric):
@@ -867,6 +876,8 @@ class TrainingLossMetric(LossMetric):
     def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
         if isinstance(self.loss_function, TokenLoss):
             return self.loss_function.is_target(target).sum()
+        if isinstance(self.loss_function, DROCCLoss):
+            return is_not_anomaly(target).sum()
         return super().get_weight(preds, target)
 
 

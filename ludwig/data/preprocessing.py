@@ -628,7 +628,8 @@ def build_dataset(
     # Anomaly detection does not need any labels.
     for feature in features:
         if feature[TYPE] == ANOMALY and feature[COLUMN] not in dataset_df.columns:
-            logger.info(f"The dataset has no column '{feature[COLUMN]}', so all examples are unlabeled.")
+            level = logging.WARNING if mode == "training" else logging.INFO
+            logger.log(level, f"The dataset has no column '{feature[COLUMN]}', so all examples are unlabeled.")
             dataset_df = dataset_df.assign(**{feature[COLUMN]: UNLABELED})
 
     # For predictions, the parameters are only set if the splits of training have to be reproduced.

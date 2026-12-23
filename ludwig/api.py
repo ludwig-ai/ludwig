@@ -711,6 +711,9 @@ class LudwigModel:
             self._tune_batch_size_and_grad_accum(self._online_trainer, dataset, random_seed=random_seed)
 
         self.model = self._online_trainer.train_online(training_dataset)
+        if self.config_obj.model_type == MODEL_ECD and self.backend.is_coordinator():
+            calibrator = Calibrator(self.model, self.backend, batch_size=self._online_trainer.eval_batch_size)
+            calibrator.choose_anomaly_thresholds(training_dataset, TRAINING)
 
     def _run_calibration(
         self,

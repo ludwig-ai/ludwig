@@ -212,7 +212,10 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
     def get_threshold(self) -> torch.Tensor:
         """Returns the score from which on an example is an anomaly. No score reaches it until one was chosen."""
         if self.needs_threshold:
-            return self.decoder_obj.threshold
+            threshold = self.decoder_obj.threshold
+            return torch.where(
+                self.decoder_obj.is_threshold_chosen, threshold, torch.full_like(threshold, float("inf"))
+            )
         return torch.tensor(float(self._threshold))
 
     def forward(
@@ -343,6 +346,7 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
             f"({self._threshold_percentile}th percentile)."
         )
         self.decoder_obj.threshold.fill_(threshold)
+        self.decoder_obj.is_threshold_chosen.fill_(True)
 
     @staticmethod
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):

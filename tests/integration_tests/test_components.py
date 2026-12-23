@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 import torch
 from PIL import Image
+from transformers import CLIPVisionConfig, CLIPVisionModel, SiglipVisionConfig, SiglipVisionModel
 
 from ludwig.api import LudwigModel
 from ludwig.error import ConfigValidationError
@@ -182,14 +183,20 @@ def _anomaly_config(**output_feature) -> dict:
         ],
         "output_features": [{"name": "anomaly", "type": "anomaly", **output_feature}],
         "preprocessing": {"split": {"type": "fixed"}},
-        "trainer": {"epochs": 30, "learning_rate": 0.001},
+        "trainer": {"epochs": 30, "learning_rate": 0.001, "batch_size": 32},
     }
 
 
-@pytest.mark.parametrize("loss_type", ["deep_svdd", "deep_sad", "drocc"])
-def test_anomaly_detection(tmp_path, anomaly_dataset, loss_type):
-    model = LudwigModel(_anomaly_config(loss={"type": loss_type}), backend="local", logging_level=logging.ERROR)
+@pytest.mark.parametrize(
+    "loss",
+    [{"type": "deep_svdd"}, {"type": "deep_svdd", "nu": 0}, {"type": "deep_sad"}, {"type": "drocc"}],
+    ids=["soft_svdd", "hard_svdd", "deep_sad", "drocc"],
+)
+def test_anomaly_detection(tmp_path, anomaly_dataset, loss):
+    model = LudwigModel(_anomaly_config(loss=loss), backend="local", logging_level=logging.ERROR)
     results = model.train(anomaly_dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    losses = results.train_stats["training"]["anomaly"]["loss"]
+    assert losses[-1] < 0.95 * losses[0]
     model = LudwigModel.load(f"{results.output_directory}/model", backend="local")
     test_set = anomaly_dataset[anomaly_dataset["split"] == 2].reset_index(drop=True)
 
@@ -242,3 +249,54 @@ def test_warns_if_the_scores_can_become_useless(tmp_path, anomaly_dataset, caplo
         model.train(anomaly_dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
     assert model.config["combiner"]["type"] == (combiner_type or "concat")
     assert ("may stop to tell anomalies" in caplog.text) == is_warning_expected
+
+
+def test_labeled_anomalies_do_not_make_a_model_look_worse(tmp_path, anomaly_dataset):
+    model = LudwigModel(_anomaly_config(), backend="local", logging_level=logging.ERROR)
+    model.train(anomaly_dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    test_set = anomaly_dataset[anomaly_dataset["split"] == 2].drop(columns="split")
+    losses = []
+    for dataset in (test_set, test_set[test_set["anomaly"] == 0]):
+        for batch_size in (7, 100):  # the loss is the same for any batch size
+            metrics, _, _ = model.evaluate(dataset, batch_size=batch_size)
+            losses += [metrics["anomaly"]["loss"], metrics["combined"]["loss"]]
+    assert losses == pytest.approx([losses[0]] * 8, rel=1e-4)
+
+
+def test_online_training_chooses_an_anomaly_threshold(anomaly_dataset):
+    model = LudwigModel(_anomaly_config(), backend="local", logging_level=logging.ERROR)
+    normal = anomaly_dataset[anomaly_dataset["anomaly"] == 0]
+    model.train_online(normal)
+    assert model.predict(normal)[0]["anomaly_predictions"].mean() == pytest.approx(0.05, abs=0.02)
+
+
+@pytest.mark.parametrize(
+    "encoder, model_cls, config",
+    [("clip", CLIPVisionModel, CLIPVisionConfig), ("siglip", SiglipVisionModel, SiglipVisionConfig)],
+)
+def test_pretrained_image_encoder_is_loaded_without_the_original_model(tmp_path, encoder, model_cls, config):
+    pretrained = tmp_path / "pretrained"
+    sizes = {"hidden_size": 16, "intermediate_size": 16, "num_hidden_layers": 1, "num_attention_heads": 2}
+    model_cls(config(**sizes, image_size=32, patch_size=16)).save_pretrained(pretrained)
+    rows = []
+    for index in range(20):
+        path = str(tmp_path / f"{index}.png")
+        Image.fromarray(np.full((24, 24, 3), 200 * (index % 2) + index, dtype=np.uint8)).save(path)
+        rows.append((path, "light" if index % 2 else "dark"))
+    dataset = pd.DataFrame(rows, columns=["image", "category"])
+    image_feature = {
+        "name": "image",
+        "type": "image",
+        "encoder": {"type": encoder, "pretrained_model_name_or_path": str(pretrained)},
+    }
+    config = {
+        "input_features": [image_feature],
+        "output_features": [{"name": "category", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    results = model.train(dataset, output_directory=str(tmp_path / "results"), skip_save_processed_input=True)
+    expected, _ = model.predict(dataset)
+    pretrained.rename(tmp_path / "moved")
+    predictions, _ = LudwigModel.load(f"{results.output_directory}/model", backend="local").predict(dataset)
+    pd.testing.assert_frame_equal(predictions, expected)

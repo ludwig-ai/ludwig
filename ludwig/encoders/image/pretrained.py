@@ -19,16 +19,28 @@ from ludwig.schema.encoders.image.pretrained import (
 logger = logging.getLogger(__name__)
 
 
-def _get_config(config_cls, encoder_cls: type[ImageEncoder], model_name: str, use_pretrained: bool):
+def _get_config(
+    config_cls, encoder_cls: type[ImageEncoder], model_name: str, use_pretrained: bool, architecture: dict | None
+):
     """Returns the architecture of a model whose weights are loaded later, or that starts with random weights."""
-    default_name = inspect.signature(encoder_cls.__init__).parameters["pretrained_model_name_or_path"].default
+    if architecture:
+        return config_cls.from_dict(architecture)
     if not use_pretrained:
         return config_cls()
-    if model_name != default_name:
-        return config_cls.from_pretrained(model_name)
     # The default configs are those of the default models, so loading one does not need the Hugging Face Hub. Only the
     # images that DINOv2 was trained with are larger, which changes the number of position embeddings.
-    return config_cls(image_size=518) if config_cls.model_type == "dinov2" else config_cls()
+    default_config = config_cls(image_size=518) if config_cls.model_type == "dinov2" else config_cls()
+    if model_name == inspect.signature(encoder_cls.__init__).parameters["pretrained_model_name_or_path"].default:
+        return default_config
+    # Models that were saved before Ludwig 0.18.3 do not have the architecture.
+    try:
+        return config_cls.from_pretrained(model_name)
+    except OSError as error:
+        logger.warning(
+            f"Could not load the config of `{model_name}`, so the model is assumed to have the architecture of the "
+            f"default model of the encoder. Its predictions are wrong if it does not. Error: {error}"
+        )
+        return default_config
 
 
 def _resize(images: torch.Tensor, size: int) -> torch.Tensor:
@@ -56,6 +68,7 @@ class CLIPImageEncoder(ImageEncoder):
         use_pretrained: bool = True,
         trainable: bool = True,
         saved_weights_in_checkpoint: bool = False,
+        architecture: dict | None = None,
         encoder_config=None,
         **kwargs,
     ):
@@ -70,9 +83,10 @@ class CLIPImageEncoder(ImageEncoder):
         else:
             logger.info("Instantiating CLIP vision model without pretrained weights.")
             self.model = CLIPVisionModel(
-                _get_config(CLIPVisionConfig, type(self), pretrained_model_name_or_path, use_pretrained)
+                _get_config(CLIPVisionConfig, type(self), pretrained_model_name_or_path, use_pretrained, architecture)
             )
 
+        self.architecture = self.model.config.to_diff_dict()
         self._output_dim = self.model.config.hidden_size
 
         for p in self.model.parameters():
@@ -114,6 +128,7 @@ class DINOv2ImageEncoder(ImageEncoder):
         use_pretrained: bool = True,
         trainable: bool = True,
         saved_weights_in_checkpoint: bool = False,
+        architecture: dict | None = None,
         encoder_config=None,
         **kwargs,
     ):
@@ -128,9 +143,10 @@ class DINOv2ImageEncoder(ImageEncoder):
         else:
             logger.info("Instantiating DINOv2 model without pretrained weights.")
             self.model = Dinov2Model(
-                _get_config(Dinov2Config, type(self), pretrained_model_name_or_path, use_pretrained)
+                _get_config(Dinov2Config, type(self), pretrained_model_name_or_path, use_pretrained, architecture)
             )
 
+        self.architecture = self.model.config.to_diff_dict()
         self._output_dim = self.model.config.hidden_size
 
         for p in self.model.parameters():
@@ -172,6 +188,7 @@ class SigLIPImageEncoder(ImageEncoder):
         use_pretrained: bool = True,
         trainable: bool = True,
         saved_weights_in_checkpoint: bool = False,
+        architecture: dict | None = None,
         encoder_config=None,
         **kwargs,
     ):
@@ -186,9 +203,10 @@ class SigLIPImageEncoder(ImageEncoder):
         else:
             logger.info("Instantiating SigLIP vision model without pretrained weights.")
             self.model = SiglipVisionModel(
-                _get_config(SiglipVisionConfig, type(self), pretrained_model_name_or_path, use_pretrained)
+                _get_config(SiglipVisionConfig, type(self), pretrained_model_name_or_path, use_pretrained, architecture)
             )
 
+        self.architecture = self.model.config.to_diff_dict()
         self._output_dim = self.model.config.hidden_size
 
         for p in self.model.parameters():

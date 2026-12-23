@@ -13,6 +13,8 @@
 # limitations under the License.
 # ==============================================================================
 
+import math
+
 import torch
 import torch.nn.functional as F
 from torch import nn, Tensor
@@ -327,12 +329,23 @@ class AnomalyScoreInputsMixin:
         return ANOMALY_SCORE
 
 
+def is_not_anomaly(target: Tensor) -> Tensor:
+    """Returns which examples can be normal: those that are not labeled as anomalies."""
+    return target != 1
+
+
+def _mean_or_zero(values: Tensor) -> Tensor:
+    """Returns the mean, or 0 with a gradient if there are no values."""
+    return values.mean() if values.numel() else values.sum()
+
+
 @register_loss(DeepSVDDLossConfig)
 class DeepSVDDLoss(nn.Module, AnomalyScoreInputsMixin):
-    """Deep SVDD loss.
+    """Deep SVDD loss, for the examples that are not labeled as anomalies.
 
     Hard-boundary: L = mean(||z - c||^2)
-    Soft-boundary (nu > 0): L = R + (1/nu) * mean(max(0, dist_sq - R))
+    Soft-boundary (nu > 0): L = R + (1/nu) * mean(max(0, dist_sq - R)), where R is the (1 - nu)-th quantile of dist_sq.
+    This is the value of R for which L is the lowest.
 
     Reference: Ruff et al., ICML 2018.
     """
@@ -342,13 +355,14 @@ class DeepSVDDLoss(nn.Module, AnomalyScoreInputsMixin):
         self.nu = config.nu
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
-        dist_sq = preds
-        if self.nu > 0:
-            R = torch.quantile(dist_sq.detach(), 1.0 - self.nu).clamp(min=0.0)
-            loss = R + (1.0 / self.nu) * torch.mean(torch.clamp(dist_sq - R, min=0.0))
-        else:
-            loss = torch.mean(dist_sq)
-        return loss
+        dist_sq = preds[is_not_anomaly(target)].float()
+        if self.nu == 0 or not dist_sq.numel():
+            return _mean_or_zero(dist_sq)
+        # At most the share nu of the examples is outside of R. An interpolated quantile is not optimal and would push some
+        # examples away from the center. R has a gradient. Otherwise, a batch of one, which is not outside, had none.
+        num_inside = len(dist_sq) - math.floor(self.nu * len(dist_sq) + 1e-6)
+        R = dist_sq.kthvalue(max(num_inside, 1)).values
+        return R + (1.0 / self.nu) * torch.mean(torch.clamp(dist_sq - R, min=0.0))
 
 
 @register_loss(DeepSADLossConfig)
@@ -380,8 +394,8 @@ class DeepSADLoss(nn.Module, AnomalyScoreInputsMixin):
 class DROCCLoss(nn.Module, AnomalyScoreInputsMixin):
     """DROCC loss: adversarial regularisation to prevent hypersphere collapse.
 
-    This is the part that pulls the examples to the center, which is also what evaluation reports. The part that pushes
-    perturbed examples away needs the layers of the model, see ``AnomalyOutputFeature``.
+    This is the part that pulls the examples to the center, except for labeled anomalies. It is also what evaluation
+    reports. The part that pushes perturbed examples away needs the layers of the model, see ``AnomalyOutputFeature``.
 
     Reference: Goyal et al., ICML 2020.
     """
@@ -390,12 +404,30 @@ class DROCCLoss(nn.Module, AnomalyScoreInputsMixin):
         super().__init__()
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
-        return torch.mean(preds)
+        return _mean_or_zero(preds[is_not_anomaly(target)])
 
 
 def _as_two_classes(logits: Tensor) -> Tensor:
     """Turns the single logit of binary outputs into the logits of both classes, which have the same probabilities."""
     return torch.stack([torch.zeros_like(logits), logits], dim=-1) if logits.dim() == 1 else logits
+
+
+def _is_known(logits: Tensor, target: Tensor, background_class: int | None) -> Tensor:
+    """Returns which examples are of a known class, and not of the background class."""
+    if background_class is None:
+        return torch.ones_like(target, dtype=torch.bool)
+    if background_class >= logits.shape[-1]:
+        raise ValueError(
+            f"The `background_class` of the loss is {background_class}, but the output feature only has the classes 0 to "
+            f"{logits.shape[-1] - 1}. Look up the index of the class in `str2idx` in training_set_metadata.json."
+        )
+    return target != background_class
+
+
+def _get_negative_entropy(logits: Tensor) -> Tensor:
+    """Returns sum(p * log(p)) for each example, which is the lowest if all classes have the same probability."""
+    log_probabilities = torch.log_softmax(logits, dim=-1)
+    return (log_probabilities.exp() * log_probabilities).sum(dim=-1)
 
 
 @register_loss(EntropicOpenSetLossConfig)
@@ -408,7 +440,7 @@ class EntropicOpenSetLoss(nn.Module, LogitsInputsMixin):
     For unknown/background samples (target == background_class):
         L = sum_i( p_i * log(p_i) )   # negative entropy → maximise entropy
 
-    Without a background_class this reduces to standard cross-entropy.
+    The loss is the mean over all examples. Without a background_class it is the standard cross-entropy.
 
     Reference: https://arxiv.org/abs/1811.04110
     """
@@ -420,23 +452,10 @@ class EntropicOpenSetLoss(nn.Module, LogitsInputsMixin):
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         logits, target = _as_two_classes(preds[LOGITS] if isinstance(preds, dict) else preds), target.long()
 
-        if self.background_class is None:
-            return F.cross_entropy(logits, target)
-
-        known_mask = target != self.background_class
-        unknown_mask = ~known_mask
-
-        loss = logits.new_tensor(0.0)
-
-        if known_mask.any():
-            loss = loss + F.cross_entropy(logits[known_mask], target[known_mask])
-
-        if unknown_mask.any():
-            probs = torch.softmax(logits[unknown_mask], dim=-1)
-            # Negative entropy: p * log(p). Minimising this maximises H(p).
-            loss = loss + (probs * torch.log(probs + EPSILON)).sum(dim=-1).mean()
-
-        return loss
+        is_known = _is_known(logits, target, self.background_class)
+        return torch.where(
+            is_known, F.cross_entropy(logits, target, reduction="none"), _get_negative_entropy(logits)
+        ).mean()
 
 
 @register_loss(ObjectosphereLossConfig)
@@ -454,7 +473,7 @@ class ObjectosphereLoss(nn.Module, LogitsInputsMixin):
     so out-of-distribution inputs produce near-uniform, low-magnitude outputs
     that are easy to detect with a simple norm threshold at inference time.
 
-    Without a background_class this reduces to CE + known-class hinge only.
+    The loss is the mean over all examples. Without a background_class it is CE + known-class hinge only.
 
     Reference: https://arxiv.org/abs/1811.04110
     """
@@ -468,33 +487,11 @@ class ObjectosphereLoss(nn.Module, LogitsInputsMixin):
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         logits, target = _as_two_classes(preds[LOGITS] if isinstance(preds, dict) else preds), target.long()
 
-        if self.background_class is None:
-            # No unknowns: CE + magnitude push for all samples.
-            ce = F.cross_entropy(logits, target)
-            mag = logits.norm(dim=-1)
-            hinge = torch.clamp(self.xi - mag, min=0.0).pow(2).mean()
-            return ce + hinge
-
-        known_mask = target != self.background_class
-        unknown_mask = ~known_mask
-
-        loss = logits.new_tensor(0.0)
-
-        if known_mask.any():
-            known_logits = logits[known_mask]
-            ce = F.cross_entropy(known_logits, target[known_mask])
-            mag = known_logits.norm(dim=-1)
-            hinge = torch.clamp(self.xi - mag, min=0.0).pow(2).mean()
-            loss = loss + ce + hinge
-
-        if unknown_mask.any():
-            unknown_logits = logits[unknown_mask]
-            probs = torch.softmax(unknown_logits, dim=-1)
-            neg_entropy = (probs * torch.log(probs + EPSILON)).sum(dim=-1).mean()
-            mag_penalty = unknown_logits.norm(dim=-1).pow(2).mean()
-            loss = loss + neg_entropy + self.zeta * mag_penalty
-
-        return loss
+        is_known = _is_known(logits, target, self.background_class)
+        magnitude = logits.norm(dim=-1)
+        known_loss = F.cross_entropy(logits, target, reduction="none") + (self.xi - magnitude).clamp(min=0).square()
+        unknown_loss = _get_negative_entropy(logits) + self.zeta * magnitude.square()
+        return torch.where(is_known, known_loss, unknown_loss).mean()
 
 
 @register_loss(FocalLossConfig)

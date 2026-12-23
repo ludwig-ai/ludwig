@@ -27,6 +27,7 @@ import dask
 import numpy as np
 import pandas as pd
 import ray
+import ray.data
 import ray.train as rt
 import torch
 from fsspec.config import conf
@@ -921,6 +922,10 @@ class RayBackend(RemoteTrainingMixin, Backend):
 
     def initialize(self):
         initialize_ray()
+
+        # Predictions, labels and rows of the input belong together by their position. By default, Ray Data returns the
+        # batches in the order in which they are finished.
+        ray.data.DataContext.get_current().execution_options.preserve_order = True
 
         dask.config.set(scheduler=ray_dask_get)
         # Disable placement groups on dask

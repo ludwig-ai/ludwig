@@ -1536,21 +1536,27 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                         sums[index] += hidden.sum(dim=0)
                         counts[index] += len(hidden)
         self.model.train(was_training)
-        has_bias = any(
-            parameter.requires_grad and name.endswith("bias")
-            for module in (self.model.input_features, self.model.combiner)
-            for name, parameter in module.named_parameters()
-        )
+
+        def has_bias(*modules: torch.nn.Module) -> bool:
+            return any(
+                parameter.requires_grad and name.endswith("bias")
+                for module in modules
+                for name, parameter in module.named_parameters()
+            )
+
+        is_input_biased = has_bias(self.model.input_features, self.model.combiner)
         for of, total, count, num_anomalies in zip(features, sums, counts, num_labeled_anomalies, strict=True):
             total, count = self.distributed.allreduce(total), self.distributed.allreduce(count)
             num_anomalies = self.distributed.allreduce(num_anomalies)
             of.initialize_center(total / count.clamp(min=1))
-            if has_bias and not (of.loss.type == "deep_sad" and num_anomalies > 0) and self.is_coordinator():
+            can_collapse = is_input_biased or (of.loss.type != "drocc" and has_bias(of.fc_stack))
+            if can_collapse and not (of.loss.type == "deep_sad" and num_anomalies > 0) and self.is_coordinator():
                 logger.warning(
                     f"The anomaly feature '{of.feature_name}' may stop to tell anomalies from normal examples in a long "
-                    "training. The encoders or the combiner have bias parameters, with which the model can learn to give "
+                    "training. Some layers have bias parameters, with which the model can learn to give "
                     "all examples the same score. The training loss does not show that. Check `anomaly_auroc` on a "
-                    "validation set with labeled anomalies. To avoid it, use the `concat` combiner without layers, freeze "
+                    "validation set with labeled anomalies. To avoid it, use the `concat` combiner without layers, keep "
+                    "`fc_use_bias: false` in the decoder, freeze "
                     "the encoders (`trainable: false`), or use the `deep_sad` loss with some labeled anomalies."
                 )
 

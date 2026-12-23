@@ -669,3 +669,12 @@ def test_anomaly_metrics_ignore_unlabeled_examples():
         metric.update(scores[:3], labels[:3])
         metric.update(scores[3:], labels[3:])
         assert metric.compute().item() == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("metric_cls", [metric_modules.F1MaxMetric, metric_modules.AnomalyAUROCMetric])
+def test_anomaly_metrics_after_a_synchronization_between_processes(metric_cls):
+    """Torchmetrics replaces the lists of a metric with tensors then."""
+    metric = metric_cls()
+    metric.update(torch.tensor([0.1, 0.9]), torch.tensor([0.0, 1.0]))
+    metric.scores, metric.labels = torch.cat(metric.scores), torch.cat(metric.labels)
+    assert metric.compute().item() == 1

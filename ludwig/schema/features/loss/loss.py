@@ -481,7 +481,7 @@ class DeepSVDDLossConfig(BaseLossConfig):
     Trains the encoder to map normal data into a compact hypersphere centred at c.
     Hard-boundary objective: L = mean(||z - c||^2) for all training points.
     Soft-boundary (nu > 0): L = R + (1/nu) * mean(max(0, ||z - c||^2 - R)) where
-    R is the nu-th quantile of distances (no gradient through R).
+    R is the (1 - nu)-th quantile of distances, for which L is the lowest.
 
     Reference: Ruff et al., "Deep One-Class Classification", ICML 2018.
     """
@@ -495,7 +495,6 @@ class DeepSVDDLossConfig(BaseLossConfig):
         default=0.1,
         min=0.0,
         max=1.0,
-        min_inclusive=False,
         description=(
             "Fraction of training examples allowed outside the hypersphere (soft-boundary mode). "
             "Set nu=0 for hard-boundary SVDD where all points are pulled toward c."

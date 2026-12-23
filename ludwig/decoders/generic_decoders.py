@@ -235,8 +235,8 @@ class AnomalyDecoder(Decoder):
         logger.debug(f" {self.name}")
         self.register_buffer("center", torch.zeros(self.input_size))
         self.register_buffer("is_center_initialized", torch.tensor(False))
-        # Not infinite, which the trainer takes for a sign of a failed training.
-        self.register_buffer("threshold", torch.tensor(torch.finfo(torch.float32).max))
+        self.register_buffer("is_threshold_chosen", torch.tensor(False))
+        self.register_buffer("threshold", torch.tensor(0.0))
 
     def initialize_center(self, center: torch.Tensor) -> None:
         """Sets the hypersphere center.
