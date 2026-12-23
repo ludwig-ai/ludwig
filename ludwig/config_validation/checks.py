@@ -10,6 +10,7 @@ from transformers import AutoConfig
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import (
     AUDIO,
+    AUTO,
     BINARY,
     IMAGE,
     IN_MEMORY,
@@ -763,6 +764,11 @@ def check_preference_trainer_config(config: "ModelConfig") -> None:
         raise ConfigValidationError(
             f"The KTO trainer requires `trainer.batch_size` of at least {MIN_KTO_BATCH_SIZE}: it estimates a KL divergence by pairing each "
             "prompt with the response of another example of the batch. `gradient_accumulation_steps` does not help."
+        )
+    if trainer.type == "kto" and trainer.batch_size == AUTO and trainer.max_batch_size < MIN_KTO_BATCH_SIZE:
+        raise ConfigValidationError(
+            f"The KTO trainer needs batches of at least {MIN_KTO_BATCH_SIZE} examples, which "
+            f"`trainer.max_batch_size: {trainer.max_batch_size}` does not allow."
         )
     if trainer.validation_metric != LOSS:
         raise ConfigValidationError(
