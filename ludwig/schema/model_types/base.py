@@ -27,6 +27,7 @@ from ludwig.schema.defaults.base import BaseDefaultsConfig
 from ludwig.schema.features.base import BaseInputFeatureConfig, BaseOutputFeatureConfig, FeatureCollection
 from ludwig.schema.hyperopt import HyperoptConfig
 from ludwig.schema.model_types.utils import (
+    get_default_combiner_type,
     merge_fixed_preprocessing_params,
     merge_with_defaults,
     sanitize_and_filter_combiner_entities_,
@@ -95,13 +96,8 @@ class ModelConfig(schema_utils.LudwigBaseConfig, ABC):
 
         config = upgrade_config_dict_to_latest_version(config)
 
-        # Default combiner to ft_transformer for 3+ input features (better accuracy)
-        if (
-            "combiner" not in config
-            and config.get("model_type", "ecd") == "ecd"
-            and len(config.get(INPUT_FEATURES, [])) >= 3
-        ):
-            config["combiner"] = {"type": "ft_transformer"}
+        if "combiner" not in config and config.get("model_type", "ecd") == "ecd":
+            config["combiner"] = {"type": get_default_combiner_type(len(config.get(INPUT_FEATURES, [])))}
 
         # Use sanitized feature names.
         # NOTE: This must be kept consistent with build_dataset()

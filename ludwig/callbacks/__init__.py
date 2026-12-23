@@ -137,6 +137,10 @@ class Callback(ABC):
     def on_hyperopt_trial_end(self, parameters: HyperoptConfigDict, **kwargs):
         """Called after the end of each hyperparameter optimization trial.
 
+        The Optuna executor also passes the outcome of the trial as keyword arguments, to callbacks that accept them:
+        ``metric_name`` (``feature/metric``), ``metric_score`` (None if the trial failed) and ``error`` (the exception
+        that made the trial fail, None if it succeeded). The Ray Tune executor passes only ``parameters``.
+
         Args:
             parameters: The full parameter dict for this hyperopt trial.
         """
