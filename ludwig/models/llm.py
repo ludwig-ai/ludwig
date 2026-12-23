@@ -19,7 +19,7 @@ from ludwig.constants import (
 )
 from ludwig.features.base_feature import NonPropertyModuleWrapper, OutputFeature
 from ludwig.features.text_feature import TextOutputFeature
-from ludwig.globals import MODEL_WEIGHTS_FILE_NAME
+from ludwig.globals import MODEL_HYPERPARAMETERS_FILE_NAME, MODEL_WEIGHTS_FILE_NAME
 from ludwig.models.base import BaseModel
 from ludwig.modules.training_hooks import NEFTuneHook
 from ludwig.schema.features.base import BaseOutputFeatureConfig, FeatureCollection
@@ -874,6 +874,41 @@ class LLM(BaseModel):
         self.model.set_adapter(active)
         self._adapter_initialized = True
         logger.info("Reloaded adapters: %s (active=%s)", names, active)
+
+    def activate_trained_adapter(self) -> str:
+        """Activates the adapter that was trained, for models that were saved without the name of the active one.
+
+        Only one of several adapters is trained. Ludwig versions before 0.18.1 trained the first one of the config, but
+        saved them sorted by name. The other LoRA adapters still have the zeros that they start with, so the trained one
+        can be recognized. If it cannot, a warning says how to choose it and the active adapter does not change.
+
+        Returns:
+            The name of the active adapter.
+
+        Example:
+            >>> model.load(model_directory)
+            >>> model.activate_trained_adapter()
+            'summarize'
+        """
+        trained_names = set()
+        for parameter_name, parameter in self.model.named_parameters():
+            # For example `base_model.model.h.0.attn.q_proj.lora_B.summarize.weight`
+            _, is_lora, adapter_parameter = parameter_name.partition(".lora_B.")
+            if is_lora and parameter.count_nonzero() > 0:
+                trained_names.add(adapter_parameter.rpartition(".")[0])
+
+        if len(trained_names) == 1:
+            active = trained_names.pop()
+            self.model.set_adapter(active)
+            logger.info(f"The model was saved without its active adapter. Activated the trained one, `{active}`.")
+        else:
+            active = self.model.active_adapter
+            logger.warning(
+                f"The model was saved without its active adapter, and the trained one cannot be recognized. Using "
+                f"`{active}`. If it is not the trained one, set `adapters.active` in the saved "
+                f"{MODEL_HYPERPARAMETERS_FILE_NAME} to one of {sorted(self.model.peft_config)}."
+            )
+        return active
 
     def get_args(self):
         """Returns init arguments for constructing this model."""

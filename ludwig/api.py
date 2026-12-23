@@ -1608,6 +1608,9 @@ class LudwigModel:
         logger.info(f"Loading model from {model_dir}")
         config = backend.broadcast_return(lambda: load_json(os.path.join(model_dir, MODEL_HYPERPARAMETERS_FILE_NAME)))
 
+        # Ludwig 0.18.1 and later always save which adapter is active.
+        has_unknown_active_adapter = bool(config.get("adapters")) and config["adapters"].get("active") is None
+
         # Upgrades deprecated fields and adds new required fields in case the config loaded from disk is old.
         config_obj = ModelConfig.from_dict(config)
 
@@ -1634,6 +1637,8 @@ class LudwigModel:
         # load model weights
         logger.info(f"Loading model weights from {model_dir}")
         ludwig_model.load_weights(model_dir, from_checkpoint)
+        if has_unknown_active_adapter:
+            ludwig_model.config_obj.adapters.active = ludwig_model.model.activate_trained_adapter()
 
         # If merge_and_unload was NOT performed before saving (i.e., adapter weights exist),
         # we need to merge them now for inference.
