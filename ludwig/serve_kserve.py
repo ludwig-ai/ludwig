@@ -61,7 +61,7 @@ def _build_model_class():
         def load(self) -> bool:
             from ludwig.api import LudwigModel
 
-            self._model = LudwigModel.load(self.model_path)
+            self._model = LudwigModel.load(self.model_path, backend="local")
             self.ready = True
             logger.info("KServe loaded Ludwig model from %s", self.model_path)
             return self.ready
@@ -148,15 +148,14 @@ def _infer_request_to_records(request: Any) -> list[dict]:
     inputs = []
     for infer_input in request.inputs:
         shape = infer_input.shape
-        if shape:
-            check_batch_rows(shape[0])
-            # With a dimension of zero, a tensor without values can have others of any size.
-            if min(shape) < 1:
-                raise ValueError(f"Expected positive dimensions, found the shape {shape}.")
+        # Dimensions of zero or one can be arbitrarily large or many, whatever the number of values.
+        if not 1 <= len(shape) <= 2 or min(shape) < 1:
+            raise ValueError(f"Expected rows of values or of vectors, found the shape {shape}.")
+        check_batch_rows(shape[0])
         if infer_input.datatype == "BYTES":
             values = [value.decode("utf-8") if isinstance(value, bytes) else value for value in infer_input.data]
         else:
-            # Gives the rows of inputs with several dimensions, such as vectors, their shape.
+            # Gives vectors a list for each row.
             values = infer_input.as_numpy().tolist()
         inputs.append({"name": infer_input.name, "data": values})
     records = _v2_inputs_to_records(inputs)

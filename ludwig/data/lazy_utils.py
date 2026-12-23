@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import hashlib
 import os
-import tempfile
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
@@ -287,13 +287,13 @@ def cache_media_file(
     path = cache_dir / f"{feature_name}_{digest.hexdigest()[:40]}{suffix}"
     if not path.is_file():
         # A process that stops while it writes must not leave half a file under the final name.
-        descriptor, temporary_path = tempfile.mkstemp(dir=cache_dir, suffix=suffix)
-        os.close(descriptor)
+        # Files of `tempfile` could not be read by the other users of a shared directory.
+        temporary_path = cache_dir / f"{uuid.uuid4().hex}{suffix}"
         try:
-            write(temporary_path)
+            write(str(temporary_path))
             os.replace(temporary_path, path)
         except BaseException:
-            os.unlink(temporary_path)
+            temporary_path.unlink(missing_ok=True)
             raise
     return str(path)
 

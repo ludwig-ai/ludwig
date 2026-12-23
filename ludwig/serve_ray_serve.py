@@ -32,6 +32,7 @@ from ludwig.utils.serving_limits import (
     PREDICTION_TIMEOUT,
     read_body,
     RequestTooLarge,
+    RequestTooSlow,
     run_bounded,
     WorkersBusy,
 )
@@ -40,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 # Requests that wait for a replica in each HTTP proxy. Ray Serve answers further ones with status 503.
 MAX_QUEUED_REQUESTS = 100
+# Requests that a replica receives or predicts. More than it can predict at once, so slow clients do not block it.
+MAX_ONGOING_REQUESTS = 8
 
 
 def _import_ray_serve():
@@ -79,14 +82,15 @@ def make_ludwig_deployment_class(num_replicas: int = 1, ray_actor_options: dict 
     @serve.deployment(
         num_replicas=num_replicas,
         ray_actor_options=ray_actor_options or {},
-        max_ongoing_requests=MAX_CONCURRENT_PREDICTIONS,
+        max_ongoing_requests=MAX_ONGOING_REQUESTS,
         max_queued_requests=MAX_QUEUED_REQUESTS,
     )
     class LudwigDeployment:
         def __init__(self, model_path: str) -> None:
             from ludwig.api import LudwigModel
 
-            self._model = LudwigModel.load(model_path)
+            # Each replica predicts by itself. By default, it would start Ray jobs that need resources of the cluster.
+            self._model = LudwigModel.load(model_path, backend="local")
             self._slots = asyncio.Semaphore(MAX_CONCURRENT_PREDICTIONS)
             logger.info("Ray Serve replica loaded Ludwig model from %s", model_path)
 
@@ -110,9 +114,11 @@ def make_ludwig_deployment_class(num_replicas: int = 1, ray_actor_options: dict 
                 async def work():
                     return await asyncio.to_thread(predict_body, body)
 
-                predictions, is_batch = await run_bounded(self._slots, work, PREDICTION_TIMEOUT)
+                predictions, is_batch = await run_bounded(self._slots, work, PREDICTION_TIMEOUT, waits=True)
             except RequestTooLarge as exc:
                 return JSONResponse({"error": str(exc)}, status_code=413)
+            except RequestTooSlow as exc:
+                return JSONResponse({"error": str(exc)}, status_code=408)
             except InvalidRecords as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
             except WorkersBusy:

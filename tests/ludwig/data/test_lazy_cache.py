@@ -184,6 +184,20 @@ def test_other_datasets_do_not_get_the_files_of_the_first_one(media: str, tmp_pa
     assert len({*first, *second}) == len(list(tmp_path.iterdir())) == (3 if media == "audio" else 2)
 
 
+def test_cached_media_can_be_shared(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from ludwig.features.image_feature import _cache_image_column_to_disk
+
+    opaque, transparent = Image.new("RGB", (8, 8)), Image.new("RGB", (8, 8))
+    transparent.info["transparency"] = (0, 0, 0)
+    paths = _cache_image_column_to_disk([opaque, transparent], tmp_path, "x")
+    assert len(set(paths)) == 2
+    expected = tmp_path / "expected"
+    expected.touch()
+    assert all(Path(path).stat().st_mode == expected.stat().st_mode for path in paths)  # as the umask says
+
+
 @pytest.mark.parametrize("change", ["nothing", "paths", "contents", "parameters"])
 def test_decoded_media_are_only_reused_for_the_same_files(change: str, tmp_path: Path) -> None:
     """The splits of a dataset with the same number of rows used to share their decoded media."""

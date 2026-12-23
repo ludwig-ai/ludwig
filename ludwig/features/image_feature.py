@@ -245,8 +245,8 @@ def _cache_image_column_to_disk(
                     "Expected PIL.Image, bytes, numpy.ndarray, torch.Tensor, or dict."
                 )
 
-        palette = pil_img.getpalette()
-        contents = [pil_img.mode.encode(), repr(pil_img.size).encode(), repr(palette).encode(), pil_img.tobytes()]
+        properties = (pil_img.mode, pil_img.size, pil_img.getpalette(), pil_img.info.get("transparency"))
+        contents = [repr(properties).encode(), pil_img.tobytes()]
         paths.append(cache_media_file(cache_dir, feature_name, contents, ".png", partial(pil_img.save, format="PNG")))
 
     return paths

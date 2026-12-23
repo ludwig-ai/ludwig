@@ -7,14 +7,18 @@ MAX_BATCH_ROWS = 256
 MAX_CONCURRENT_PREDICTIONS = 2
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
 PREDICTION_TIMEOUT = 30.0
-# Only bodies over this size count towards the limit on simultaneous ones, so idle connections do not use it up.
-LARGE_BODY_BYTES = 1024 * 1024
-MAX_CONCURRENT_LARGE_BODIES = 4
+# Bodies up to the first size are always received. The others share what is received at the same time.
+SMALL_BODY_BYTES = 1024 * 1024
+MAX_INCOMPLETE_BYTES = 4 * MAX_REQUEST_BYTES
 BODY_TIMEOUT = 30.0
 
 
 class RequestTooLarge(ValueError):
     """The request exceeds a serving limit."""
+
+
+class RequestTooSlow(Exception):
+    """The body of a request did not arrive in time."""
 
 
 class WorkersBusy(Exception):
@@ -38,27 +42,31 @@ def check_batch_rows(num_rows: int, max_rows: int | None = None) -> None:
 
 
 async def read_body(stream: AsyncIterable[bytes]) -> bytes:
-    """Reads the body of a request, and stops when it is too large.
+    """Reads the body of a request, and stops when it is too large or takes too long.
 
     Args:
         stream: The chunks of the body, for example `request.stream()`.
 
     Returns:
-        The body. Raises `RequestTooLarge` if it exceeds the byte limit.
+        The body. Raises `RequestTooLarge` if it exceeds the byte limit, and `RequestTooSlow` after the deadline.
 
     Example:
         >>> body = await read_body(request.stream())
     """
     body = bytearray()
-    async for chunk in stream:
-        body += chunk
-        if len(body) > MAX_REQUEST_BYTES:
-            raise RequestTooLarge("Prediction request exceeds the byte limit.")
+    try:
+        async with asyncio.timeout(BODY_TIMEOUT):
+            async for chunk in stream:
+                body += chunk
+                if len(body) > MAX_REQUEST_BYTES:
+                    raise RequestTooLarge("Prediction request exceeds the byte limit.")
+    except TimeoutError as exc:
+        raise RequestTooSlow("The request took too long to arrive.") from exc
     return bytes(body)
 
 
 class LimitRequestSize:
-    """ASGI middleware that limits the size of request bodies, the time to send them, and how many are large.
+    """ASGI middleware that limits the size of request bodies, the time to send them, and what arrives at once.
 
     Requests get status 413, 408 or 503 when they exceed a limit.
 
@@ -68,7 +76,7 @@ class LimitRequestSize:
 
     def __init__(self, app: Callable[..., Awaitable[None]]):
         self.app = app
-        self._large_bodies = asyncio.Semaphore(MAX_CONCURRENT_LARGE_BODIES)
+        self._num_incomplete_bytes = 0
 
     async def __call__(self, scope: dict, receive: Callable[[], Awaitable[dict]], send: Callable) -> None:
         if scope["type"] != "http":
@@ -78,12 +86,17 @@ class LimitRequestSize:
         from starlette.exceptions import HTTPException
 
         num_bytes = 0
+        num_reserved_bytes = 0
         is_complete = False
-        has_large_body = False
         deadline = asyncio.get_running_loop().time() + BODY_TIMEOUT
 
+        def reserve(new_reservation: int) -> None:
+            nonlocal num_reserved_bytes
+            self._num_incomplete_bytes += new_reservation - num_reserved_bytes
+            num_reserved_bytes = new_reservation
+
         async def limited_receive() -> dict:
-            nonlocal num_bytes, is_complete, has_large_body
+            nonlocal num_bytes, is_complete
             if is_complete:  # what follows the body is the end of the connection, which can take any time
                 return await receive()
             try:
@@ -95,27 +108,30 @@ class LimitRequestSize:
             is_complete = not message.get("more_body", False)
             if num_bytes > MAX_REQUEST_BYTES:
                 raise HTTPException(status_code=413, detail="Prediction request exceeds the byte limit.")
-            if num_bytes > LARGE_BODY_BYTES and not has_large_body:
-                if self._large_bodies.locked():
+            if is_complete:
+                reserve(0)
+            elif num_bytes > SMALL_BODY_BYTES:
+                if self._num_incomplete_bytes + num_bytes - num_reserved_bytes > MAX_INCOMPLETE_BYTES:
                     raise HTTPException(status_code=503, detail="Prediction workers are busy.")
-                await self._large_bodies.acquire()
-                has_large_body = True
+                reserve(num_bytes)
             return message
 
         try:
             await self.app(scope, limited_receive, send)
         finally:
-            if has_large_body:
-                self._large_bodies.release()
+            reserve(0)
 
 
-async def run_bounded[T](slots: asyncio.Semaphore, work: Callable[[], Awaitable[T]], timeout: float) -> T:
+async def run_bounded[T](
+    slots: asyncio.Semaphore, work: Callable[[], Awaitable[T]], timeout: float, waits: bool = False
+) -> T:
     """Runs inference in one of a fixed number of slots, and stops waiting for it after a deadline.
 
     Args:
         slots: One permit for each inference that may run at the same time.
         work: Starts the inference.
         timeout: Seconds to wait for it.
+        waits: Whether to wait for a free slot as well, up to the same number of seconds.
 
     Returns:
         What the inference returns. Raises `WorkersBusy` if no slot is free, and `TimeoutError` after the deadline.
@@ -123,9 +139,13 @@ async def run_bounded[T](slots: asyncio.Semaphore, work: Callable[[], Awaitable[
     Example:
         >>> predictions = await run_bounded(slots, lambda: asyncio.to_thread(predict), timeout=30)
     """
-    if slots.locked():
+    if slots.locked() and not waits:
         raise WorkersBusy
-    await slots.acquire()
+    try:
+        async with asyncio.timeout(timeout):
+            await slots.acquire()
+    except TimeoutError as exc:
+        raise WorkersBusy from exc
 
     def finished(task: asyncio.Task) -> None:
         slots.release()

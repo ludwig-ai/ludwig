@@ -71,10 +71,7 @@ def check_records(records: list, config: dict) -> set[str]:
         raise InvalidRecords(error)
     # The table has a cell for each row and column, however few of them the rows have. Prompts can use other columns than
     # the features, so some are allowed.
-    features = config.get("input_features", [])
-    feature_columns = {get_sanitized_feature_name(feature.get(COLUMN) or feature.get(NAME)) for feature in features}
-    num_other_columns = sum(get_sanitized_feature_name(str(column)) not in feature_columns for column in columns)
-    if num_other_columns > MAX_OTHER_COLUMNS:
+    if len(columns) > len(config.get("input_features", [])) + MAX_OTHER_COLUMNS:
         raise RequestTooLarge(f"The rows have more than {MAX_OTHER_COLUMNS} columns that are not input features.")
     return columns
 

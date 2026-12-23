@@ -26,7 +26,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
-from PIL import Image
 from pydantic import BaseModel, create_model, Field
 from scipy.io import wavfile
 
@@ -45,7 +44,7 @@ from ludwig.utils.serving_limits import (
     run_bounded,
     WorkersBusy,
 )
-from ludwig.utils.serving_media import decode_audio_upload, decode_image_upload, InvalidMedia, MediaBudget, MediaCost
+from ludwig.utils.serving_media import check_image_upload, decode_audio_upload, InvalidMedia, MediaBudget, MediaCost
 from ludwig.utils.serving_metrics import export_metrics, METRICS_AVAILABLE, record_error, record_success
 
 logger = logging.getLogger(__name__)
@@ -355,10 +354,11 @@ def _get_inputs(config: dict) -> dict[str, _Input]:
 def _read_media_upload(
     upload: "UploadFile", media_input: _Input, files: ExitStack, budget: MediaBudget
 ) -> tuple[str, MediaCost]:
-    """Decodes an upload, and returns the path of a temporary file for preprocessing, which decodes the file again.
+    """Checks an upload, and returns the path of a temporary file for preprocessing.
 
-    The file has the decoded media that were checked, and neither the name nor the contents of the upload, which both
-    influence how a file is decoded.
+    Images are written as they are, so that preprocessing reads them as it did for the training. Their format was
+    recognized by the contents, and preprocessing does not use the name. The decoder of audio also understands files that
+    refer to others, so only the decoded samples are written.
     """
     upload.file.seek(0, os.SEEK_END)
     if upload.file.tell() > MAX_UPLOAD_BYTES:
@@ -366,13 +366,10 @@ def _read_media_upload(
     upload.file.seek(0)
     contents = upload.file.read(MAX_UPLOAD_BYTES + 1)
     if media_input.type == IMAGE:
-        image, cost = decode_image_upload(bytearray(contents), budget)
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as media_file:
+        cost = check_image_upload(bytearray(contents), budget)
+        with tempfile.NamedTemporaryFile(delete=False) as media_file:
             files.callback(os.unlink, media_file.name)
-            # PIL has the channels last, and no dimension for a single one.
-            pixels = image.permute(1, 2, 0).numpy()
-            pixels = pixels[..., 0] if pixels.shape[-1] == 1 else pixels
-            Image.fromarray(pixels).save(media_file, format="PNG", compress_level=1)
+            media_file.write(contents)
     else:
         samples, sampling_rate, cost = decode_audio_upload(contents, budget, media_input.sampling_rates)
         with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as media_file:
@@ -437,13 +434,13 @@ def _read_table(dataset: Any) -> dict:
     except (TypeError, ValueError, RecursionError) as exc:
         raise InvalidTable("Send the rows as JSON in the form field 'dataset'.") from exc
     # Pandas takes other forms too, but the limits only count lists of rows.
+    index = table.get("index") if isinstance(table, dict) else None
     is_table = (
         isinstance(table, dict)
         and isinstance(table.get("columns"), list)
         and isinstance(table.get("data"), list)
         and all(isinstance(row, list) and len(row) == len(table["columns"]) for row in table["data"])
-        and isinstance(table.get("index", []), list)
-        and len(table.get("index") or table["data"]) == len(table["data"])
+        and (index is None or (isinstance(index, list) and len(index) == len(table["data"])))
     )
     if not is_table:
         raise InvalidTable("'dataset' needs 'columns', a list of names, and 'data', a list of rows with their values.")

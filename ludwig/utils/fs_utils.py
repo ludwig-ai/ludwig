@@ -90,41 +90,41 @@ def upgrade_http(urlpath):
 
 @DeveloperAPI
 def get_bytes_obj_from_path(path: str) -> bytes | None:
-    """Read a local or remote file, or return None if that fails. The last files are kept in memory.
+    """Read a local or remote file, or return None if that fails.
+
+    The last remote files are kept in memory. Local files can change, and the operating system already caches them.
 
     Args:
         path: Path or URL.
+
+    Returns:
+        The contents of the file, or None.
 
     Example:
         >>> get_bytes_obj_from_path("/no/such/file") is None
         True
     """
-    version = None
-    if not has_remote_protocol(path):
-        try:
-            status = os.stat(path)
-            version = (status.st_mtime_ns, status.st_size)
-        except OSError:  # reading the file logs the problem
-            pass
-    return _read_file_version(path, version)
+    return _read_remote_file(path) if has_remote_protocol(path) else _read_file(path)
 
 
 @functools.lru_cache(maxsize=32)
-def _read_file_version(path: str, version: tuple[int, int] | None) -> bytes | None:
-    """Read a file. The version is only a key of the cache, so that changed files are read again."""
-    if is_http(path):
-        try:
-            return get_bytes_obj_from_http_path(path)
-        except Exception:
-            logger.warning(f"Failed to fetch bytes from HTTP path: {path}", exc_info=True)
-            return None
-    else:
-        try:
-            with open_file(path) as f:
-                return f.read()
-        except OSError as e:
-            logger.warning(e)
-            return None
+def _read_remote_file(path: str) -> bytes | None:
+    if not is_http(path):
+        return _read_file(path)
+    try:
+        return get_bytes_obj_from_http_path(path)
+    except Exception:
+        logger.warning(f"Failed to fetch bytes from HTTP path: {path}", exc_info=True)
+        return None
+
+
+def _read_file(path: str) -> bytes | None:
+    try:
+        with open_file(path) as f:
+            return f.read()
+    except OSError as e:
+        logger.warning(e)
+        return None
 
 
 @DeveloperAPI

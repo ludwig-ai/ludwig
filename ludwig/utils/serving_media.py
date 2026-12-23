@@ -82,19 +82,19 @@ class MediaBudget:
         self.audio_samples -= cost.audio_samples
 
 
-def decode_image_upload(image_bytes: bytearray, budget: MediaBudget) -> tuple[torch.Tensor, MediaCost]:
-    """Decodes an uploaded image, after checking its size, and takes it from the budget.
+def check_image_upload(image_bytes: bytearray, budget: MediaBudget) -> MediaCost:
+    """Checks the size and the contents of an uploaded image, and takes it from the budget.
 
     Args:
         image_bytes: Contents of the upload.
         budget: What the request may still use.
 
     Returns:
-        The image as a tensor of channels, height and width, and its size. Raises `RequestTooLarge` if it is too large,
-        and `InvalidMedia` if it is not a supported image.
+        The size of the image. Raises `RequestTooLarge` if it is too large, and `InvalidMedia` if it is not a supported
+        image.
 
     Example:
-        >>> image, cost = decode_image_upload(bytearray(png_file.read()), MediaBudget())
+        >>> cost = check_image_upload(bytearray(png_file.read()), MediaBudget())
     """
     try:
         # Restrict the header reader to formats supported by the upload decoder.
@@ -114,9 +114,12 @@ def decode_image_upload(image_bytes: bytearray, budget: MediaBudget) -> tuple[to
     budget.spend(cost)
 
     try:
-        return decode_image(torch.frombuffer(image_bytes, dtype=torch.uint8)), cost
+        image = decode_image(torch.frombuffer(image_bytes, dtype=torch.uint8))
     except RuntimeError as exc:
         raise InvalidMedia("Upload a supported image file.") from exc
+    if image.shape[-2] * image.shape[-1] > cost.pixels:  # the two decoders disagree about the size
+        raise InvalidMedia("Upload a supported image file.")
+    return cost
 
 
 # Starts of the containers that hold their own samples.
@@ -135,8 +138,15 @@ _AUDIO_SIGNATURES = (
     b"#!AMR",
     b"\x0b\x77",  # AC-3
 )
-# Text that makes the decoder take a file for a description of streams, wherever it is in the file.
-_STREAM_DESCRIPTIONS = (b"c=IN IP", b"<MPD", b"<SmoothStreamingMedia", b"<CompositionPlaylist")
+# Text, in lower case, that the decoder needs to take a file for a description of streams, wherever it is in the file. All
+# are long enough not to be in compressed audio by chance.
+_STREAM_DESCRIPTIONS = (
+    b"c=in ip",
+    b"dash:profile",
+    b"profile:dash1",
+    b"<smoothstreamingmedia",
+    b"<compositionplaylist",
+)
 _TRANSPORT_STREAM_PACKET_SIZE = 188
 
 
@@ -156,9 +166,14 @@ def _is_audio_container(audio_bytes: bytes) -> bool:
 
     The decoder also understands formats that refer to other files, such as playlists, and picks one by the contents.
     """
-    if any(description in audio_bytes for description in _STREAM_DESCRIPTIONS):
+    lowercase_bytes = audio_bytes.lower()
+    if any(description in lowercase_bytes for description in _STREAM_DESCRIPTIONS):
         return False
     view = memoryview(audio_bytes)
+    # Some encoders write zeros before the first tag or frame.
+    first_bytes = bytes(view[:65536]).lstrip(b"\0")
+    if first_bytes.startswith(b"ID3"):
+        view = view[min(len(view), 65536) - len(first_bytes) :]
     # The decoder skips such tags before it looks at the contents. Their size has seven bits in each of four bytes.
     while len(view) >= 10 and view[:3] == b"ID3":
         size = 0
@@ -175,7 +190,6 @@ def _is_audio_container(audio_bytes: bytes) -> bool:
         # The first box of an MP4 file is a short list of its brands.
         or (header[4:8] == b"ftyp" and 8 <= int.from_bytes(header[:4], "big") <= 1024)
         or first_packets[::_TRANSPORT_STREAM_PACKET_SIZE] == b"\x47" * 3
-        # Some encoders write zeros before the first frame.
         or _is_audio_frame(bytes(view[:65536]).lstrip(b"\0")[:3])
     )
 

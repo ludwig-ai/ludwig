@@ -123,6 +123,7 @@ def test_kserve_infer_request(predictor, from_grpc):
     [
         InferRequest(("x", np.ones(3))),
         InferRequest(("x", np.ones((1, 10**7, 0)))),
+        InferRequest(("x", np.ones((1, 2) + (1,) * 30))),
         InferRequest(),
         {"instances": [{"x": 1}] * 3},
         [1, 2],

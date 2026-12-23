@@ -16,7 +16,9 @@ import io
 import json
 import logging
 import os
+import struct
 import sys
+import zlib
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock
@@ -36,6 +38,7 @@ from ludwig.constants import BATCH_SIZE, DECODER, TRAINER
 from ludwig.serve import server
 from ludwig.utils import serving_limits, serving_media
 from ludwig.utils.data_utils import read_csv
+from ludwig.utils.image_utils import read_image_from_path
 from tests.integration_tests.utils import (
     audio_feature,
     category_feature,
@@ -537,6 +540,9 @@ def test_work_to_convert_sampling_rates_is_limited(monkeypatch):
     [
         (b"\xff\xfb\x90", True),  # MP3
         (bytes(500) + b"\xff\xfb\x90", True),
+        (bytes(500) + b"ID3\x04\x00\x00\x00\x00\x00\x02ab\xff\xfb\x90", True),
+        (b"fLaC" + bytes(600) + b"<MPD", True),  # can be in compressed audio by chance
+        (b"fLaC" + bytes(600) + b"<mpd profiles='urn:mpeg:DASH:profile:isoff-live:2011'", False),
         (b"\xff\xf1\x50", True),  # AAC
         (b"\x00\x00\x00\x20ftypM4A ", True),
         (b".snd\x00\x00\x00\x18", True),
@@ -600,18 +606,41 @@ def _png_bytes(color, mode="RGB", size=(16, 16)) -> bytes:
     return file.getvalue()
 
 
-@pytest.mark.parametrize("mode, color", [("L", 7), ("LA", (7, 9)), ("RGB", (1, 2, 3)), ("RGBA", (1, 2, 3, 4))])
-def test_image_uploads_keep_their_pixels(mode, color):
+def _palette_png() -> bytes:
+    file = io.BytesIO()
+    Image.new("RGB", (16, 16), (255, 0, 0)).quantize(4).save(file, format="PNG")
+    return file.getvalue()
+
+
+def _deep_png() -> bytes:
+    """A PNG of three channels with 16 bits, which PIL cannot write."""
+
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    rows = (b"\0" + struct.pack(">HHH", 65535, 256, 0) * 16) * 16
+    header = struct.pack(">IIBBBBB", 16, 16, 16, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+@pytest.mark.parametrize(
+    "image_bytes",
+    [_png_bytes(7, "L"), _png_bytes((7, 9), "LA"), _png_bytes((1, 2, 3, 4), "RGBA"), _palette_png(), _deep_png()],
+    ids=["gray", "gray with alpha", "alpha", "palette", "16 bits"],
+)
+def test_images_are_read_as_for_the_training(image_bytes, tmp_path):
+    training_path = tmp_path / "image.png"
+    training_path.write_bytes(image_bytes)
     seen = []
 
     def predict(dataset):
-        seen.extend(Image.open(path).copy() for path in dataset["media"])
+        seen.extend(read_image_from_path(path, 3) for path in dataset["media"])
         return pd.DataFrame({"result": [1]}), None
 
     model = _media_model("image")
     model.predict.side_effect = predict
-    assert _post_batch(model, ["a"], {"a": _png_bytes(color, mode)}).status_code == 200
-    assert (seen[0].mode, seen[0].getpixel((3, 5))) == (mode, color)
+    assert _post_batch(model, ["a"], {"a": image_bytes}).status_code == 200
+    assert torch.equal(seen[0], read_image_from_path(str(training_path), 3))
 
 
 def test_photos_with_added_pictures_are_accepted():
@@ -692,3 +721,12 @@ def test_batches_have_to_be_tables(dataset):
     data = {"dataset": json.dumps(dataset)} if dataset is not None else {"other": "1"}
     assert TestClient(server(model)).post("/batch_predict", data=data).status_code == 400
     model.predict.assert_not_called()
+
+
+@pytest.mark.parametrize("index", [None, [7]])
+def test_batches_can_have_an_index(index):
+    model = Mock(config={"input_features": [{"name": "x", "column": "x", "type": "number"}], "output_features": []})
+    model.predict.side_effect = lambda dataset: (dataset, None)
+    data = {"dataset": json.dumps({"columns": ["x"], "data": [[1]], "index": index})}
+    response = TestClient(server(model)).post("/batch_predict", data=data)
+    assert (response.status_code, response.json()["index"]) == (200, index or [0])
