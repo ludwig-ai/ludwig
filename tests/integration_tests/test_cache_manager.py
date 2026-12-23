@@ -52,7 +52,7 @@ def test_cache_dataset(use_cache_dir, use_split, use_df, tmpdir, change_test_dir
         training_set = create_dataset("train")
         test_set = create_dataset("test")
         validation_set = create_dataset("validation")
-        cache_key = manager.get_cache_key(training_set, config)
+        cache_key = manager.get_cache_key(training_set, config, validation_set, test_set)
 
     training_set_metadata = {
         CHECKSUM: cache_key,
@@ -104,3 +104,24 @@ def test_cache_dataset(use_cache_dir, use_split, use_df, tmpdir, change_test_dir
 
     for cache_path in cache_map.values():
         assert not os.path.exists(cache_path)
+
+
+@pytest.mark.parametrize("changed_split", [None, "train", "validation", "test"])
+def test_changed_split_file_invalidates_cache(tmpdir, changed_split):
+    """Only the training file used to be checked, so new validation or test rows were ignored."""
+    manager = PreprocessedDataCache(PandasDatasetManager(backend=LocalTestBackend()))
+    config = {"input_features": [], "output_features": [], "preprocessing": {}}
+    paths = {name: Path(tmpdir) / f"{name}.csv" for name in ("train", "validation", "test")}
+    for path in paths.values():
+        path.write_text("x,y\n1,2\n")
+
+    def get_checksum():
+        splits = {name: wrap(str(path)) for name, path in paths.items()}
+        cache = manager.get_dataset_cache(config, None, splits["train"], splits["test"], splits["validation"])
+        return cache.checksum
+
+    original_checksum = get_checksum()
+    if changed_split:
+        paths[changed_split].write_text("x,y\n1,2\n3,4\n")
+
+    assert (get_checksum() == original_checksum) == (changed_split is None)

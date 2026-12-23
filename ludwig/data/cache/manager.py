@@ -125,7 +125,7 @@ class PreprocessedDataCache:
             }
             return DatasetCache(config, key, cache_map, self._dataset_manager)
         else:
-            key = self.get_cache_key(training_set, config)
+            key = self.get_cache_key(training_set, config, validation_set, test_set)
             cache_map = {
                 META: self.get_cache_path(training_set, key, META, "json"),
                 TRAINING: self.get_cache_path(training_set, key, TRAINING),
@@ -134,8 +134,14 @@ class PreprocessedDataCache:
             }
             return DatasetCache(config, key, cache_map, self._dataset_manager)
 
-    def get_cache_key(self, dataset: CacheableDataset, config: dict) -> str:
-        return calculate_checksum(dataset, config)
+    def get_cache_key(
+        self,
+        dataset: CacheableDataset,
+        config: dict,
+        validation_set: CacheableDataset | None = None,
+        test_set: CacheableDataset | None = None,
+    ) -> str:
+        return calculate_checksum(dataset, config, validation_set, test_set)
 
     def get_cache_path(self, dataset: CacheableDataset | None, key: str, tag: str, ext: str | None = None) -> str:
         if self._cache_dir is None and dataset is not None:

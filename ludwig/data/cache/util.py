@@ -5,12 +5,23 @@ from ludwig.types import ModelConfigDict
 from ludwig.utils.data_utils import hash_dict
 
 
-def calculate_checksum(original_dataset: CacheableDataset, config: ModelConfigDict):
+def calculate_checksum(
+    original_dataset: CacheableDataset,
+    config: ModelConfigDict,
+    validation_set: CacheableDataset | None = None,
+    test_set: CacheableDataset | None = None,
+):
     """Calculates a checksum for a dataset and model config.
 
     The checksum is used to determine if the dataset and model config have changed since the last time the model was
     trained. If either has changed, a different checksum will be produced which will lead to a cache miss and force
     preprocessing to be performed again.
+
+    Args:
+        original_dataset: The whole dataset, or the training set if the splits are separate datasets.
+        config: The model config.
+        validation_set: The validation set, if it is a separate dataset.
+        test_set: The test set, if it is a separate dataset.
     """
     features = config.get(INPUT_FEATURES, []) + config.get(OUTPUT_FEATURES, []) + config.get("features", [])
     info = {
@@ -26,6 +37,11 @@ def calculate_checksum(original_dataset: CacheableDataset, config: ModelConfigDi
         "feature_types": [feature[TYPE] for feature in features],
         "feature_preprocessing": [feature.get(PREPROCESSING, {}) for feature in features],
     }
+
+    # Only added when present, to keep the checksums of single datasets as they were.
+    for split_name, split_dataset in (("validation_checksum", validation_set), ("test_checksum", test_set)):
+        if split_dataset is not None:
+            info[split_name] = split_dataset.checksum
 
     # LLM-specific params
     if "prompt" in config:
