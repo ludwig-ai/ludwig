@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import pathlib
 from typing import Any
@@ -598,6 +599,46 @@ def test_llm_multi_adapter_registration_and_merge(tmpdir, csv_filename):
     preds, _ = reloaded.predict(dataset=prediction_df, output_directory=output_directory)
     preds = convert_preds(preds)
     assert preds
+
+
+@pytest.mark.llm
+@pytest.mark.parametrize("is_recognizable", [True, False])
+def test_load_multi_adapter_model_without_the_active_adapter(tmpdir, csv_filename, is_recognizable, caplog):
+    """Before 0.18.1, the first adapter of the config was trained, but the first one by name was active after loading."""
+    input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
+    output_features = [text_feature(name="output")]
+    config = {
+        MODEL_TYPE: MODEL_LLM,
+        BASE_MODEL: TEST_MODEL_NAME,
+        INPUT_FEATURES: input_features,
+        OUTPUT_FEATURES: output_features,
+        TRAINER: {TYPE: "finetune", BATCH_SIZE: 4, EPOCHS: 1, "learning_rate": 0.01},
+        "adapters": {"adapters": {"z_trained": {"type": "lora", "r": 4}, "a_untrained": {"type": "lora", "r": 4}}},
+        BACKEND: LOCAL_BACKEND,
+    }
+    dataset = generate_data(input_features, output_features, filename=csv_filename, num_examples=25)
+    model = LudwigModel(config)
+    if not is_recognizable:
+        config[TRAINER]["learning_rate"] = 0.0
+        model = LudwigModel(config)
+    output_directory = model.train(dataset=dataset, output_directory=str(tmpdir)).output_directory
+
+    model_directory = os.path.join(output_directory, MODEL_FILE_NAME)
+    config_path = os.path.join(model_directory, "model_hyperparameters.json")
+    with open(config_path) as config_file:
+        saved_config = json.load(config_file)
+    assert saved_config["adapters"]["active"] == "z_trained"
+    saved_config["adapters"]["active"] = None
+    with open(config_path, "w") as config_file:
+        json.dump(saved_config, config_file)
+
+    with caplog.at_level(logging.WARNING, logger="ludwig.models.llm"):
+        loaded = LudwigModel.load(model_directory, backend=LOCAL_BACKEND)
+
+    expected = "z_trained" if is_recognizable else "a_untrained"
+    assert loaded.model.model.active_adapter == expected
+    assert loaded.config_obj.adapters.active == expected
+    assert ("set `adapters.active`" in caplog.text) != is_recognizable
 
 
 # TODO(arnav): p-tuning and prefix tuning have errors when enabled that seem to stem from distributed training:
