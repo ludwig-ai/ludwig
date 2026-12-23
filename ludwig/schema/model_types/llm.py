@@ -108,6 +108,9 @@ class LLMModelConfig(ModelConfig):
                         f"adapter name in `adapters.adapters` ({adapter_names}) or the "
                         "`adapters.merge.name` field."
                     )
+            if self.adapters.active is None:
+                # Saving the config sorts the adapters by name, so afterwards the first one could be another.
+                self.adapters.active = adapter_names[0]
             if self.adapters.merge is not None:
                 merge = self.adapters.merge
                 if not merge.sources:
