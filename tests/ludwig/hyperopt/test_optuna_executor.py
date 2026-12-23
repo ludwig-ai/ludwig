@@ -3,10 +3,14 @@
 import logging
 from types import SimpleNamespace
 
+import numpy as np
+import optuna
+import pandas as pd
 import pytest
 
 from ludwig.callbacks import Callback
 from ludwig.hyperopt.optuna_executor import _create_sampler, _suggest_params, OptunaExecutor
+from ludwig.hyperopt.run import hyperopt
 
 
 class TestOptunaExecutorInit:
@@ -41,57 +45,55 @@ class TestOptunaExecutorInit:
 
 class TestSuggestParams:
     def test_uniform(self):
-        import optuna
-
         study = optuna.create_study()
         trial = study.ask()
         params = _suggest_params(trial, {"x": {"space": "uniform", "lower": 0.0, "upper": 1.0}})
         assert 0.0 <= params["x"] <= 1.0
 
     def test_loguniform(self):
-        import optuna
-
         study = optuna.create_study()
         trial = study.ask()
         params = _suggest_params(trial, {"lr": {"space": "loguniform", "lower": 1e-5, "upper": 1e-1}})
         assert 1e-5 <= params["lr"] <= 1e-1
 
     def test_int(self):
-        import optuna
-
         study = optuna.create_study()
         trial = study.ask()
         params = _suggest_params(trial, {"n": {"space": "int", "lower": 1, "upper": 10}})
         assert isinstance(params["n"], int)
         assert 1 <= params["n"] <= 10
 
-    def test_categorical(self):
-        import optuna
+    @pytest.mark.parametrize(
+        "space,allowed",
+        [
+            ({"space": "quniform", "lower": 0, "upper": 1, "q": 0.25}, {0, 0.25, 0.5, 0.75, 1}),
+            ({"space": "qrandint", "lower": 0, "upper": 8, "q": 4}, {0, 4, 8}),
+            ({"space": "lograndint", "lower": 1, "upper": 3}, {1, 2, 3}),
+        ],
+    )
+    def test_quantized_and_log_integer_spaces(self, space, allowed):
+        study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=0))
+        assert {_suggest_params(study.ask(), {"x": space})["x"] for _ in range(30)} <= allowed
 
+    def test_categorical(self):
         study = optuna.create_study()
         trial = study.ask()
         params = _suggest_params(trial, {"opt": {"space": "choice", "categories": ["adam", "sgd"]}})
         assert params["opt"] in ["adam", "sgd"]
 
     def test_grid_search(self):
-        import optuna
-
         study = optuna.create_study()
         trial = study.ask()
         params = _suggest_params(trial, {"bs": {"space": "grid_search", "values": [32, 64, 128]}})
         assert params["bs"] in [32, 64, 128]
 
     def test_invalid_space_raises(self):
-        import optuna
-
         study = optuna.create_study()
         trial = study.ask()
         with pytest.raises(ValueError, match="Unknown search space"):
             _suggest_params(trial, {"x": {"space": "unknown", "lower": 0, "upper": 1}})
 
     def test_multiple_params(self):
-        import optuna
-
         study = optuna.create_study()
         trial = study.ask()
         params = _suggest_params(
@@ -253,3 +255,66 @@ class TestExecute:
         with pytest.raises(OSError, match="disk full"):
             self._execute(monkeypatch, tmp_path, lambda x: x, [RaisingCallback()])
         assert len(calls) == 1
+
+
+class TestThroughConfig:
+    """Searches started from a config, as users start them."""
+
+    @pytest.fixture
+    def dataset(self):
+        x = np.random.default_rng(0).uniform(size=200)
+        return pd.DataFrame({"x": x, "y": 2 * x + 1})
+
+    def _search(self, dataset, tmp_path, epochs=1, **executor):
+        config = {
+            "input_features": [{"name": "x", "type": "number"}],
+            "output_features": [{"name": "y", "type": "number"}],
+            "trainer": {"epochs": epochs, "batch_size": 32},
+            "hyperopt": {
+                "executor": {"type": "optuna", "num_samples": 2, **executor},
+                "parameters": {
+                    # YAML reads 1e-4 as a string
+                    "trainer.learning_rate": {"space": "loguniform", "lower": "1e-4", "upper": 0.1},
+                    "combiner.output_size": {"space": "choice", "categories": [4, 8]},
+                },
+            },
+        }
+        return hyperopt(config, dataset=dataset, output_directory=str(tmp_path), skip_save_model=True)
+
+    def test_uses_the_optuna_executor(self, dataset, tmp_path):
+        """``type: optuna`` used to be replaced with ``ray`` when the config was loaded."""
+        results = self._search(dataset, tmp_path)
+
+        assert isinstance(results.experiment_analysis, optuna.Study)
+        assert len(results.ordered_trials) == 2
+
+    def test_resumed_study_adds_new_trials_and_keeps_the_earlier_ones(self, dataset, tmp_path):
+        storage = f"sqlite:///{tmp_path}/trials.db"
+        first = self._search(dataset, tmp_path, storage=storage)
+        second = self._search(dataset, tmp_path, storage=storage)
+
+        first_rates = {trial.parameters["trainer.learning_rate"] for trial in first.ordered_trials}
+        all_rates = {trial.parameters["trainer.learning_rate"] for trial in second.ordered_trials}
+        assert len(all_rates) == 4
+        assert first_rates < all_rates
+        assert second.ordered_trials[0].metric_score == second.experiment_analysis.best_value
+
+    def test_same_seed_samples_the_same_parameters(self, dataset, tmp_path):
+        searches = [self._search(dataset, tmp_path / name) for name in ("a", "b")]
+        parameters = [[trial.parameters for trial in search.ordered_trials] for search in searches]
+        assert parameters[0] == parameters[1]
+
+    def test_time_budget_stops_the_search(self, dataset, tmp_path):
+        results = self._search(dataset, tmp_path, num_samples=1000, time_budget_s=1)
+        assert 1 <= len(results.ordered_trials) < 100
+
+    def test_pruner_stops_losing_trials(self, dataset, tmp_path, monkeypatch):
+        prune_after_two = optuna.pruners.ThresholdPruner(upper=-1.0, n_warmup_steps=2)
+        monkeypatch.setattr(optuna.pruners, "MedianPruner", lambda: prune_after_two)
+
+        results = self._search(dataset, tmp_path, epochs=5, pruner="median")
+
+        assert results.ordered_trials == []
+        for trial in results.experiment_analysis.trials:
+            assert trial.state == optuna.trial.TrialState.PRUNED
+            assert list(trial.intermediate_values) == [1, 2]

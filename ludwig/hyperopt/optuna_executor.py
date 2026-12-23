@@ -3,8 +3,8 @@
 Provides direct Optuna integration without requiring Ray Tune as an intermediary.
 Runs trials sequentially on the local machine using Ludwig's standard training API.
 
-Supports AutoSampler (auto-selects best algorithm), GPSampler (Bayesian optimization),
-TPE, CMA-ES, and other Optuna samplers.
+Supports the TPE, Gaussian process (Bayesian optimization), CMA-ES and random samplers of Optuna, and its median and
+hyperband pruners.
 
 For distributed execution, use the Ray executor with OptunaSearch instead.
 
@@ -34,28 +34,22 @@ from ludwig.utils.defaults import default_random_seed
 logger = logging.getLogger(__name__)
 
 
-def _create_sampler(sampler_type: str):
-    """Create an Optuna sampler from type string."""
+def _create_sampler(sampler_type: str, seed: int | None = None):
+    """Create an Optuna sampler from type string. ``auto`` is TPE, the default of Optuna."""
     import optuna
 
-    if sampler_type == "auto":
-        try:
-            return optuna.samplers.AutoSampler()
-        except AttributeError:
-            logger.info("AutoSampler not available, falling back to TPE")
-            return optuna.samplers.TPESampler()
+    if sampler_type in ("auto", "tpe"):
+        return optuna.samplers.TPESampler(seed=seed)
     elif sampler_type == "gp":
         try:
-            return optuna.samplers.GPSampler()
+            return optuna.samplers.GPSampler(seed=seed)
         except AttributeError:
             logger.info("GPSampler not available, falling back to TPE")
-            return optuna.samplers.TPESampler()
-    elif sampler_type == "tpe":
-        return optuna.samplers.TPESampler()
+            return optuna.samplers.TPESampler(seed=seed)
     elif sampler_type == "cmaes":
-        return optuna.samplers.CmaEsSampler()
+        return optuna.samplers.CmaEsSampler(seed=seed)
     elif sampler_type == "random":
-        return optuna.samplers.RandomSampler()
+        return optuna.samplers.RandomSampler(seed=seed)
     else:
         raise ValueError(f"Unknown sampler: {sampler_type}. Options: auto, gp, tpe, cmaes, random")
 
@@ -65,18 +59,30 @@ def _suggest_params(trial, parameters: dict) -> dict[str, Any]:
     params = {}
     for param_name, space_def in parameters.items():
         space_type = space_def.get("space", "uniform")
-        if space_type == "uniform":
-            params[param_name] = trial.suggest_float(param_name, space_def["lower"], space_def["upper"])
-        elif space_type == "loguniform":
-            params[param_name] = trial.suggest_float(param_name, space_def["lower"], space_def["upper"], log=True)
-        elif space_type in ("int", "randint", "qrandint"):
+        if space_type in ("uniform", "loguniform"):
+            # YAML reads numbers like 1e-5, without a decimal point, as strings.
+            lower, upper = float(space_def["lower"]), float(space_def["upper"])
+            params[param_name] = trial.suggest_float(param_name, lower, upper, log=space_type == "loguniform")
+        elif space_type == "quniform":
+            lower, upper = float(space_def["lower"]), float(space_def["upper"])
+            params[param_name] = trial.suggest_float(param_name, lower, upper, step=float(space_def["q"]))
+        elif space_type in ("int", "randint"):
             params[param_name] = trial.suggest_int(param_name, int(space_def["lower"]), int(space_def["upper"]))
+        elif space_type == "qrandint":
+            lower, upper = int(space_def["lower"]), int(space_def["upper"])
+            params[param_name] = trial.suggest_int(param_name, lower, upper, step=int(space_def.get("q") or 1))
+        elif space_type == "lograndint":
+            lower, upper = int(space_def["lower"]), int(space_def["upper"])
+            params[param_name] = trial.suggest_int(param_name, lower, upper, log=True)
         elif space_type in ("choice", "categorical"):
             params[param_name] = trial.suggest_categorical(param_name, space_def["categories"])
         elif space_type == "grid_search":
             params[param_name] = trial.suggest_categorical(param_name, space_def["values"])
         else:
-            raise ValueError(f"Unknown search space type: {space_type} for parameter {param_name}")
+            raise ValueError(
+                f"Unknown search space type `{space_type}` for parameter `{param_name}`. The optuna executor supports "
+                "uniform, quniform, loguniform, randint, qrandint, lograndint, choice and grid_search."
+            )
     return params
 
 
@@ -110,6 +116,26 @@ def _notify_trial_end(
         callback.on_hyperopt_trial_end(parameters, **supported_outcome)
 
 
+class _PruningCallback(Callback):
+    """Reports the validation metric to Optuna after every evaluation, and stops the trial if the pruner says so."""
+
+    def __init__(self, trial, output_feature: str, metric: str):
+        self.trial = trial
+        self.output_feature = output_feature
+        self.metric = metric
+
+    def on_eval_end(self, trainer, progress_tracker, save_path: str, **kwargs):
+        import optuna
+
+        history = progress_tracker.validation_metrics.get(self.output_feature, {}).get(self.metric)
+        if not history:
+            return
+        num_evaluations = len(history)
+        self.trial.report(float(history[-1].value), step=num_evaluations)
+        if self.trial.should_prune():
+            raise optuna.TrialPruned(f"Pruned after {num_evaluations} evaluations.")
+
+
 class OptunaExecutor:
     """Native Optuna hyperparameter optimization executor.
 
@@ -130,6 +156,7 @@ class OptunaExecutor:
         pruner: str | None = None,
         study_name: str | None = None,
         storage: str | None = None,
+        time_budget_s: float | None = None,
         **kwargs,
     ) -> None:
         try:
@@ -147,6 +174,7 @@ class OptunaExecutor:
         self.pruner_type = pruner
         self.study_name = study_name or "ludwig_hyperopt"
         self.storage = storage
+        self.time_budget_s = time_budget_s
 
     def execute(
         self,
@@ -183,8 +211,6 @@ class OptunaExecutor:
     ) -> HyperoptResults:
         import optuna
 
-        sampler_obj = _create_sampler(self.sampler_type)
-
         pruner_obj = None
         if self.pruner_type == "median":
             pruner_obj = optuna.pruners.MedianPruner()
@@ -195,11 +221,13 @@ class OptunaExecutor:
         study = optuna.create_study(
             study_name=self.study_name,
             direction=direction,
-            sampler=sampler_obj,
             pruner=pruner_obj,
             storage=self.storage,
             load_if_exists=True,
         )
+        # A resumed study must not sample the parameters of its first trials again, so the seed moves on with it.
+        earlier_trials = study.get_trials(states=(optuna.trial.TrialState.COMPLETE,))
+        study.sampler = _create_sampler(self.sampler_type, seed=random_seed + len(study.get_trials(deepcopy=False)))
 
         trial_results = []
         metric_name = f"{self.output_feature}/{self.metric}"
@@ -216,6 +244,10 @@ class OptunaExecutor:
             # Substitute sampled parameters into config
             trial_config = substitute_parameters(copy.deepcopy(config), sampled_params)
 
+            trial_callbacks = list(callbacks or [])
+            if pruner_obj is not None:
+                trial_callbacks.append(_PruningCallback(trial, self.output_feature, self.metric))
+
             trial_dir = os.path.join(output_dir, f"trial_{trial.number}")
             os.makedirs(trial_dir, exist_ok=True)
 
@@ -226,7 +258,7 @@ class OptunaExecutor:
                     gpus=gpus,
                     gpu_memory_limit=gpu_memory_limit,
                     allow_parallel_threads=allow_parallel_threads,
-                    callbacks=callbacks,
+                    callbacks=trial_callbacks,
                 )
 
                 train_result = model.train(
@@ -292,6 +324,10 @@ class OptunaExecutor:
                     # Optuna discards NaN trials, so a NaN score must not enter the ranking of the results either.
                     raise ValueError(f"Metric '{metric_name}' is NaN.")
 
+            except optuna.TrialPruned as e:
+                logger.info(f"Trial {trial.number}: {e}")
+                _notify_trial_end(callbacks, sampled_params, metric_name, error=e)
+                raise
             except Exception as e:
                 logger.error(f"Trial {trial.number} failed: {e}\n{traceback.format_exc()}")
                 _notify_trial_end(callbacks, sampled_params, metric_name, error=e)
@@ -319,7 +355,14 @@ class OptunaExecutor:
             f"{self.goal} {self.output_feature}.{self.metric}, sampler={self.sampler_type}"
         )
 
-        study.optimize(objective, n_trials=self.num_samples)
+        # The budget is checked between trials: the trial that is running when it ends is completed.
+        study.optimize(objective, n_trials=self.num_samples, timeout=self.time_budget_s)
+
+        # Only the parameters and scores of trials from earlier runs of a stored study are known.
+        trial_results.extend(
+            TrialResults(parameters=trial.params, metric_score=trial.value, training_stats={}, eval_stats={})
+            for trial in earlier_trials
+        )
 
         # Sort results by metric score
         trial_results.sort(key=lambda t: t.metric_score, reverse=(self.goal == MAXIMIZE))

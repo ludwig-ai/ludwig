@@ -10,6 +10,7 @@ from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import (
     AUTO,
     COMBINED,
+    COMBINER,
     EXECUTOR,
     GOAL,
     GRID_SEARCH,
@@ -170,6 +171,10 @@ def substitute_parameters(
 
     # Now that all features have been merged, convert back to the original list format.
     config = feature_dict_to_list(config)
+
+    # Parameters of the default combiner can be tuned without a combiner section, but the section needs a type.
+    if isinstance(config.get(COMBINER), dict):
+        config[COMBINER].setdefault(TYPE, "concat")
 
     return config
 

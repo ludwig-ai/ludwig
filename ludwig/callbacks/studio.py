@@ -242,7 +242,8 @@ class StudioCallback(Callback):
         **kwargs,
     ) -> None:
         # Executors that do not report the optimized metric fall back to the best validation metric seen in training.
-        if metric_score is None:
+        # A failed trial has no score, even if it trained for a while.
+        if metric_score is None and error is None:
             metric_name, metric_score = self._trial_best_metric_name, self._trial_best_metric_value
         event = {
             "type": "trial_end",
