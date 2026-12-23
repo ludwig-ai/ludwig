@@ -194,6 +194,7 @@ TYPE = "type"
 ACTIVE = "active"
 
 RAY = "ray"
+OPTUNA = "optuna"
 IN_MEMORY = "in_memory"
 
 PROC_COLUMN = "proc_column"

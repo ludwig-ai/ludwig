@@ -92,12 +92,35 @@ from ludwig.utils.trainer_utils import (
     get_total_expected_checkpoints,
     get_total_steps,
     ProgressTracker,
+    round_down_to_divisor_of_effective_batch_size,
 )
 
 logger = logging.getLogger(__name__)
 
 
 _TORCH210 = packaging.version.parse(torch.__version__) >= packaging.version.parse("2.1.0")
+
+
+@contextlib.contextmanager
+def _restore_signal_handlers():
+    """Restores the signal handlers on exit, also when training is interrupted by an exception or a pruned trial.
+
+    Otherwise Ctrl-C would keep calling the trainer that is gone, and keep its model in memory.
+    """
+    if threading.current_thread() != threading.main_thread():
+        yield
+        return
+    names = ("SIGINT", "SIGUSR1", "SIGUSR2")
+    handlers = {
+        getattr(signal, name): signal.getsignal(getattr(signal, name)) for name in names if hasattr(signal, name)
+    }
+    try:
+        yield
+    finally:
+        for signal_number, handler in handlers.items():
+            # None is a handler that was not set from Python, which Python cannot restore.
+            if handler is not None:
+                signal.signal(signal_number, handler)
 
 
 @register_trainer(MODEL_ECD, default=True)
@@ -615,6 +638,9 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 best_batch_size = self.distributed.broadcast_object(best_batch_size)
 
                 if tune_for_training:
+                    best_batch_size = round_down_to_divisor_of_effective_batch_size(
+                        best_batch_size, self.effective_batch_size, self.distributed.size()
+                    )
                     # Update batch size / gradient accumulation before preparing the trainer.
                     self.config.batch_size = best_batch_size
                     self.config.update_batch_size_grad_accum(self.distributed.size())
@@ -746,15 +772,16 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 progress_tracker,
             )
 
-            llm_eval_examples = progress_tracker.llm_eval_examples
-            dict_save_dir = os.path.join(os.path.dirname(checkpoint_manager.directory), "llm_eval_examples")
-            os.makedirs(dict_save_dir, exist_ok=True)
-            dict_save_path = os.path.join(dict_save_dir, f"{progress_tracker.checkpoint_number}.csv")
-            llm_eval_examples = pd.DataFrame(llm_eval_examples).to_dict(orient="records")
-            with open(dict_save_path, "w", encoding="utf-8") as outfile:
-                writer = csv.DictWriter(outfile, fieldnames=["inputs", "targets", "outputs"])
-                writer.writeheader()
-                writer.writerows(llm_eval_examples)
+            # Only LLM trainers collect examples; don't leave header-only files behind for the other models.
+            llm_eval_examples = pd.DataFrame(progress_tracker.llm_eval_examples or {})
+            if not llm_eval_examples.empty:
+                examples_directory = os.path.join(os.path.dirname(checkpoint_manager.directory), "llm_eval_examples")
+                os.makedirs(examples_directory, exist_ok=True)
+                examples_path = os.path.join(examples_directory, f"{progress_tracker.checkpoint_number}.csv")
+                with open(examples_path, "w", encoding="utf-8") as outfile:
+                    writer = csv.DictWriter(outfile, fieldnames=["inputs", "targets", "outputs"])
+                    writer.writeheader()
+                    writer.writerows(llm_eval_examples.to_dict(orient="records"))
 
             self.write_eval_summary(
                 summary_writer=validation_summary_writer,
@@ -885,6 +912,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             dist_model=self.dist_model, model=self.model, optimizer=self.optimizer, scheduler=self.scheduler
         )
 
+    @_restore_signal_handlers()
     def train(
         self,
         training_set,
@@ -1230,13 +1258,6 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         # state dict over the network than to load the model state here, serialize it back to a state dict, then
         # load it back on the head node.
         return_value = self.model if not return_state_dict else state_dict
-
-        # restore original signal handlers
-        if self.original_sigint_handler and threading.current_thread() == threading.main_thread():
-            signal.signal(signal.SIGINT, self.original_sigint_handler)
-            if hasattr(signal, "SIGUSR1"):
-                signal.signal(signal.SIGUSR1, signal.SIG_DFL)
-                signal.signal(signal.SIGUSR2, signal.SIG_DFL)
 
         return (
             return_value,

@@ -53,14 +53,13 @@ output_features:
 trainer:
   epochs: 20
 
-# NOTE: The Optuna executor requires PR #4090 to be merged, or Ludwig >= 0.14.
-# Install: pip install ludwig optuna
+# Requires Ludwig >= 0.18.1. Install: pip install 'ludwig[hyperopt]'
 hyperopt:
   executor:
     type: optuna
     num_samples: 20
-    sampler: auto        # auto selects the best sampler; also: tpe, gp, cmaes, random
-    pruner: hyperband    # stop unpromising trials early (MedianPruner also supported)
+    sampler: auto        # same as tpe; also: gp, cmaes, random
+    pruner: hyperband    # stop unpromising trials early (also: median)
     storage: sqlite:///optuna_results.db  # enables resumability across runs
   parameters:
     trainer.learning_rate:
@@ -68,7 +67,7 @@ hyperopt:
       lower: 1.0e-5
       upper: 1.0e-2
     trainer.batch_size:
-      space: int
+      space: randint
       lower: 16
       upper: 256
     trainer.optimizer.type:
@@ -77,7 +76,7 @@ hyperopt:
         - adam
         - adamw
         - radam
-        - schedule_free_adamw
   goal: minimize
-  metric: validation.combined.loss
+  output_feature: combined
+  metric: loss
   split: validation

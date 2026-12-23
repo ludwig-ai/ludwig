@@ -540,6 +540,31 @@ def get_rendered_batch_size_grad_accum(config: "BaseTrainerConfig", num_workers:
     return batch_size, gradient_accumulation_steps
 
 
+def round_down_to_divisor_of_effective_batch_size(
+    batch_size: int, effective_batch_size: int | str, num_workers: int
+) -> int:
+    """Returns the largest batch size, up to the given one, that adds up to exactly the effective batch size.
+
+    With another size, the config saved after tuning would be invalid and the trained model could not be loaded.
+
+    Args:
+        batch_size: Batch size of each worker, as found by tuning.
+        effective_batch_size: Number of examples of an update over all workers and accumulation steps, or AUTO.
+        num_workers: Number of workers that train on a batch each.
+
+    Returns:
+        The batch size to use. It is unchanged if the effective batch size is AUTO, and 1 if none adds up.
+
+    Example:
+        >>> round_down_to_divisor_of_effective_batch_size(4, effective_batch_size=6, num_workers=1)
+        3
+    """
+    if effective_batch_size == AUTO:
+        return batch_size
+    candidates = range(min(batch_size, effective_batch_size // num_workers), 0, -1)
+    return next((size for size in candidates if effective_batch_size % (size * num_workers) == 0), 1)
+
+
 def freeze_layers_regex(config: ECDTrainerConfig | FineTuneTrainerConfig, model: ECD | LLM) -> None:
     """Freezes layers in a model whose names match a specified regular expression pattern.
 

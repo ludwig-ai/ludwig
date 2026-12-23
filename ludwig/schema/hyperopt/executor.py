@@ -3,7 +3,7 @@ from dataclasses import field
 import pydantic
 
 from ludwig.api_annotations import DeveloperAPI
-from ludwig.constants import RAY
+from ludwig.constants import OPTUNA, RAY
 from ludwig.error import ConfigValidationError
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.hyperopt.scheduler import BaseSchedulerConfig, SchedulerDataclassField
@@ -13,7 +13,15 @@ from ludwig.schema.hyperopt.scheduler import BaseSchedulerConfig, SchedulerDatac
 class ExecutorConfig(schema_utils.LudwigBaseConfig):
     """Basic executor settings."""
 
-    type: str = schema_utils.ProtectedString(RAY)
+    type: str = schema_utils.StringOptions(
+        options=[RAY, OPTUNA],
+        default=RAY,
+        allow_none=False,
+        description=(
+            "How to run the trials: `ray` runs them with Ray Tune, `optuna` one after the other in this process. "
+            "`optuna` only uses `num_samples`, `time_budget_s`, `sampler`, `pruner`, `study_name` and `storage`."
+        ),
+    )
 
     num_samples: int = schema_utils.PositiveInteger(
         default=None,
@@ -72,6 +80,38 @@ class ExecutorConfig(schema_utils.LudwigBaseConfig):
     )
 
     scheduler: BaseSchedulerConfig = SchedulerDataclassField(description="")
+
+    sampler: str = schema_utils.StringOptions(
+        options=["auto", "gp", "tpe", "cmaes", "random"],
+        default="auto",
+        allow_none=False,
+        description="Only for the `optuna` executor: how to choose the parameters of each trial. `auto` uses `tpe`.",
+    )
+
+    pruner: str | None = schema_utils.StringOptions(
+        options=["median", "hyperband", "sha", "nop"],
+        default=None,
+        allow_none=True,
+        description=(
+            "Only for the `optuna` executor: how to stop trials early whose validation metric is worse than that of "
+            "other trials. `sha` is successive halving. By default, and with `nop`, no trial is stopped."
+        ),
+    )
+
+    study_name: str | None = schema_utils.String(
+        default=None,
+        allow_none=True,
+        description="Only for the `optuna` executor: name of the study in `storage`.",
+    )
+
+    storage: str | None = schema_utils.String(
+        default=None,
+        allow_none=True,
+        description=(
+            "Only for the `optuna` executor: URL of a database that keeps the trials, e.g. `sqlite:///trials.db`. "
+            "Running the same study again adds `num_samples` trials to it. Use another `study_name` for another search."
+        ),
+    )
 
 
 @DeveloperAPI

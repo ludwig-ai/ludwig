@@ -737,6 +737,9 @@ def build_dataset(
             )
 
         splitter = get_splitter(**split_params)
+        columns_without_missing_values = list(proc_cols)
+        if not splitter.accepts_missing_values:
+            columns_without_missing_values += [col for col in splitter.required_columns if col in dataset_df]
         for column in splitter.required_columns:
             if column not in dataset_df:
                 warnings.warn(
@@ -769,7 +772,7 @@ def build_dataset(
         # the DROP_ROW preprocessing option was selected, in which case we need to drop those
         # rows.
         len_dataset_before_drop_rows = len(dataset)
-        dataset = dataset.dropna()
+        dataset = dataset.dropna(subset=columns_without_missing_values)
         len_dataset_after_drop_rows = len(dataset)
 
         if len_dataset_before_drop_rows != len_dataset_after_drop_rows:
