@@ -784,6 +784,11 @@ def _select_labeled(scores: Tensor, labels: Tensor) -> tuple[Tensor, Tensor]:
     return scores[labels >= 0], labels[labels >= 0]
 
 
+def _replace_nan_by_inf(loss: Tensor) -> Tensor:
+    """Tells the loss of a model that diverged from the one of a dataset without normal examples, which is NaN."""
+    return torch.nan_to_num(loss, nan=float("inf"), posinf=float("inf"))
+
+
 class _AnomalyScoresMetric(LudwigMetric):
     """Base class of metrics that need the scores of all examples at once."""
 
@@ -818,7 +823,7 @@ class AnomalyAUROCMetric(_AnomalyScoresMetric):
 
     def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
         scores, labels = _select_labeled(scores, labels)
-        if labels.unique().numel() < 2:
+        if labels.unique().numel() < 2 or scores.isnan().any():
             return torch.tensor(float("nan"))
         # Only the order of the scores matters. The function of torchmetrics turns values above 1 into probabilities with a
         # sigmoid first, after which all large scores are the same.
@@ -840,7 +845,7 @@ class F1MaxMetric(_AnomalyScoresMetric):
 
     def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
         scores, labels = _select_labeled(scores, labels)
-        if labels.unique().numel() < 2:
+        if labels.unique().numel() < 2 or scores.isnan().any():
             return torch.tensor(float("nan"))
         # Going through the examples from the highest score to the lowest one gives the counts for each threshold.
         order = scores.argsort(descending=True)
@@ -864,7 +869,7 @@ class DeepSVDDMetric(_AnomalyScoresMetric):
     def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
         if not is_not_anomaly(labels).any():
             return torch.tensor(float("nan"))  # 0 would be the best possible loss
-        return self.loss_function(scores, labels)
+        return _replace_nan_by_inf(self.loss_function(scores, labels))
 
     @classmethod
     def can_report(cls, feature: "OutputFeature") -> bool:  # noqa: F821
@@ -879,7 +884,8 @@ class TrainingLossMetric(LossMetric):
         self.loss_function = create_loss(config)
 
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        return self.loss_function(preds, target)
+        loss = self.loss_function(preds, target)
+        return _replace_nan_by_inf(loss) if isinstance(self.loss_function, DROCCLoss) else loss
 
     def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
         if isinstance(self.loss_function, TokenLoss):

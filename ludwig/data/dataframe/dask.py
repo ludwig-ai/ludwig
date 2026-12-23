@@ -268,7 +268,7 @@ class DaskEngine(DataFrameEngine):
             # (the default) Dask eagerly computes the first partition to check types, finds TensorDtype != object, and
             # raises a ValueError.  Passing verify_meta=False skips that check and lets downstream code handle any
             # type coercions (e.g. write_predictions already disables tensor casting before writing to Parquet).
-            return dataset.to_dask(verify_meta=False)
+            return keep_order(dataset).to_dask(verify_meta=False)
         except IndexError as e:
             logging.warning(
                 f"Encountered an empty Dataset, {dataset.show()} with error {e}. Manually returning an empty dask "

@@ -681,6 +681,13 @@ def test_anomaly_metrics_after_a_synchronization_between_processes(metric_cls):
     assert metric.compute().item() == 1
 
 
+@pytest.mark.parametrize("metric_cls", [metric_modules.F1MaxMetric, metric_modules.AnomalyAUROCMetric])
+def test_anomaly_metrics_of_undefined_scores(metric_cls):
+    metric = metric_cls()
+    metric.update(torch.full((4,), torch.nan), torch.tensor([0, 0, 1, 1]))
+    assert metric.compute().isnan()
+
+
 def test_anomaly_auroc_of_large_scores():
     """Scores are squared distances, which have no upper limit."""
     scores = torch.tensor([50.0, 60.0, 60.0, 70.0, 900.0, 1e6])

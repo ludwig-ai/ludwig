@@ -1700,7 +1700,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 self.callback(lambda c: c.on_save_best_checkpoint(self, progress_tracker, save_path))
 
                 # Save top-K checkpoint for model soup
-                if checkpoint_manager.top_k > 0:
+                if checkpoint_manager.top_k > 0 and not is_undefined:
                     is_minimize = get_metric_objective(validation_metric) == MINIMIZE
                     checkpoint_manager.save_top_k(progress_tracker.steps, eval_metric_value, is_minimize)
 

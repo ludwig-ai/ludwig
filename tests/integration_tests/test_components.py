@@ -350,3 +350,17 @@ def test_combined_loss_is_the_sum_of_the_losses_for_any_batch_size(tmp_path, ano
         metrics, _, _ = model.evaluate(dataset, batch_size=batch_size)
         expected = metrics["anomaly"]["loss"] + 2 * metrics["y"]["loss"]
         assert metrics["combined"]["loss"] == pytest.approx(expected, rel=1e-5)
+
+
+@pytest.mark.parametrize("loss", ["deep_svdd", "drocc"])
+def test_other_outputs_select_the_model_if_all_validation_examples_are_anomalies(tmp_path, anomaly_dataset, loss):
+    dataset = anomaly_dataset.assign(y=np.linspace(0, 1, len(anomaly_dataset)))
+    dataset.loc[dataset["split"] == 1, "anomaly"] = 1
+    config = _anomaly_config(loss={"type": loss})
+    config["output_features"].append({"name": "y", "type": "number"})
+    config["trainer"].update({"epochs": 3, "validation_field": "combined", "validation_metric": "loss"})
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    results = model.train(dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    statistics = results.train_stats["validation"]
+    assert np.isnan(statistics["anomaly"]["loss"]).all()
+    assert statistics["combined"]["loss"] == pytest.approx(statistics["y"]["loss"])

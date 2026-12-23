@@ -378,7 +378,7 @@ class CheckpointManager:
         tag = f"topk_{global_step}"
         save_path = os.path.join(self.directory, f"{tag}.ckpt")
         self.checkpoint.save(save_path, global_step)
-        self.top_k_entries.insert(0, (metric_value, save_path))  # sorting keeps the latest of equal ones first
+        self.top_k_entries.append((metric_value, save_path))
 
         # Sort: best first
         self.top_k_entries.sort(key=lambda x: x[0], reverse=not is_minimize)
