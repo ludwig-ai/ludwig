@@ -721,6 +721,12 @@ class LLM(BaseModel):
         if self.config_obj.trainer.type != "none":
             weights_save_path = os.path.join(save_path, MODEL_WEIGHTS_FILE_NAME)
             self.model.base_model.save_pretrained(weights_save_path)
+            # Training saved the adapter here. Transformers applies an adapter it finds next to the weights, so leaving
+            # it would add the adapter a second time on top of the weights it was merged into.
+            for file_name in ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin"):
+                adapter_path = os.path.join(weights_save_path, file_name)
+                if os.path.exists(adapter_path):
+                    os.remove(adapter_path)
             # While this class initializes the tokenizer (from the base_model) automatically, and hence does not
             # need to be saved if inference is to be done using LudwigModel.predict(), the rationale for saving the
             # tokenizer to HuggingFace Hub is to provide access to models fine-tuned and persisted to HuggingFace Hub

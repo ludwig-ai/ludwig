@@ -956,8 +956,6 @@ quantization section from your Ludwig configuration."""
             32,
             [
                 "README.md",
-                "adapter_config.json",
-                "adapter_model.safetensors",
                 "config.json",
                 "generation_config.json",
                 "model.safetensors",
@@ -985,8 +983,6 @@ quantization section from your Ludwig configuration."""
             32,
             [
                 "README.md",
-                "adapter_config.json",
-                "adapter_model.safetensors",
                 "config.json",
                 "generation_config.json",
                 "model.safetensors",
@@ -1051,9 +1047,12 @@ def test_llm_lora_finetuning_merge_and_unload(
     )
 
     # Make sure we can load the saved model and verify that the LoRA layers have expected shapes.
+    trained_weights = lora_model.model.state_dict()
     model = LudwigModel.load(str(model_directory), backend=backend)
+    # Merged weights are loaded as a plain model, without a PEFT wrapper.
+    loaded_model = model.model.model if merge_adapter_into_base_model else model.model.model.base_model.model
     _verify_lm_lora_finetuning_layers(
-        attention_layer=model.model.model.base_model.model.transformer.h[1].attn,
+        attention_layer=loaded_model.transformer.h[1].attn,
         target_modules=target_modules,
         merge_adapter_into_base_model=merge_adapter_into_base_model,
         model_weights_directory=model_weights_directory,
@@ -1061,6 +1060,16 @@ def test_llm_lora_finetuning_merge_and_unload(
         expected_lora_out_features=expected_lora_out_features,
         expected_file_names=expected_file_names,
     )
+
+    if merge_adapter_into_base_model:
+        # Other tools must get the fine-tuned weights as well, not the weights with the adapter applied twice.
+        from transformers import AutoModelForCausalLM
+
+        standalone_weights = AutoModelForCausalLM.from_pretrained(model_weights_directory).state_dict()
+        for loaded_weights in (loaded_model.state_dict(), standalone_weights):
+            assert loaded_weights.keys() == trained_weights.keys()
+            for name, weight in loaded_weights.items():
+                assert torch.allclose(weight.cpu().float(), trained_weights[name].cpu().float()), name
 
 
 @pytest.mark.llm
