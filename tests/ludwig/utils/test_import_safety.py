@@ -50,15 +50,31 @@ def _evict_ludwig_modules(*substrings):
         del sys.modules[k]
 
 
+def _restore_ludwig_modules(original_modules):
+    """Put back the Ludwig modules that were loaded before the test.
+
+    Modules imported again during the test define new classes, which never compare equal to the ones that other modules
+    still hold. Leaving them in place breaks unrelated tests that run later in the same process.
+    """
+    _evict_ludwig_modules("ludwig")
+    sys.modules.update(original_modules)
+    for name, module in original_modules.items():
+        # Importing a submodule also binds it as an attribute of its package.
+        package_name, _, submodule_name = name.rpartition(".")
+        if package_name in original_modules:
+            setattr(original_modules[package_name], submodule_name, module)
+
+
 @pytest.fixture()
 def broken_pretrained_model():
     """Fixture that makes transformers.PreTrainedModel unavailable for the test."""
 
+    original_modules = {name: module for name, module in sys.modules.items() if "ludwig" in name}
     transformers_module, original_class = _patch_transformers_pretrained_model_broken()
     _evict_ludwig_modules("llm_utils", "text_feature", "hf_utils")
     yield
     _restore_transformers(transformers_module, original_class)
-    _evict_ludwig_modules("llm_utils", "text_feature", "hf_utils")
+    _restore_ludwig_modules(original_modules)
 
 
 def test_llm_utils_imports_without_pretrained_model(broken_pretrained_model):
