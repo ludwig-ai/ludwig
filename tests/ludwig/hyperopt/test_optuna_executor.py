@@ -11,6 +11,8 @@ import pytest
 from ludwig.callbacks import Callback
 from ludwig.hyperopt.optuna_executor import _create_sampler, _suggest_params, OptunaExecutor
 from ludwig.hyperopt.run import hyperopt
+from ludwig.hyperopt.utils import substitute_parameters
+from ludwig.schema.model_config import ModelConfig
 
 
 class TestOptunaExecutorInit:
@@ -318,3 +320,16 @@ class TestThroughConfig:
         for trial in results.experiment_analysis.trials:
             assert trial.state == optuna.trial.TrialState.PRUNED
             assert list(trial.intermediate_values) == [1, 2]
+
+
+@pytest.mark.parametrize("num_inputs,combiner_type", [(2, "concat"), (3, "ft_transformer")])
+def test_tuned_combiner_parameters_keep_the_default_combiner(num_inputs, combiner_type):
+    config = {
+        "input_features": [{"name": f"x{i}", "type": "number"} for i in range(num_inputs)],
+        "output_features": [{"name": "y", "type": "number"}],
+    }
+
+    trial_config = substitute_parameters(config, {"combiner.output_size": 8})
+
+    assert trial_config["combiner"] == {"type": combiner_type, "output_size": 8}
+    assert ModelConfig.from_dict(config).combiner.type == combiner_type

@@ -45,6 +45,23 @@ logger = logging.getLogger(__name__)
 
 
 @DeveloperAPI
+def get_default_combiner_type(num_input_features: int) -> str:
+    """Returns the type of the combiner of ECD models whose config does not have one.
+
+    Args:
+        num_input_features: Number of input features of the model.
+
+    Returns:
+        ``ft_transformer`` for three or more features, for its better accuracy, otherwise ``concat``.
+
+    Example:
+        >>> get_default_combiner_type(2)
+        'concat'
+    """
+    return "ft_transformer" if num_input_features >= 3 else "concat"
+
+
+@DeveloperAPI
 def merge_with_defaults(config_dict: ModelConfigDict) -> ModelConfigDict:
     # Recursive merge of the features, except that if we find a dictionary containing
     # an explicit "type" key, we ignore defaults if they don't match.

@@ -33,6 +33,7 @@ from ludwig.constants import (
 )
 from ludwig.globals import HYPEROPT_STATISTICS_FILE_NAME
 from ludwig.hyperopt.results import HyperoptResults, TrialResults
+from ludwig.schema.model_types.utils import get_default_combiner_type
 from ludwig.types import HyperoptConfigDict, ModelConfigDict
 from ludwig.utils.data_utils import save_json
 from ludwig.utils.misc_utils import (
@@ -174,7 +175,7 @@ def substitute_parameters(
 
     # Parameters of the default combiner can be tuned without a combiner section, but the section needs a type.
     if isinstance(config.get(COMBINER), dict):
-        config[COMBINER].setdefault(TYPE, "concat")
+        config[COMBINER].setdefault(TYPE, get_default_combiner_type(len(config[INPUT_FEATURES])))
 
     return config
 
