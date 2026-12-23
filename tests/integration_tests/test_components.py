@@ -22,6 +22,7 @@ from transformers import CLIPVisionConfig, CLIPVisionModel, SiglipVisionConfig, 
 
 from ludwig.api import LudwigModel
 from ludwig.error import ConfigValidationError
+from ludwig.hyperopt.run import hyperopt
 from ludwig.schema.features.loss.loss import get_loss_feature_registry
 from ludwig.schema.model_config import ModelConfig
 
@@ -546,3 +547,32 @@ def test_pretrained_text_encoder_with_half_precision(tmp_path):
         "trainer": {"epochs": 1, "batch_size": 8},
     }
     _train_and_load_without_pretrained_model(config, dataset, pretrained, tmp_path)
+
+
+def test_validation_metric_that_a_model_does_not_report(tmp_path):
+    # The hits at 3 are only reported for more than 3 categories, which are not known before the preprocessing.
+    dataset = pd.DataFrame({"size": range(20), "color": ["red", "blue"] * 10})
+    config = {
+        "input_features": [{"name": "size", "type": "number"}],
+        "output_features": [{"name": "color", "type": "category"}],
+        "trainer": {"epochs": 1, "validation_metric": "hits_at_k"},
+    }
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    with pytest.raises(ValueError, match="`hits_at_k` could not be computed for the output feature `color`.*accuracy"):
+        model.train(dataset, output_directory=str(tmp_path))
+
+
+def test_search_for_a_metric_that_is_not_reported(tmp_path):
+    dataset = pd.DataFrame({"size": range(20), "color": ["red", "blue"] * 10})
+    config = {
+        "input_features": [{"name": "size", "type": "number"}],
+        "output_features": [{"name": "color", "type": "category"}],
+        "hyperopt": {
+            "output_feature": "color",
+            "metric": "focal",
+            "parameters": {"trainer.learning_rate": {"space": "uniform", "lower": 0.001, "upper": 0.1}},
+            "executor": {"type": "optuna", "num_samples": 1},
+        },
+    }
+    with pytest.raises(ValueError, match="`focal` is a loss function: use `loss`"):
+        hyperopt(config, dataset=dataset, output_directory=str(tmp_path))

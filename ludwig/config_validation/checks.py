@@ -28,8 +28,9 @@ from ludwig.constants import (
     VECTOR,
 )
 from ludwig.error import ConfigValidationError
+from ludwig.modules.metric_registry import get_metric_names_for_type
 from ludwig.utils.data_utils import get_sanitized_feature_name
-from ludwig.utils.metric_utils import get_feature_to_metric_names_map_from_feature_collection
+from ludwig.utils.metric_utils import describe_available_metrics
 from ludwig.utils.misc_utils import merge_dict
 
 if TYPE_CHECKING:
@@ -201,20 +202,17 @@ def check_sampling_exclusivity(config: "ModelConfig") -> None:
 
 @register_config_check
 def check_validation_metric_exists(config: "ModelConfig") -> None:
-    """Checks that the specified validation metric exists."""
-    validation_metric_name = config.trainer.validation_metric
-
-    # Get all valid metrics.
-    feature_to_metric_names_map = get_feature_to_metric_names_map_from_feature_collection(config.output_features)
-    all_valid_metrics = set()
-    for metric_names in feature_to_metric_names_map.values():
-        all_valid_metrics.update(metric_names)
-
-    if validation_metric_name not in all_valid_metrics:
-        raise ConfigValidationError(
-            f"User-specified trainer.validation_metric '{validation_metric_name}' is not valid. "
-            f"Available metrics are: {all_valid_metrics}"
-        )
+    """Checks that the output feature of the validation reports the specified validation metric."""
+    validation_metric = config.trainer.validation_metric
+    if validation_metric == LOSS:
+        return
+    for output_feature in config.output_features:
+        if output_feature.name == config.trainer.validation_field:
+            if validation_metric not in get_metric_names_for_type(output_feature.type):
+                raise ConfigValidationError(
+                    f"The output feature `{output_feature.name}` does not have the validation metric "
+                    f"`{validation_metric}`. {describe_available_metrics(output_feature.type, validation_metric)}"
+                )
 
 
 @register_config_check

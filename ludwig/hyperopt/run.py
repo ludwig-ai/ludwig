@@ -39,12 +39,14 @@ from ludwig.hyperopt.utils import (
     should_tune_preprocessing,
     update_hyperopt_params_with_defaults,
 )
+from ludwig.modules.metric_registry import get_metric_names_for_type
 from ludwig.schema.model_config import ModelConfig
 from ludwig.utils.backward_compatibility import upgrade_config_dict_to_latest_version
 from ludwig.utils.data_utils import parse_yaml
 from ludwig.utils.dataset_utils import generate_dataset_statistics
 from ludwig.utils.defaults import default_random_seed
 from ludwig.utils.fs_utils import makedirs, open_file
+from ludwig.utils.metric_utils import describe_available_metrics
 
 try:
     from ray.tune import Callback as TuneCallback
@@ -251,6 +253,12 @@ def hyperopt(
                 f'The output feature specified for hyperopt "{output_feature}" '
                 "cannot be found in the config. "
                 f'Available ones are: {output_feature_names} and "combined"'
+            )
+        feature_types = {of[NAME]: of[TYPE] for of in full_config[OUTPUT_FEATURES]}
+        if metric != LOSS and metric not in get_metric_names_for_type(feature_types[output_feature]):
+            raise ValueError(
+                f"The output feature `{output_feature}` does not have the metric `{metric}`, which the search "
+                f"optimizes. {describe_available_metrics(feature_types[output_feature], metric)}"
             )
 
     hyperopt_executor = get_build_hyperopt_executor(executor[TYPE])(
