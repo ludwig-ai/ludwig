@@ -1687,7 +1687,13 @@ class LudwigModel:
         self.save_config(save_path)
 
         # save model weights
-        self.model.save(save_path)
+        if self.is_merge_and_unload_set():
+            # The base model has to be saved too. The adapter alone is not enough after an earlier one was merged.
+            if self.model.has_adapter:
+                self.model.merge_and_unload(progressbar=self.config_obj.adapter.postprocessor.progressbar)
+            self.model.save_base_model(save_path)
+        else:
+            self.model.save(save_path)
 
         # save training set metadata
         training_set_metadata_path = os.path.join(save_path, TRAIN_SET_METADATA_FILE_NAME)
