@@ -417,8 +417,9 @@ def test_pretrained_audio_encoder(tmp_path, reduce_output):
     _train_and_load_without_pretrained_model(config, dataset, pretrained, tmp_path)
 
 
-def test_pretrained_text_encoder_of_other_size(tmp_path):
-    # The config of this encoder does not have parameters for the size of the model.
+@pytest.mark.parametrize("encoder_type", ["roberta", "auto_transformer"])
+def test_pretrained_text_encoder_of_other_size(tmp_path, encoder_type):
+    # The configs of these encoders do not have parameters for the size of the model.
     pretrained = tmp_path / "pretrained"
     vocab = ["<s>", "<pad>", "</s>", "<unk>", "good", "bad", "movie"]
     tokenizer = Tokenizer(WordLevel({word: index for index, word in enumerate(vocab)}, unk_token="<unk>"))
@@ -431,7 +432,7 @@ def test_pretrained_text_encoder_of_other_size(tmp_path):
     transformers.RobertaModel(model_config).save_pretrained(pretrained)
 
     dataset = pd.DataFrame({"text": ["good movie", "bad movie"] * 10, "category": ["a", "b"] * 10})
-    encoder = {"type": "roberta", "pretrained_model_name_or_path": str(pretrained), "trainable": True}
+    encoder = {"type": encoder_type, "pretrained_model_name_or_path": str(pretrained), "trainable": True}
     config = {
         "input_features": [{"name": "text", "type": "text", "encoder": encoder}],
         "output_features": [{"name": "category", "type": "category"}],

@@ -2645,6 +2645,13 @@ class AutoTransformerConfig(HFEncoderConfig):
 
     adapter: BaseAdapterConfig | None = AdapterDataclassField()
 
+    saved_weights_in_checkpoint: bool = schema_utils.Boolean(
+        default=False,
+        description="Are the pretrained encoder weights saved in this model's checkpoint? Automatically set to "
+        "True for trained models to prevent loading pretrained encoder weights from model hub.",
+        parameter_metadata=INTERNAL_ONLY,
+    )
+
     vocab: list = schema_utils.List(
         default=None,
         description="Vocabulary for the encoder",

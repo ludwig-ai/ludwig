@@ -5,6 +5,7 @@ model. It needs the architecture though, which is why the config of the encoder 
 """
 
 import inspect
+import json
 import logging
 
 logger = logging.getLogger(__name__)
@@ -53,7 +54,8 @@ def get_architecture(model_name: str, model) -> dict:
         >>> get_architecture("roberta-large", model)["config"]["hidden_size"]
         1024
     """
-    return {"model_name": model_name, "config": model.config.to_diff_dict()}
+    # The same values as in a saved Ludwig model: JSON does not have integer keys, which `id2label` has, for example.
+    return {"model_name": model_name, "config": json.loads(model.config.to_json_string(use_diff=True))}
 
 
 def load_config_or_default(config_cls, model_name: str, default_config):

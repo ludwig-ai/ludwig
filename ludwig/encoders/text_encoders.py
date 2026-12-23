@@ -2299,6 +2299,7 @@ class AutoTransformerEncoder(HFTextEncoder):
         self,
         pretrained_model_name_or_path: str,
         max_sequence_length: int,
+        saved_weights_in_checkpoint: bool = False,
         reduce_output: str = "sum",
         trainable: bool = False,
         adapter: BaseAdapterConfig | None = None,
@@ -2309,12 +2310,25 @@ class AutoTransformerEncoder(HFTextEncoder):
     ):
         super().__init__()
 
-        from transformers import AutoModel
+        from transformers import AutoConfig, AutoModel, CONFIG_MAPPING
 
-        pretrained_kwargs = pretrained_kwargs or {}
-        transformer, _ = load_pretrained_hf_model_with_hub_fallback(
-            AutoModel, pretrained_model_name_or_path, **pretrained_kwargs
+        architecture = getattr(encoder_config, "architecture", None)
+        # The architecture is not enough for models with their own code or with arguments for loading them.
+        can_build_model = (
+            architecture
+            and architecture["config"].get("model_type") in CONFIG_MAPPING
+            and "auto_map" not in architecture["config"]
+            and not pretrained_kwargs
         )
+        if can_build_model and is_in_checkpoint(
+            saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
+        ):
+            transformer = AutoModel.from_config(AutoConfig.for_model(**architecture["config"]))
+        else:
+            pretrained_kwargs = pretrained_kwargs or {}
+            transformer, _ = load_pretrained_hf_model_with_hub_fallback(
+                AutoModel, pretrained_model_name_or_path, **pretrained_kwargs
+            )
         self._maybe_resize_token_embeddings(transformer, vocab_size)
 
         self.config = self._init_config(transformer, [], encoder_config)

@@ -1,7 +1,11 @@
+import json
+
 import pytest
 import torch
+import transformers
 
 from ludwig.constants import ENCODER_OUTPUT, MODEL_ECD, TEXT
+from ludwig.encoders.pretrained_utils import get_architecture
 from ludwig.encoders.registry import get_encoder_registry
 from ludwig.schema.encoders.utils import get_encoder_cls
 
@@ -93,3 +97,12 @@ def test_deberta_uses_its_parameters():
     assert transformer_config.hidden_size == 48
     assert transformer_config.num_hidden_layers == 2
     assert transformer_config.position_buckets == 32
+
+
+def test_architecture_does_not_change_when_it_is_saved():
+    model = transformers.BertModel(
+        transformers.BertConfig(hidden_size=32, num_hidden_layers=1, num_attention_heads=2, num_labels=3)
+    )
+    architecture = get_architecture("model", model)
+    assert json.loads(json.dumps(architecture)) == architecture
+    assert transformers.BertConfig.from_dict(architecture["config"]).num_labels == 3
