@@ -32,6 +32,7 @@ from ludwig.constants import (
     CATEGORY,
     COLUMN,
     DATE,
+    EPOCHS,
     H3,
     IMAGE,
     MAX_BATCH_SIZE_DATASET_FRACTION,
@@ -47,9 +48,10 @@ from ludwig.constants import (
     TRAINER,
     VECTOR,
 )
-from ludwig.data.preprocessing import balance_data
+from ludwig.data.preprocessing import balance_data, preprocess_for_prediction
 from ludwig.data.split import DEFAULT_PROBABILITIES
 from ludwig.globals import MODEL_FILE_NAME
+from ludwig.hyperopt.run import hyperopt
 from ludwig.utils.data_utils import read_parquet
 from ludwig.utils.misc_utils import merge_dict
 from tests.integration_tests.utils import (
@@ -1153,3 +1155,78 @@ def test_ray_distributed_predict(use_placement_group, ray_cluster_2cpu):
             # Verify predictions have distinct row indices
             preds = preds.compute()
             assert preds.iloc[1].name != preds.iloc[42].name
+
+
+@pytest.mark.integration_tests_b
+@pytest.mark.distributed_b
+@pytest.mark.distributed
+def test_ray_group_split(tmpdir, ray_cluster_2cpu):
+    """Every group is in one split, and evaluating a split uses the rows that training put there."""
+    num_groups, group_size = 40, 5
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(
+        {
+            "user": np.repeat([f"user_{i}" for i in range(num_groups)], group_size),
+            "x": np.arange(num_groups * group_size, dtype=float),
+            "y": rng.choice(["a", "b"], size=num_groups * group_size),
+        }
+    ).sample(frac=1, random_state=0)
+    dataset = os.path.join(tmpdir, "dataset.parquet")
+    df.to_parquet(dataset, index=False)
+    config = {
+        "input_features": [{"name": "x", "type": "number", "preprocessing": {"normalization": None}}],
+        "output_features": [{"name": "y", "type": "category"}],
+        "preprocessing": {"split": {"type": "group", "column": "user", "probabilities": [0.6, 0.2, 0.2]}},
+        TRAINER: {"train_steps": 1, "batch_size": 16},
+    }
+    model = LudwigModel(config, backend=RAY_BACKEND_CONFIG)
+
+    results = model.train(dataset=dataset, output_directory=str(tmpdir), skip_save_processed_input=True)
+
+    group_by_x = dict(zip(df["x"], df["user"]))
+    column = next(iter(model.model.input_features.values())).proc_column
+    splits = [
+        set(split.to_df().compute()[column].map(float))
+        for split in (
+            results.preprocessed_data.training_set,
+            results.preprocessed_data.validation_set,
+            results.preprocessed_data.test_set,
+        )
+    ]
+    assert sum(len(split) for split in splits) == len(df)
+    groups = [{group_by_x[x] for x in split} for split in splits]
+    assert all(groups)
+    assert sum(len(names) for names in groups) == num_groups, "a group is in several splits"
+
+    test_set, _ = preprocess_for_prediction(
+        model.config_obj, dataset, model.training_set_metadata, split="test", backend=model.backend
+    )
+    assert set(test_set.to_df().compute()[column].map(float)) == splits[2]
+
+
+@pytest.mark.integration_tests_b
+@pytest.mark.distributed_b
+@pytest.mark.distributed
+def test_optuna_search_with_ray_backend(tmpdir, ray_cluster_2cpu):
+    pytest.importorskip("optuna")
+    x = np.random.default_rng(0).uniform(size=200)
+    dataset = os.path.join(tmpdir, "dataset.parquet")
+    pd.DataFrame({"x": x, "y": 2 * x + 1}).to_parquet(dataset, index=False)
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "number"}],
+        TRAINER: {EPOCHS: 2, "batch_size": 32},
+        "hyperopt": {
+            "output_feature": "y",
+            "executor": {"type": "optuna", "num_samples": 2, "pruner": "median"},
+            "parameters": {"trainer.learning_rate": {"space": "loguniform", "lower": 0.001, "upper": 0.1}},
+        },
+        "backend": RAY_BACKEND_CONFIG,
+    }
+
+    results = hyperopt(config, dataset=dataset, output_directory=str(tmpdir))
+
+    assert len(results.ordered_trials) == 2
+    scores = [trial.metric_score for trial in results.ordered_trials]
+    assert scores == sorted(scores)
+    assert len({trial.parameters["trainer.learning_rate"] for trial in results.ordered_trials}) == 2
