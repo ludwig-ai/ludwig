@@ -308,6 +308,23 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         # NOTE: This is a partially configured LRScheduler. It will be updated in the first call to train_step.
         self.scheduler = LRScheduler(self.config.learning_rate_scheduler, self.optimizer, 0, 0)
 
+    def _set_optimizer_mode(self, is_training: bool) -> None:
+        """Switches the weights of a schedule-free optimizer between the ones to train and the ones to evaluate.
+
+        These optimizers average the weights instead of following a learning rate schedule. The averaged weights have to
+        be in place to evaluate or save the model, and the others to compute gradients. Other optimizers have no modes.
+
+        Args:
+            is_training: Whether the next batches are for training.
+
+        Example:
+            >>> self._set_optimizer_mode(is_training=False)
+            >>> checkpoint_manager.save_best(progress_tracker.steps)
+        """
+        switch_mode = getattr(self.optimizer, "train" if is_training else "eval", None)
+        if switch_mode is not None:
+            switch_mode()
+
     def train_step(
         self,
         inputs: dict[str, torch.Tensor],
@@ -625,6 +642,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             snapshot_weights = False
 
         self.dist_model.train()  # Sets model training mode.
+        self._set_optimizer_mode(is_training=True)
         evaluator = (
             self._create_batch_size_evaluator() if tune_for_training else self._create_predict_batch_size_evaluator()
         )
@@ -1134,6 +1152,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                         early_stopping_steps,
                         profiler,
                     )
+                    self._set_optimizer_mode(is_training=False)
                     if self.is_coordinator():
                         # ========== Save training progress ==========
                         logger.debug(
@@ -1323,6 +1342,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
 
             inputs, targets = self._batch_to_tensors(batch)
 
+            self._set_optimizer_mode(is_training=True)
             loss, all_losses, used_tokens = self.train_step(inputs, targets, should_step=should_step, profiler=profiler)
 
             # Update LR scheduler here instead of train loop to avoid updating during batch size tuning, etc.
@@ -1419,6 +1439,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         Returns:
             (should_break, has_nan_or_inf_tensors) — both trigger training termination when True.
         """
+        self._set_optimizer_mode(is_training=False)
         has_nan_or_inf_tensors = self._has_nan_or_inf_weights(self.dist_model)
         if has_nan_or_inf_tensors:
             return False, has_nan_or_inf_tensors
@@ -1481,6 +1502,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
 
     def train_online(self, dataset):
         self.dist_model.train()  # Sets model training mode.
+        self._set_optimizer_mode(is_training=True)
         with dataset.initialize_batcher(
             batch_size=self.batch_size,
             should_shuffle=self.should_shuffle,
@@ -1508,6 +1530,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 progress_bar.update(1)
 
             progress_bar.close()
+        self._set_optimizer_mode(is_training=False)
         return self.model
 
     @property

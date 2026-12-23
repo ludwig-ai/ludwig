@@ -144,6 +144,7 @@ test = [
     "zoopt",
     "hyperopt",
     "s3fs>=2022.8.2",
+    "schedulefree",
 ]
 
 [dependency-groups]

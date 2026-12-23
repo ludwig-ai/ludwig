@@ -3,6 +3,7 @@ import os
 import shutil
 from unittest import mock
 
+import numpy as np
 import pandas as pd
 import pytest
 import torch
@@ -21,6 +22,8 @@ from ludwig.constants import (
     TRAINER,
 )
 from ludwig.globals import MODEL_FILE_NAME
+from ludwig.schema.model_config import ModelConfig
+from ludwig.schema.optimizers import ScheduleFreeAdamWOptimizerConfig
 from ludwig.trainers.trainer import Trainer
 from tests.integration_tests.utils import (
     binary_feature,
@@ -331,3 +334,45 @@ def test_llm_eval_examples_are_written_only_when_there_are_any(tmp_path, monkeyp
         assert len(example_files) == 2
         for example_file in example_files:
             assert pd.read_csv(example_file).to_dict(orient="list") == examples
+
+
+@pytest.mark.parametrize("batch_size", [16, "auto"])
+def test_schedule_free_optimizer(batch_size, tmpdir):
+    """The optimizer refuses to train unless it is switched back after every evaluation, and the saved weights have to
+    be the averaged ones, as they were evaluated."""
+    pytest.importorskip("schedulefree")
+    x = np.random.default_rng(0).uniform(size=200)
+    df = pd.DataFrame({"x": x, "y": 2 * x + 1})
+    config = {
+        INPUT_FEATURES: [{"name": "x", "type": "number"}],
+        OUTPUT_FEATURES: [{"name": "y", "type": "number"}],
+        TRAINER: {
+            EPOCHS: 5,
+            BATCH_SIZE: batch_size,
+            "max_batch_size": 32,
+            "learning_rate": 0.01,
+            "checkpoints_per_epoch": 2,
+            "optimizer": {"type": "schedule_free_adamw"},
+        },
+    }
+    model = LudwigModel(config, backend=LocalTestBackend())
+    training = model.train(df, output_directory=tmpdir)
+
+    losses = training.train_stats["validation"]["y"]["loss"]
+    assert losses[-1] < losses[0]
+    loaded = LudwigModel.load(os.path.join(training.output_directory, MODEL_FILE_NAME), backend=LocalTestBackend())
+    evaluation, _, _ = loaded.evaluate(training.preprocessed_data.validation_set)
+    assert evaluation["y"]["loss"] == pytest.approx(min(losses), rel=1e-3)
+
+    loaded.train_online(df)
+
+
+def test_missing_schedulefree_package_is_named(monkeypatch):
+    monkeypatch.setattr(ScheduleFreeAdamWOptimizerConfig, "optimizer_class", None)
+    config = {
+        INPUT_FEATURES: [{"name": "x", "type": "number"}],
+        OUTPUT_FEATURES: [{"name": "y", "type": "number"}],
+        TRAINER: {"optimizer": {"type": "schedule_free_adamw"}},
+    }
+    with pytest.raises(ImportError, match="pip install schedulefree"):
+        ModelConfig.from_dict(config)
