@@ -54,11 +54,14 @@ ______________________________________________________________________
 
 ## What's New in Ludwig 0.18
 
-| Feature             | Description                                                                                                            |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| **GRPO training**   | Samples completions, scores them with your own Python reward function, and trains on the group-relative advantage      |
-| **LLM reliability** | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
-| **torchao backend** | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
+| Feature                 | Description                                                                                                            |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **GRPO training**       | Samples completions, scores them with your own Python reward function, and trains on the group-relative advantage      |
+| **Preference training** | DPO and ORPO train on chosen and rejected responses, KTO on responses labeled good or bad (0.18.1)                     |
+| **Group split**         | `split: {type: group, column: user_id}` keeps rows that share a value in the same split (0.18.1)                       |
+| **Optuna search**       | `executor: {type: optuna}` runs trials without Ray, with a choice of sampler, pruning and storage (0.18.1)             |
+| **LLM reliability**     | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
+| **torchao backend**     | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
 
 ### Added in 0.16
 
