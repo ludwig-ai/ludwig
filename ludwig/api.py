@@ -485,13 +485,8 @@ class LudwigModel:
                 # auto tune batch size
                 self._tune_batch_size_and_grad_accum(trainer, training_set, random_seed=random_seed)
 
-                if (
-                    self.config_obj.model_type == MODEL_LLM
-                    and trainer.config.type == "none"
-                    and self.config_obj.adapter is not None
-                    and self.config_obj.adapter.pretrained_adapter_weights is not None
-                ):
-                    trainer.model.initialize_adapter()  # Load pre-trained adapter weights for inference only
+                if self.config_obj.model_type == MODEL_LLM:
+                    trainer.model.apply_pretrained_adapter()
 
                 # train model
                 if self.backend.is_coordinator():
@@ -851,6 +846,7 @@ class LudwigModel:
                 "A CUDA GPU is required for generate() with quantized LLMs, but none was detected.\n"
                 "Either run on a GPU machine or disable quantization in your model config."
             )
+        self.model.apply_pretrained_adapter()
 
         # Decoder-only models require left-padding for correct generation results (right-padding causes HF warnings).
         padding_side = "left" if not getattr(self.model.model.config, "is_encoder_decoder", False) else "right"
@@ -1822,6 +1818,8 @@ class LudwigModel:
                 f"Model is not initialized (missing: {', '.join(missing)}). "
                 "Call train() or load() before predict/evaluate."
             )
+        if self.model.type() == MODEL_LLM:
+            self.model.apply_pretrained_adapter()
 
     def free_gpu_memory(self) -> None:
         """Manually moves the model to CPU to force GPU memory to be freed.
