@@ -6,6 +6,7 @@ import tempfile
 from os import PathLike
 from typing import TYPE_CHECKING
 
+import torch
 from transformers import AutoTokenizer
 from transformers.tokenization_utils import PreTrainedTokenizer
 
@@ -92,6 +93,10 @@ def load_pretrained_hf_model_with_hub_fallback(
 
     If the `LUDWIG_PRETRAINED_MODELS_DIR` environment variable is not set, we download the model from the HF hub.
     """
+    if not {"dtype", "torch_dtype", "quantization_config"} & pretrained_kwargs.keys():
+        # Checkpoints with half precision would keep it, but the rest of the model has full precision.
+        pretrained_kwargs["dtype"] = torch.float32
+
     pretrained_models_dir = os.environ.get("LUDWIG_PRETRAINED_MODELS_DIR")
     if pretrained_models_dir:
         pretrained_model_path = os.path.join(pretrained_models_dir, pretrained_model_name_or_path)

@@ -161,7 +161,7 @@ class Wav2Vec2Encoder(_WaveformEncoder):
         if use_pretrained and not is_in_checkpoint(
             saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
         ):
-            model = Wav2Vec2Model.from_pretrained(pretrained_model_name_or_path)
+            model = Wav2Vec2Model.from_pretrained(pretrained_model_name_or_path, dtype=torch.float32)
         else:
             model = Wav2Vec2Model(
                 get_config(Wav2Vec2Config, type(self), pretrained_model_name_or_path, use_pretrained, architecture)
@@ -201,7 +201,7 @@ class HuBERTEncoder(_WaveformEncoder):
         if use_pretrained and not is_in_checkpoint(
             saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
         ):
-            model = HubertModel.from_pretrained(pretrained_model_name_or_path)
+            model = HubertModel.from_pretrained(pretrained_model_name_or_path, dtype=torch.float32)
         else:
             model = HubertModel(
                 get_config(HubertConfig, type(self), pretrained_model_name_or_path, use_pretrained, architecture)
@@ -249,7 +249,7 @@ class WhisperEncoder(_PretrainedAudioEncoder):
         if use_pretrained and not is_in_checkpoint(
             saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
         ):
-            model = WhisperModel.from_pretrained(pretrained_model_name_or_path)
+            model = WhisperModel.from_pretrained(pretrained_model_name_or_path, dtype=torch.float32)
         else:
             model = WhisperModel(
                 get_config(WhisperConfig, type(self), pretrained_model_name_or_path, use_pretrained, architecture)

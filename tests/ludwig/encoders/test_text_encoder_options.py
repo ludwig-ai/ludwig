@@ -113,3 +113,15 @@ def test_architecture_does_not_change_when_it_is_saved():
 )
 def test_embeddings_of_trained_reductions_are_not_cached(reduce_output: str, can_cache: bool):
     assert _create_config("bert", trainable=False, reduce_output=reduce_output).can_cache_embeddings() is can_cache
+
+
+def test_model_saved_without_architecture_keeps_the_vocabulary_of_the_pretrained_model(tmp_path):
+    # Earlier versions saved the size of the tokenizer's vocabulary for DeBERTa, which can be smaller than the model's.
+    pretrained_config = transformers.DebertaV2Config(
+        hidden_size=32, num_hidden_layers=1, num_attention_heads=2, intermediate_size=32, vocab_size=VOCAB_SIZE + 4
+    )
+    pretrained_config.save_pretrained(tmp_path)
+    config = _create_config("deberta", use_pretrained=True, pretrained_model_name_or_path=str(tmp_path))
+    config.saved_weights_in_checkpoint = True
+    transformer = _create_encoder(config).transformer.module
+    assert transformer.embeddings.word_embeddings.weight.shape == (VOCAB_SIZE + 4, 32)

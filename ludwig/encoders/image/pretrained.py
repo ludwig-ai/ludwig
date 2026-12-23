@@ -57,7 +57,7 @@ class CLIPImageEncoder(ImageEncoder):
             saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
         ):
             logger.info(f"Loading pretrained CLIP vision model: {pretrained_model_name_or_path}")
-            self.model = CLIPVisionModel.from_pretrained(pretrained_model_name_or_path)
+            self.model = CLIPVisionModel.from_pretrained(pretrained_model_name_or_path, dtype=torch.float32)
         else:
             logger.info("Instantiating CLIP vision model without pretrained weights.")
             self.model = CLIPVisionModel(
@@ -119,7 +119,7 @@ class DINOv2ImageEncoder(ImageEncoder):
             saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
         ):
             logger.info(f"Loading pretrained DINOv2 model: {pretrained_model_name_or_path}")
-            self.model = Dinov2Model.from_pretrained(pretrained_model_name_or_path)
+            self.model = Dinov2Model.from_pretrained(pretrained_model_name_or_path, dtype=torch.float32)
         else:
             logger.info("Instantiating DINOv2 model without pretrained weights.")
             self.model = Dinov2Model(
@@ -181,7 +181,7 @@ class SigLIPImageEncoder(ImageEncoder):
             saved_weights_in_checkpoint, pretrained_model_name_or_path, architecture
         ):
             logger.info(f"Loading pretrained SigLIP vision model: {pretrained_model_name_or_path}")
-            self.model = SiglipVisionModel.from_pretrained(pretrained_model_name_or_path)
+            self.model = SiglipVisionModel.from_pretrained(pretrained_model_name_or_path, dtype=torch.float32)
         else:
             logger.info("Instantiating SigLIP vision model without pretrained weights.")
             self.model = SiglipVisionModel(

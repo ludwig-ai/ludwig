@@ -496,3 +496,53 @@ def test_cached_embeddings_of_model_without_pooling_weights(tmp_path):
     predictions, _ = model.predict(dataset)
     repeated_predictions, _ = model.predict(dataset)
     pd.testing.assert_frame_equal(repeated_predictions, predictions)
+
+
+@pytest.mark.parametrize("is_first_cached,is_second_cached", [(True, False), (False, True), (True, True)])
+def test_tied_text_features_keep_their_own_caching(tmp_path, is_first_cached, is_second_cached):
+    pretrained = tmp_path / "pretrained"
+    vocab_size = _save_word_tokenizer(pretrained, ["good", "bad", "movie"])
+    sizes = {"hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2, "intermediate_size": 32}
+    model_config = transformers.BertConfig(**sizes, vocab_size=vocab_size, max_position_embeddings=64)
+    transformers.BertModel(model_config).save_pretrained(pretrained)
+
+    dataset = pd.DataFrame({"text": ["good movie", "bad movie"] * 10, "category": ["a", "b"] * 10})
+    dataset["other_text"] = dataset["text"].to_numpy()[::-1]
+    encoder = {"type": "bert", "pretrained_model_name_or_path": str(pretrained), "trainable": False}
+    config = {
+        "input_features": [
+            {
+                "name": "text",
+                "type": "text",
+                "encoder": encoder,
+                "preprocessing": {"cache_encoder_embeddings": is_first_cached},
+            },
+            {
+                "name": "other_text",
+                "type": "text",
+                "tied": "text",
+                "encoder": encoder,
+                "preprocessing": {"cache_encoder_embeddings": is_second_cached},
+            },
+        ],
+        "output_features": [{"name": "category", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    _train_and_load_without_pretrained_model(config, dataset, pretrained, tmp_path, needs_weights=True)
+
+
+def test_pretrained_text_encoder_with_half_precision(tmp_path):
+    pretrained = tmp_path / "pretrained"
+    vocab_size = _save_word_tokenizer(pretrained, ["good", "bad", "movie"])
+    sizes = {"hidden_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2, "intermediate_size": 32}
+    model_config = transformers.BertConfig(**sizes, vocab_size=vocab_size, max_position_embeddings=64)
+    transformers.BertModel(model_config).half().save_pretrained(pretrained)
+
+    dataset = pd.DataFrame({"text": ["good movie", "bad movie"] * 10, "category": ["a", "b"] * 10})
+    encoder = {"type": "auto_transformer", "pretrained_model_name_or_path": str(pretrained), "trainable": True}
+    config = {
+        "input_features": [{"name": "text", "type": "text", "encoder": encoder}],
+        "output_features": [{"name": "category", "type": "category"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    _train_and_load_without_pretrained_model(config, dataset, pretrained, tmp_path)

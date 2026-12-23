@@ -137,7 +137,10 @@ class HFTextEncoder(Encoder):
             has_size = size_name in hf_config_params
             # Ludwig 0.17.1 to 0.18.2 saved the defaults of DeBERTa instead of the size of the pretrained model.
             if hf_config_cls.model_type == "deberta-v2" or (not has_size and model_name != self.DEFAULT_MODEL_NAME):
-                config = load_config_or_default(hf_config_cls, model_name, config)
+                pretrained_config = load_config_or_default(hf_config_cls, model_name, config)
+                if pretrained_config is not config:
+                    # The vocabulary of the model can be larger than the one of its tokenizer.
+                    return hf_model_cls(pretrained_config)
         transformer = hf_model_cls(config)
         self._maybe_resize_token_embeddings(transformer, vocab_size)
         return transformer
