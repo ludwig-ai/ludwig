@@ -583,6 +583,7 @@ def test_preference_trainers_require_text_output(trainer_type):
         ("orpo", {"rejected_column": "prompt"}, "already the prompt or response feature"),
         ("kto", {"label_column": "response"}, "already the prompt or response feature"),
         ("kto", {"batch_size": 1}, "`trainer.batch_size` of at least 2"),
+        ("kto", {"batch_size": "auto", "max_batch_size": 1}, "`trainer.max_batch_size: 1` does not allow"),
         ("dpo", {"validation_metric": "perplexity"}, "`trainer.validation_metric` must be `loss`"),
     ],
 )
