@@ -754,7 +754,10 @@ def test_constant_metadata(tmpdir):
     model.train(training_set=data_csv2, validation_set=val_csv2, test_set=test_csv2, output_directory=tmpdir)
     metadata2 = model.training_set_metadata
 
-    assert metadata1 == metadata2
+    # The rest of the metadata describes the cached dataset, which is another one.
+    assert metadata1 is not metadata2
+    for feature in (input_features[0], output_features[0]):
+        assert metadata1[feature["name"]] == metadata2[feature["name"]]
 
 
 @pytest.mark.integration_tests_i
