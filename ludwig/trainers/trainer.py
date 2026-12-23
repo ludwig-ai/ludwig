@@ -1644,6 +1644,12 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         improved_fn = get_improved_fn(validation_metric)
 
         all_validation_metrics = progress_tracker.validation_metrics[validation_output_feature_name]
+        if not all_validation_metrics[validation_metric]:
+            reported_metrics = sorted(name for name, values in all_validation_metrics.items() if values)
+            raise ValueError(
+                f"The validation metric `{validation_metric}` could not be computed for the output feature "
+                f"`{validation_output_feature_name}`. Choose one of the metrics that this model reports: {reported_metrics}"
+            )
         # The most recent validation_metric metric.
         eval_metric: TrainerMetric = all_validation_metrics[validation_metric][-1]
         eval_metric_value = eval_metric[-1]

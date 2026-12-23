@@ -75,7 +75,19 @@ def get_metrics_for_type(feature_type: str) -> dict[str, "LudwigMetric"]:
 
 @DeveloperAPI
 def get_metric_names_for_type(feature_type: str) -> list[str]:
-    return sorted(list(get_metric_feature_type_registry()[feature_type].keys()))
+    """Returns the names of the metrics that output features of a type can report, in addition to their `loss`.
+
+    The registry also has the values of all loss functions, which are only reported as `loss`.
+
+    Args:
+        feature_type: Type of the output feature.
+
+    Example:
+        >>> get_metric_names_for_type("binary")
+        ['accuracy', 'precision', 'recall', 'roc_auc', 'specificity']
+    """
+    metric_classes = get_metric_feature_type_registry()[feature_type]
+    return sorted(name for name, metric_class in metric_classes.items() if not metric_class.is_loss)
 
 
 @DeveloperAPI

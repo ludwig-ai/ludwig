@@ -128,10 +128,12 @@ logger = logging.getLogger(__name__)
 class LudwigMetric(Metric, ABC):
     # Whether the metric compares the prediction of each position with the target of the next one by itself.
     shifts_targets = False
+    # Whether this is the value of a loss function. Models report the loss they are trained with as `loss`, and no other.
+    is_loss = False
 
     @classmethod
     def can_report(cls, feature: "OutputFeature") -> bool:  # noqa: F821
-        return True
+        return not cls.is_loss
 
     @contextmanager
     def sync_context(
@@ -414,16 +416,14 @@ class R2Score(LudwigMetric):
 
 @register_metric(LOSS, [], MINIMIZE, LOGITS)
 class LossMetric(MeanMetric, ABC):
+    is_loss = True
+
     def __init__(self):
         super().__init__()
 
     @abstractmethod
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
         raise NotImplementedError()
-
-    @classmethod
-    def can_report(cls, feature: "OutputFeature") -> bool:  # noqa: F821
-        return False
 
 
 @register_metric(BINARY_WEIGHTED_CROSS_ENTROPY, [BINARY], MINIMIZE, LOGITS)
@@ -862,6 +862,8 @@ class F1MaxMetric(_AnomalyScoresMetric):
 class DeepSVDDMetric(_AnomalyScoresMetric):
     """The Deep SVDD loss of all examples. With a soft boundary, it is not the mean of the losses of the batches."""
 
+    is_loss = True
+
     def __init__(self, config: DeepSVDDLossConfig, **kwargs):
         super().__init__()
         self.loss_function = create_loss(config)
@@ -870,10 +872,6 @@ class DeepSVDDMetric(_AnomalyScoresMetric):
         if not is_not_anomaly(labels).any():
             return torch.tensor(float("nan"))  # 0 would be the best possible loss
         return _replace_nan_by_inf(self.loss_function(scores, labels))
-
-    @classmethod
-    def can_report(cls, feature: "OutputFeature") -> bool:  # noqa: F821
-        return False
 
 
 class TrainingLossMetric(LossMetric):

@@ -136,7 +136,7 @@ def set_validation_parameters(config: "ModelConfig"):
         else:
             # Determine the proper validation field for the user, like if the user specifies "accuracy" but forgets to
             # change the validation field from "combined" to the name of the feature that produces accuracy metrics.
-            from ludwig.utils.metric_utils import get_feature_to_metric_names_map
+            from ludwig.utils.metric_utils import describe_available_metrics, get_feature_to_metric_names_map
 
             feature_to_metric_names_map = get_feature_to_metric_names_map(config.output_features.to_list())
             validation_field = None
@@ -152,8 +152,13 @@ def set_validation_parameters(config: "ModelConfig"):
                             f"'{config.trainer.validation_metric}'."
                         )
             if validation_field is None:
+                validation_metric = config.trainer.validation_metric
+                feature_types = dict.fromkeys(output_feature.type for output_feature in config.output_features)
                 raise ConfigValidationError(
-                    "User-specified trainer.validation_metric is not valid for any output feature."
+                    f"No output feature has the validation metric `{validation_metric}`. "
+                    + " ".join(
+                        describe_available_metrics(feature_type, validation_metric) for feature_type in feature_types
+                    )
                 )
 
             config.trainer.validation_field = validation_field

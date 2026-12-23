@@ -619,3 +619,38 @@ def test_packing_is_refused_by_the_alignment_trainers(trainer_type):
         ConfigValidationError, match=f"only supported by the `finetune` trainer, found `{trainer_type}`"
     ):
         ModelConfig.from_dict(_packing_config(trainer_type))
+
+
+def _create_config_with_validation_metric(validation_metric: str, validation_field: str | None = None) -> dict:
+    return {
+        "input_features": [{"name": "size", "type": "number"}],
+        "output_features": [
+            {"name": "color", "type": "category", "loss": {"type": "focal"}},
+            {"name": "price", "type": "number"},
+        ],
+        "trainer": {"validation_metric": validation_metric, "validation_field": validation_field},
+    }
+
+
+@pytest.mark.parametrize(
+    "validation_metric,validation_field,message",
+    [
+        # Models report the loss that they are trained with as `loss`.
+        ("focal", None, "`focal` is a loss function: use `loss`"),
+        ("focal", "color", "`focal` is a loss function: use `loss`"),
+        ("r2", "color", "Metrics of `category` output features: `loss`, `accuracy`"),
+        ("unknown", None, "No output feature has the validation metric `unknown`"),
+    ],
+)
+def test_validation_metric_has_to_be_reported(validation_metric, validation_field, message):
+    with pytest.raises(ConfigValidationError, match=message):
+        ModelConfig.from_dict(_create_config_with_validation_metric(validation_metric, validation_field))
+
+
+@pytest.mark.parametrize(
+    "validation_metric,validation_field,expected_field",
+    [("loss", None, "color"), ("loss", "combined", "combined"), ("r2", None, "price"), ("accuracy", "color", "color")],
+)
+def test_validation_metrics_that_are_reported(validation_metric, validation_field, expected_field):
+    config = ModelConfig.from_dict(_create_config_with_validation_metric(validation_metric, validation_field))
+    assert (config.trainer.validation_metric, config.trainer.validation_field) == (validation_metric, expected_field)
