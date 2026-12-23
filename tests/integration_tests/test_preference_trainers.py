@@ -264,6 +264,31 @@ def test_auto_batch_size(tmp_path, base_model_path, trainer_type, monkeypatch):
     assert len(steps) > 1
 
 
+def test_kto_never_tunes_below_two_examples(tmp_path, base_model_path, monkeypatch):
+    """KTO's KL term is always 0 with one example per batch, which the tuner used to pick for small datasets."""
+    monkeypatch.setattr(Trainer, "is_cpu_training", lambda self: False)  # tuning is skipped on CPU
+    batch_sizes = []
+    train_step = KTOTrainer.train_step
+
+    def record_step(trainer, inputs, *args, **kwargs):
+        batch_sizes.append(len(next(iter(inputs.values()))))
+        return train_step(trainer, inputs, *args, **kwargs)
+
+    monkeypatch.setattr(KTOTrainer, "train_step", record_step)
+    dataset = _dataset("kto", True).head(12)  # the tuner allows at most 20% of the training set
+    _train(_config(base_model_path, "kto", batch_size="auto", train_steps=1), dataset, tmp_path)
+
+    assert batch_sizes == [2]
+
+
+def test_kto_rejects_a_derived_batch_size_of_one(tmp_path, base_model_path):
+    config = _config(
+        base_model_path, "kto", batch_size="auto", effective_batch_size=4, gradient_accumulation_steps=4, train_steps=1
+    )
+    with pytest.raises(ValueError, match="batch size of at least 2"):
+        _train(config, _dataset("kto", True), tmp_path)
+
+
 @pytest.mark.parametrize("trainer_type", ["dpo", "orpo", "kto"])
 def test_missing_preference_column_raises(tmp_path, base_model_path, trainer_type):
     column = "label" if trainer_type == "kto" else "rejected"

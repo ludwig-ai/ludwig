@@ -88,7 +88,8 @@ def dpo_loss_from_log_probs(
         loss_type: "sigmoid" or "ipo"
 
     Returns:
-        (mean loss, chosen rewards, rejected rewards). Rewards are ``beta * r`` per example, detached.
+        (mean loss, chosen rewards, rejected rewards). Rewards are ``beta * r`` per example, detached, with the
+        per-token ``r`` for ``ipo``, so that their margin agrees with the loss.
 
     Example:
         >>> zeros, count = torch.zeros(1), torch.ones(1)
@@ -99,14 +100,15 @@ def dpo_loss_from_log_probs(
     chosen_log_ratios = policy_chosen_log_probs - reference_chosen_log_probs
     rejected_log_ratios = policy_rejected_log_probs - reference_rejected_log_probs
 
+    if loss_type == "ipo":
+        chosen_log_ratios = chosen_log_ratios / chosen_token_counts.clamp(min=1)
+        rejected_log_ratios = rejected_log_ratios / rejected_token_counts.clamp(min=1)
+
     if loss_type == "sigmoid":
         margins = beta * (chosen_log_ratios - rejected_log_ratios)
         losses = -F.logsigmoid(margins) * (1 - label_smoothing) - F.logsigmoid(-margins) * label_smoothing
     elif loss_type == "ipo":
-        margins = chosen_log_ratios / chosen_token_counts.clamp(
-            min=1
-        ) - rejected_log_ratios / rejected_token_counts.clamp(min=1)
-        losses = (margins - 1 / (2 * beta)) ** 2
+        losses = (chosen_log_ratios - rejected_log_ratios - 1 / (2 * beta)) ** 2
     else:
         raise ValueError(f"Unknown DPO loss type: {loss_type}. Use 'sigmoid' or 'ipo'.")
 

@@ -27,7 +27,16 @@ from functools import cached_property
 import numpy as np
 import torch
 
-from ludwig.constants import COMBINED, IGNORE_INDEX_TOKEN_ID, LOGITS, LOSS, NAME, PROC_COLUMN, USED_TOKENS
+from ludwig.constants import (
+    COMBINED,
+    IGNORE_INDEX_TOKEN_ID,
+    LOGITS,
+    LOSS,
+    MIN_KTO_BATCH_SIZE,
+    NAME,
+    PROC_COLUMN,
+    USED_TOKENS,
+)
 from ludwig.globals import is_progressbar_disabled
 from ludwig.modules.dpo_loss import compute_token_log_probs, count_label_tokens, dpo_loss_from_log_probs
 from ludwig.modules.preference_losses import estimate_kto_kl, grpo_loss, kto_loss, orpo_loss_from_log_probs
@@ -562,6 +571,21 @@ class KTOTrainer(PreferenceTrainer):
         self.desirable_weight = self.config.kto_desirable_weight
         self.undesirable_weight = self.config.kto_undesirable_weight
         self.loss_type = "kto"
+
+    def train(self, *args, **kwargs):
+        # The config check only sees an explicit batch size, not one derived from `auto`.
+        if self.batch_size < MIN_KTO_BATCH_SIZE:
+            raise ValueError(
+                f"The KTO trainer needs a batch size of at least {MIN_KTO_BATCH_SIZE} to estimate its KL term, found "
+                f"{self.batch_size}. If `trainer.batch_size` is `auto`, raise `trainer.effective_batch_size` or lower "
+                "`trainer.gradient_accumulation_steps`."
+            )
+        return super().train(*args, **kwargs)
+
+    def _create_batch_size_evaluator(self) -> BatchSizeEvaluator:
+        evaluator = super()._create_batch_size_evaluator()
+        evaluator.min_batch_size = MIN_KTO_BATCH_SIZE
+        return evaluator
 
     def _create_synthetic_preferences(self, response_ids: torch.Tensor) -> torch.Tensor:
         return torch.arange(response_ids.shape[0], device=response_ids.device) % 2 == 0

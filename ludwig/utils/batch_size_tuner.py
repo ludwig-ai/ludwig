@@ -16,6 +16,9 @@ TOTAL_STEPS = 5
 
 @DeveloperAPI
 class BatchSizeEvaluator(ABC):
+    # Smallest batch size to try, and the result if none works.
+    min_batch_size: int = MIN_POSSIBLE_BATCH_SIZE
+
     def select_best_batch_size(
         self,
         dataset_len: int,
@@ -43,7 +46,7 @@ class BatchSizeEvaluator(ABC):
                 )
             return is_valid
 
-        batch_size = MIN_POSSIBLE_BATCH_SIZE
+        batch_size = self.min_batch_size
         best_samples_per_sec = 0
         best_batch_size = None
         count = 0
@@ -85,8 +88,8 @@ class BatchSizeEvaluator(ABC):
         # `best_batch_size` can be None if the first batch size is invalid.
         if best_batch_size is None:
             if is_coordinator:
-                logger.info(f"Could not tune batch size, using minimum batch size of {MIN_POSSIBLE_BATCH_SIZE}")
-            best_batch_size = MIN_POSSIBLE_BATCH_SIZE
+                logger.info(f"Could not tune batch size, using minimum batch size of {self.min_batch_size}")
+            best_batch_size = self.min_batch_size
 
         if is_coordinator:
             logger.info(f"Selected batch_size={best_batch_size}")

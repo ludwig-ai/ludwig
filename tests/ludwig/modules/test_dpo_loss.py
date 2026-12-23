@@ -153,3 +153,13 @@ class TestDPOLoss:
                 torch.randint(0, 10, (1, 5)),
                 loss_type="invalid",
             )
+
+
+def test_ipo_rewards_rank_the_pair_as_its_loss_does():
+    """The chosen response gained more in total (4 > 3) but less per token (0.4 < 1.5), which is what IPO compares."""
+    zeros = torch.zeros(1)
+    _, chosen_rewards, rejected_rewards = dpo_loss_from_log_probs(
+        torch.tensor([4.0]), torch.tensor([3.0]), zeros, zeros, torch.tensor([10]), torch.tensor([2]), 0.1, 0.0, "ipo"
+    )
+    assert chosen_rewards.item() == pytest.approx(0.04)
+    assert rejected_rewards.item() == pytest.approx(0.15)

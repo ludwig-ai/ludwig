@@ -219,6 +219,7 @@ MINIMUM_BATCH_SIZE = 1
 MAX_POSSIBLE_BATCH_SIZE = 1099511627776
 # min batch size. Used as a floor for batch size tuning.
 MIN_POSSIBLE_BATCH_SIZE = 1
+MIN_KTO_BATCH_SIZE = 2  # KTO pairs each prompt with the response of another example of the batch
 # max batch size for dataset is 20% of dataset size
 MAX_BATCH_SIZE_DATASET_FRACTION = 0.2
 MAX_CPU_BATCH_SIZE = 128

@@ -16,6 +16,7 @@ from ludwig.constants import (
     LLM_ADAPTER_TRAINER_TYPES,
     LLM_PREFERENCE_TRAINER_TYPES,
     LOSS,
+    MIN_KTO_BATCH_SIZE,
     MIN_QUANTIZATION_BITS_FOR_MERGE_AND_UNLOAD,
     MODEL_ECD,
     MODEL_LLM,
@@ -758,9 +759,9 @@ def check_preference_trainer_config(config: "ModelConfig") -> None:
             f"The {trainer_name} trainer reads it as a separate column, so do not declare it as a feature."
         )
 
-    if trainer.type == "kto" and isinstance(trainer.batch_size, int) and trainer.batch_size < 2:
+    if trainer.type == "kto" and isinstance(trainer.batch_size, int) and trainer.batch_size < MIN_KTO_BATCH_SIZE:
         raise ConfigValidationError(
-            "The KTO trainer requires `trainer.batch_size` of at least 2: it estimates a KL divergence by pairing each "
+            f"The KTO trainer requires `trainer.batch_size` of at least {MIN_KTO_BATCH_SIZE}: it estimates a KL divergence by pairing each "
             "prompt with the response of another example of the batch. `gradient_accumulation_steps` does not help."
         )
     if trainer.validation_metric != LOSS:
