@@ -1812,7 +1812,7 @@ class LudwigModel:
                 f"Model is not initialized (missing: {', '.join(missing)}). "
                 "Call train() or load() before predict/evaluate."
             )
-        if self.config_obj.model_type == MODEL_LLM:
+        if self.model.type() == MODEL_LLM:
             self.model.apply_pretrained_adapter()
 
     def free_gpu_memory(self) -> None:
