@@ -31,6 +31,7 @@ from ludwig.utils.data_utils import (
     hash_dict,
     NumpyEncoder,
     PANDAS_DF,
+    parse_yaml,
     read_csv,
     read_html,
     read_parquet,
@@ -249,3 +250,8 @@ def test_sanitize_column_names():
     df = sanitize_column_names(df)
 
     assert list(df.columns) == ["col_one", "col_two_", "col___three", "col _one_ _new_"]
+
+
+def test_numbers_without_decimal_point_are_numbers_in_yaml():
+    config = parse_yaml("a: 1e-08\nb: 1E+16\nc: 1.5e-3\nd: 12e34\ne: '1e-08'\nf: 3\n")
+    assert config == {"a": 1e-08, "b": 1e16, "c": 0.0015, "d": "12e34", "e": "1e-08", "f": 3}

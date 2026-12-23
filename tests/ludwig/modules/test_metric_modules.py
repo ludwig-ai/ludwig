@@ -38,6 +38,7 @@ from unittest.mock import patch
 import pytest
 import torch
 import torch.distributed
+from sklearn.metrics import roc_auc_score
 from torchmetrics.utilities.exceptions import TorchMetricsUserError
 
 from ludwig.constants import IGNORE_INDEX_TOKEN_ID, LOGITS, PROBABILITIES
@@ -660,3 +661,38 @@ def test_jaccard_counts_each_example_once():
     metric.update(torch.ones(8, 3), torch.ones(8, 3))
     metric.update(torch.ones(2, 3), torch.zeros(2, 3))
     assert metric.compute().item() == pytest.approx(0.8)
+
+
+def test_anomaly_metrics_ignore_unlabeled_examples():
+    scores, labels = torch.tensor([5.0, 4.0, 3.0, 2.0, 2.0, 1.0]), torch.tensor([-1.0, 1.0, 0.0, 1.0, 0.0, 0.0])
+    # From a threshold of 4, 3, 2 and 1 on, the F1 scores are 2/3, 1/2, 2/3 and 4/7.
+    for metric, expected in [(metric_modules.F1MaxMetric(), 2 / 3), (metric_modules.AnomalyAUROCMetric(), 4.5 / 6)]:
+        metric.update(scores[:3], labels[:3])
+        metric.update(scores[3:], labels[3:])
+        assert metric.compute().item() == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("metric_cls", [metric_modules.F1MaxMetric, metric_modules.AnomalyAUROCMetric])
+def test_anomaly_metrics_after_a_synchronization_between_processes(metric_cls):
+    """Torchmetrics replaces the lists of a metric with tensors then."""
+    metric = metric_cls()
+    metric.update(torch.tensor([0.1, 0.9]), torch.tensor([0.0, 1.0]))
+    metric.scores, metric.labels = torch.cat(metric.scores), torch.cat(metric.labels)
+    assert metric.compute().item() == 1
+
+
+@pytest.mark.parametrize("metric_cls", [metric_modules.F1MaxMetric, metric_modules.AnomalyAUROCMetric])
+def test_anomaly_metrics_of_undefined_scores(metric_cls):
+    metric = metric_cls()
+    metric.update(torch.full((4,), torch.nan), torch.tensor([0, 0, 1, 1]))
+    assert metric.compute().isnan()
+
+
+def test_anomaly_auroc_of_large_scores():
+    """Scores are squared distances, which have no upper limit."""
+    scores = torch.tensor([50.0, 60.0, 60.0, 70.0, 900.0, 1e6])
+    labels = torch.tensor([0, 0, 1, 0, 1, 1])
+    metric = metric_modules.AnomalyAUROCMetric()
+    metric.update(scores[:3], labels[:3])
+    metric.update(scores[3:], labels[3:])
+    assert metric.compute().item() == pytest.approx(roc_auc_score(labels, scores))

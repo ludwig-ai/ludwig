@@ -405,8 +405,8 @@ class AnomalyDecoderConfig(BaseDecoderConfig):
     """AnomalyDecoderConfig configures the anomaly decoder.
 
     The anomaly decoder computes ``||z - c||^2`` as the anomaly score, where ``z`` is
-    the encoder/combiner output and ``c`` is the hypersphere center, which is initialized
-    after the first epoch by computing the mean of all encoder outputs.
+    the output of the fully connected layers of the decoder and ``c`` is the hypersphere center, which is the mean of
+    these outputs for the training set before the training.
 
     This implements the geometric core of Deep SVDD (Ruff et al., ICML 2018).
     With Ludwig's ECD combiner you get free multimodal anomaly detection: any combination
@@ -420,6 +420,19 @@ class AnomalyDecoderConfig(BaseDecoderConfig):
     type: str = schema_utils.ProtectedString(
         "anomaly",
         description="Computes ||z - c||^2 as the anomaly score.",
+    )
+
+    # Without any layer, a model whose encoders and combiner have no weights could not learn anything.
+    num_fc_layers: int = common_fields.NumFCLayersField(
+        default=1, description="Number of fully-connected layers if `fc_layers` not specified."
+    )
+
+    fc_use_bias: bool = schema_utils.Boolean(
+        default=False,
+        description=(
+            "Whether the layer uses a bias vector in the fc_stack. With a bias, the model can map all inputs to the "
+            "center, which makes the score useless."
+        ),
     )
 
     input_size: int = schema_utils.PositiveInteger(

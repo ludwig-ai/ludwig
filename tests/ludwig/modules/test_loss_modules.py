@@ -12,6 +12,8 @@ from ludwig.modules import loss_modules
 from ludwig.schema.features.loss.loss import (
     BWCEWLossConfig,
     CORNLossConfig,
+    DeepSVDDLossConfig,
+    DROCCLossConfig,
     EntropicOpenSetLossConfig,
     HuberLossConfig,
     MAELossConfig,
@@ -352,7 +354,7 @@ def test_entropic_open_set_decomposes_into_known_and_unknown():
     known_ce = F.cross_entropy(logits[:2], target[:2])
     probs = torch.softmax(logits[2:], dim=-1)
     neg_entropy = (probs * torch.log(probs + EPSILON)).sum(dim=-1).mean()
-    expected = known_ce + neg_entropy
+    expected = (2 * known_ce + neg_entropy) / 3  # the mean over all examples
 
     assert torch.isclose(actual, expected, rtol=1e-4)
 
@@ -426,7 +428,7 @@ def test_objectosphere_decomposes_into_known_and_unknown():
     probs = torch.softmax(ul, dim=-1)
     neg_entropy = (probs * torch.log(probs + EPSILON)).sum(dim=-1).mean()
     mag = ul.norm(dim=-1).pow(2).mean()
-    expected = ce + hinge + neg_entropy + zeta * mag
+    expected = (2 * (ce + hinge) + len(ul) * (neg_entropy + zeta * mag)) / len(logits)  # the mean over all examples
 
     assert torch.isclose(actual, expected, rtol=1e-4)
 
@@ -455,3 +457,30 @@ def test_objectosphere_creates_norm_separation():
     assert known_norm > unknown_norm * 2, f"Known norm {known_norm:.3f} should be > 2x unknown norm {unknown_norm:.3f}"
     # Unknown norms should be pulled toward zero (well below xi)
     assert unknown_norm < xi / 2, f"Unknown norm {unknown_norm:.3f} should be well below xi={xi}"
+
+
+@pytest.mark.parametrize("loss_cls", [EntropicOpenSetLossConfig, ObjectosphereLossConfig])
+def test_unknown_background_class_is_an_error(loss_cls):
+    loss = loss_modules.create_loss(loss_cls(background_class=3))
+    with pytest.raises(ValueError, match="only has the classes 0 to 2"):
+        loss(torch.zeros(2, 3), torch.tensor([0, 1]))
+
+
+@pytest.mark.parametrize("nu", [0.0, 0.1])
+@pytest.mark.parametrize("batch_size", [1, 2, 8])
+def test_deep_svdd_loss_trains_with_small_batches(nu, batch_size):
+    scores = torch.arange(1.0, batch_size + 1, requires_grad=True)
+    loss = loss_modules.create_loss(DeepSVDDLossConfig(nu=nu))(scores, torch.zeros(batch_size))
+    loss.backward()
+    assert scores.grad.sum().item() == pytest.approx(1)
+    assert scores.grad.min() >= 0
+
+
+@pytest.mark.parametrize("config", [DeepSVDDLossConfig(), DeepSVDDLossConfig(nu=0.0), DROCCLossConfig()])
+def test_anomaly_losses_leave_out_labeled_anomalies(config):
+    loss = loss_modules.create_loss(config)
+    scores = torch.tensor([1.0, 2.0, 100.0], requires_grad=True)
+    assert loss(scores, torch.tensor([0.0, -1.0, 1.0])) == loss(scores[:2], torch.tensor([0.0, 0.0]))
+    only_anomalies = loss(scores, torch.ones(3))
+    only_anomalies.backward()
+    assert only_anomalies.item() == 0

@@ -30,7 +30,7 @@ import re
 import tempfile
 import threading
 from itertools import islice
-from typing import Any
+from typing import Any, IO
 
 import numpy as np
 import pandas as pd
@@ -421,20 +421,51 @@ def csv_contains_column(data_fp, column_name):
     return column_name in read_csv(data_fp, nrows=0)  # only loads header
 
 
+class _ConfigLoader(yaml.SafeLoader):
+    """Loads YAML in which numbers such as 1e-08 are numbers.
+
+    PyYAML follows YAML 1.1, where they are text because they have no decimal point. They are numbers in JSON, which
+    saved configs are written in, and in what users mean. The exponent needs a sign, because text such as 12e34 can be an
+    identifier.
+    """
+
+
+_ConfigLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float", re.compile(r"^[-+]?[0-9]+(?:\.[0-9]*)?[eE][-+][0-9]+$"), list("-+0123456789")
+)
+
+
+@DeveloperAPI
+def parse_yaml(stream: str | IO) -> Any:
+    """Parses YAML or JSON safely.
+
+    Args:
+        stream: The text, or an open file.
+
+    Returns:
+        The content.
+
+    Example:
+        >>> parse_yaml("learning_rate: 1e-5")
+        {'learning_rate': 1e-05}
+    """
+    return yaml.load(stream, Loader=_ConfigLoader)  # a subclass of the safe loader
+
+
 @DeveloperAPI
 def load_yaml(yaml_fp):
     with open_file(yaml_fp, "r") as f:
-        return yaml.safe_load(f)
+        return parse_yaml(f)
 
 
 @DeveloperAPI
 def load_config_from_str(config):
     """Load the config as either a serialized string or a path to a YAML file."""
-    config = yaml.safe_load(config)
+    config = parse_yaml(config)
     if isinstance(config, str):
         # Assume the caller provided a path name
         with open(config, encoding="utf-8") as f:
-            config = yaml.safe_load(f)
+            config = parse_yaml(f)
     return config
 
 

@@ -401,13 +401,12 @@ class LudwigBaseConfig(BaseModel, metaclass=_LudwigModelMeta):
                     if hasattr(mfield, "_deserialize") and value is not None:
                         try:
                             data[fname] = mfield._deserialize(value, fname, data)
-                        except Exception as e:
-                            # Re-raise ConfigValidationError (from __post_init__) and
-                            # from _deserialize rather than swallowing them. An ImportError says which
-                            # package an option needs.
-                            if isinstance(e, (ConfigValidationError, ImportError)):
-                                raise
-                            pass  # Let pydantic handle other validation errors
+                        except PydanticValidationError as e:
+                            # Pydantic does not validate the value again, because the annotation of these fields is Any.
+                            # Without an error, the config would keep the raw dictionary, without any defaults.
+                            raise ConfigValidationError(
+                                f"Invalid params for `{fname}`: {_describe_validation_error(e)}"
+                            ) from e
                     break
 
         return data
@@ -1368,6 +1367,13 @@ def OneOfOptionsField(
 # ============================================================================
 
 
+def _describe_validation_error(error: TypeError | PydanticValidationError) -> str:
+    """Returns which parameters are invalid and why, without the links and the types that pydantic adds."""
+    if not isinstance(error, PydanticValidationError):
+        return str(error)
+    return "; ".join(f"`{'.'.join(map(str, e['loc']))}`: {e['msg']}" for e in error.errors())
+
+
 class TypeSelection(SchemaField):
     """Resolves polymorphic config types from a registry based on a key field.
 
@@ -1419,7 +1425,9 @@ class TypeSelection(SchemaField):
                 try:
                     return cls.model_validate(value)
                 except (TypeError, PydanticValidationError) as e:
-                    raise ConfigValidationError(f"Invalid params: {value}, see `{cls}` definition") from e
+                    raise ConfigValidationError(
+                        f"Invalid params: {_describe_validation_error(e)}. Got {value}, see `{cls}` definition"
+                    ) from e
             raise ConfigValidationError(f"Invalid type: '{cls_type}', expected one of: {list(self.registry.keys())}")
 
         maybe_str = ", `str`," if self.allow_str_value else ""

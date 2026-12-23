@@ -19,6 +19,7 @@ from ludwig.constants import (
     PREPROCESSING,
     SPLIT,
     TIED,
+    TYPE,
 )
 from ludwig.error import ConfigValidationError
 from ludwig.globals import LUDWIG_VERSION
@@ -97,7 +98,10 @@ class ModelConfig(schema_utils.LudwigBaseConfig, ABC):
         config = upgrade_config_dict_to_latest_version(config)
 
         if "combiner" not in config and config.get("model_type", "ecd") == "ecd":
-            config["combiner"] = {"type": get_default_combiner_type(len(config.get(INPUT_FEATURES, [])))}
+            output_feature_types = [feature.get(TYPE) for feature in config.get(OUTPUT_FEATURES, [])]
+            config["combiner"] = {
+                "type": get_default_combiner_type(len(config.get(INPUT_FEATURES, [])), output_feature_types)
+            }
 
         # Use sanitized feature names.
         # NOTE: This must be kept consistent with build_dataset()

@@ -15,10 +15,10 @@ Usage:
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
-EPSILON = 1e-10
-
+import ludwig.api  # noqa: F401 loads the modules in an order that works
+from ludwig.modules.loss_modules import create_loss
+from ludwig.schema.features.loss.loss import EntropicOpenSetLossConfig, ObjectosphereLossConfig
 
 # ---------------------------------------------------------------------------
 # Synthetic data
@@ -100,52 +100,6 @@ class MLP(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Loss functions  (mirrors the Ludwig module implementations)
-# ---------------------------------------------------------------------------
-
-
-class EntropicOpenSetLoss(nn.Module):
-    def __init__(self, background_class: int):
-        super().__init__()
-        self.bg = background_class
-
-    def forward(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        known_mask = target != self.bg
-        unknown_mask = ~known_mask
-        loss = logits.new_tensor(0.0)
-        if known_mask.any():
-            loss = loss + F.cross_entropy(logits[known_mask], target[known_mask])
-        if unknown_mask.any():
-            probs = torch.softmax(logits[unknown_mask], dim=-1)
-            loss = loss + (probs * torch.log(probs + EPSILON)).sum(dim=-1).mean()
-        return loss
-
-
-class ObjectosphereLoss(nn.Module):
-    def __init__(self, background_class: int, xi: float = 10.0, zeta: float = 0.1):
-        super().__init__()
-        self.bg = background_class
-        self.xi = xi
-        self.zeta = zeta
-
-    def forward(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        known_mask = target != self.bg
-        unknown_mask = ~known_mask
-        loss = logits.new_tensor(0.0)
-        if known_mask.any():
-            kl = logits[known_mask]
-            ce = F.cross_entropy(kl, target[known_mask])
-            hinge = torch.clamp(self.xi - kl.norm(dim=-1), min=0.0).pow(2).mean()
-            loss = loss + ce + hinge
-        if unknown_mask.any():
-            ul = logits[unknown_mask]
-            probs = torch.softmax(ul, dim=-1)
-            neg_entropy = (probs * torch.log(probs + EPSILON)).sum(dim=-1).mean()
-            loss = loss + neg_entropy + self.zeta * ul.norm(dim=-1).pow(2).mean()
-        return loss
-
-
-# ---------------------------------------------------------------------------
 # Training loop
 # ---------------------------------------------------------------------------
 
@@ -205,14 +159,14 @@ def main():
         (
             "Entropic Open-Set",
             MLP(n_classes=5),  # includes background class output node
-            EntropicOpenSetLoss(background_class=BG),
+            create_loss(EntropicOpenSetLossConfig(background_class=BG)),
             X_train,
             y_train,
         ),
         (
             "Objectosphere",
             MLP(n_classes=5),
-            ObjectosphereLoss(background_class=BG, xi=10.0, zeta=0.1),
+            create_loss(ObjectosphereLossConfig(background_class=BG, xi=10.0, zeta=0.1)),
             X_train,
             y_train,
         ),

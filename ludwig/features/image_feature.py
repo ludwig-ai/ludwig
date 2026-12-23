@@ -62,6 +62,7 @@ from ludwig.features.base_feature import (
     OutputFeature,
     PredictModule,
 )
+from ludwig.schema.encoders.image.pretrained import PretrainedImageEncoderConfig
 from ludwig.schema.features.augmentation.base import BaseAugmentationConfig
 from ludwig.schema.features.augmentation.image import (
     AutoAugmentationConfig,
@@ -1265,6 +1266,9 @@ class ImageInputFeature(ImageFeatureMixin, InputFeature):
         return self.encoder_obj.output_shape
 
     def update_config_after_module_init(self, feature_config):
+        if isinstance(feature_config.encoder, PretrainedImageEncoderConfig):
+            feature_config.encoder.architecture = self.encoder_obj.architecture
+
         if is_torchvision_encoder(self.encoder_obj):
             # update feature preprocessing parameters to reflect used in torchvision pretrained model
             # Note: image height and width is determined by the encoder crop_size attribute.  Source of this

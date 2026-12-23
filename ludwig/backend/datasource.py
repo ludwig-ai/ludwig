@@ -8,6 +8,7 @@ import ray
 import urllib3
 
 from ludwig.utils.fs_utils import get_bytes_obj_from_http_path, is_http
+from ludwig.utils.ray_data_utils import keep_order
 
 if TYPE_CHECKING:
     import pyarrow
@@ -64,4 +65,4 @@ def read_binary_files_with_index(
         return pd.DataFrame(results)
 
     ds = ds.map_batches(read_batch, batch_format="pandas")
-    return ds
+    return keep_order(ds)

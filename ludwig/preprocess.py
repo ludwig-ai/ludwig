@@ -18,14 +18,13 @@ import logging
 import sys
 
 import pandas as pd
-import yaml
 
 from ludwig.api import LudwigModel
 from ludwig.backend import ALL_BACKENDS, Backend, initialize_backend
 from ludwig.callbacks import Callback
 from ludwig.contrib import add_contrib_callback_args
 from ludwig.globals import LUDWIG_VERSION
-from ludwig.utils.data_utils import load_yaml
+from ludwig.utils.data_utils import load_yaml, parse_yaml
 from ludwig.utils.defaults import default_random_seed
 from ludwig.utils.print_utils import get_logging_level_registry, print_ludwig
 
@@ -156,7 +155,7 @@ def cli(sys_argv):
     preprocessing_def.add_argument(
         "-pcs",
         "--preprocessing_config_str",
-        type=yaml.safe_load,
+        type=parse_yaml,
         help="preproceesing config. "
         "Uses the same format of config, "
         "but ignores encoder specific parameters, "

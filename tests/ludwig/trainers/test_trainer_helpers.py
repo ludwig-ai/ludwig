@@ -4,10 +4,16 @@ Tests use lightweight mocks so they run without a GPU, a trained model, or a
 full dataset — each extracted method is tested in isolation.
 """
 
+import math
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 import torch
+
+from ludwig.modules.metric_modules import get_initial_validation_value
+from ludwig.trainers.trainer import Trainer
+from ludwig.utils.metric_utils import TrainerMetric
 
 
 class TestBatchToTensors:
@@ -89,3 +95,29 @@ class TestBatchToTensors:
         inputs, targets = trainer._batch_to_tensors(batch)
         assert set(inputs.keys()) == {"a", "b", "c"}
         assert targets == {}
+
+
+@pytest.mark.parametrize(
+    "losses, expected_saved_steps, expected_best",
+    [
+        ([1.0, math.nan, 0.5, 0.7], [1, 3], 0.5),  # NaN is not better than a number
+        ([math.nan, 0.9, math.nan], [1, 2], 0.9),
+        ([math.nan, math.nan], [1, 2], None),  # the latest model is kept
+    ],
+)
+def test_undefined_validation_metric_is_not_an_improvement(losses, expected_saved_steps, expected_best):
+    trainer = MagicMock(device="cpu", callbacks=[])
+    trainer.distributed.allreduce.side_effect = lambda tensor: tensor
+    initial_value = get_initial_validation_value("loss")
+    history = []
+    tracker = MagicMock(best_eval_metric_value=initial_value, best_eval_metric_steps=0)
+    tracker.validation_metrics = {"y": {"loss": history}}
+    checkpoint_manager = MagicMock(top_k=0)
+    for step, loss in enumerate(losses, start=1):
+        tracker.steps = step
+        history.append(TrainerMetric(epoch=0, step=step, value=loss))
+        Trainer.check_progress_on_validation(
+            trainer, tracker, "y", "loss", "", "", 0, 0, 0, 0, "loss", "training", 0, False, checkpoint_manager
+        )
+    assert [call.args[0] for call in checkpoint_manager.save_best.call_args_list] == expected_saved_steps
+    assert tracker.best_eval_metric_value == (initial_value if expected_best is None else expected_best)

@@ -24,6 +24,7 @@ from torch.nn import Linear, ModuleList
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import BINARY, ENCODER_OUTPUT, NUMBER
 from ludwig.encoders.registry import get_sequence_encoder_registry
+from ludwig.error import ConfigValidationError
 from ludwig.features.base_feature import InputFeature
 from ludwig.modules.attention_modules import TransformerStack
 from ludwig.modules.embedding_modules import Embed
@@ -243,6 +244,13 @@ class SequenceConcatCombiner(Combiner):
             if len(self.handle.input_features.get(k).output_shape) == 2:
                 seq_size = self.handle.input_features.get(k).output_shape[0]
                 break
+        if seq_size is None:
+            raise ConfigValidationError(
+                "The sequence combiners need the output of at least one encoder to be a sequence, but the encoders of "
+                f"{list(self.handle.input_features)} all return a single vector. Use another combiner, such as `concat`, or "
+                "an encoder of a text, sequence, audio or time series feature that can return a vector for each element, "
+                "such as `rnn` or `transformer`, with `reduce_output: null`."
+            )
 
         # collect the size of the last dimension for all input feature
         # encoder outputs
@@ -382,6 +390,13 @@ class SequenceCombiner(Combiner):
             if len(self.handle.input_features.get(k).output_shape) == 2:
                 seq_size = self.handle.input_features.get(k).output_shape[0]
                 break
+        if seq_size is None:
+            raise ConfigValidationError(
+                "The sequence combiners need the output of at least one encoder to be a sequence, but the encoders of "
+                f"{list(self.handle.input_features)} all return a single vector. Use another combiner, such as `concat`, or "
+                "an encoder of a text, sequence, audio or time series feature that can return a vector for each element, "
+                "such as `rnn` or `transformer`, with `reduce_output: null`."
+            )
 
         # collect the size of the last dimension for all input feature
         # encoder outputs

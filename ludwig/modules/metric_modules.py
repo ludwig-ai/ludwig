@@ -37,6 +37,7 @@ from torchmetrics.metric import jit_distributed_available
 from torchmetrics.text import BLEUScore, CharErrorRate, WordErrorRate
 from torchmetrics.text.perplexity import Perplexity
 from torchmetrics.text.rouge import ROUGEScore
+from torchmetrics.utilities.data import dim_zero_cat
 
 from ludwig.constants import (  # RESPONSE,
     ACCURACY,
@@ -49,6 +50,7 @@ from ludwig.constants import (  # RESPONSE,
     CATEGORY,
     CATEGORY_DISTRIBUTION,
     CORN,
+    DEEP_SVDD,
     F1_MAX,
     HITS_AT_K,
     HUBER,
@@ -88,16 +90,29 @@ from ludwig.distributed import get_current_dist_strategy
 from ludwig.modules.loss_modules import (
     BWCEWLoss,
     CORNLoss,
+    create_loss,
+    DROCCLoss,
     HuberLoss,
+    is_not_anomaly,
+    loss_impl_registry,
     NextTokenSoftmaxCrossEntropyLoss,
     SequenceSoftmaxCrossEntropyLoss,
     SigmoidCrossEntropyLoss,
     SoftmaxCrossEntropyLoss,
+    TokenLoss,
 )
-from ludwig.modules.metric_registry import get_metric_objective, get_metric_registry, register_metric
+from ludwig.modules.metric_registry import (
+    get_metric_feature_type_registry,
+    get_metric_objective,
+    get_metric_registry,
+    register_metric,
+)
 from ludwig.schema.features.loss.loss import (
+    BaseLossConfig,
     BWCEWLossConfig,
     CORNLossConfig,
+    DeepSVDDLossConfig,
+    get_loss_feature_registry,
     HuberLossConfig,
     SequenceSoftmaxCrossEntropyLossConfig,
     SigmoidCrossEntropyLossConfig,
@@ -764,85 +779,131 @@ def get_best_function(metric: str) -> Callable:
         return max
 
 
+def _select_labeled(scores: Tensor, labels: Tensor) -> tuple[Tensor, Tensor]:
+    """Removes the examples of which it is unknown whether they are anomalies, which have the label -1."""
+    return scores[labels >= 0], labels[labels >= 0]
+
+
+def _replace_nan_by_inf(loss: Tensor) -> Tensor:
+    """Tells the loss of a model that diverged from the one of a dataset without normal examples, which is NaN."""
+    return torch.nan_to_num(loss, nan=float("inf"), posinf=float("inf"))
+
+
+class _AnomalyScoresMetric(LudwigMetric):
+    """Base class of metrics that need the scores of all examples at once."""
+
+    def __init__(self, **kwargs):
+        super().__init__()
+        self.add_state("scores", default=[], dist_reduce_fx="cat")
+        self.add_state("labels", default=[], dist_reduce_fx="cat")
+
+    def update(self, preds: Tensor, target: Tensor) -> None:
+        self.scores.append(preds.detach().float())
+        self.labels.append(target.detach().float())
+
+    def compute(self) -> Tensor:
+        # After a synchronization between processes, the states are tensors instead of lists.
+        if not len(self.scores):
+            return torch.tensor(float("nan"))
+        return self.compute_from_scores(dim_zero_cat(self.scores), dim_zero_cat(self.labels))
+
+    @abstractmethod
+    def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
+        raise NotImplementedError()
+
+
 @register_metric(ANOMALY_AUROC, [ANOMALY], MAXIMIZE, ANOMALY_SCORE)
-class AnomalyAUROCMetric(LudwigMetric):
-    """AUROC for anomaly detection scores.
+class AnomalyAUROCMetric(_AnomalyScoresMetric):
+    """AUROC for anomaly detection output features.
 
     Computes area under the ROC curve between anomaly scores (higher = more anomalous) and binary ground-truth labels
     (1=anomaly, 0=normal). The primary threshold-independent metric for anomaly detection quality. Requires labeled
     validation/test data.
     """
 
-    def __init__(self, **kwargs):
-        super().__init__()
-        self.add_state("scores", default=[], dist_reduce_fx="cat")
-        self.add_state("labels", default=[], dist_reduce_fx="cat")
-
-    def update(self, preds: Tensor, target: Tensor) -> None:
-        self.scores.append(preds.detach().cpu().float())
-        self.labels.append(target.detach().cpu().float())
-
-    def compute(self) -> Tensor:
-        if not self.scores:
+    def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
+        scores, labels = _select_labeled(scores, labels)
+        if labels.unique().numel() < 2 or scores.isnan().any():
             return torch.tensor(float("nan"))
-        scores = torch.cat(self.scores)
-        labels = torch.cat(self.labels)
-        if labels.unique().numel() < 2:
-            return torch.tensor(float("nan"))
-        try:
-            from torchmetrics.functional.classification import binary_auroc
-
-            return binary_auroc(scores, labels.long())
-        except (ImportError, RuntimeError, ValueError):
-            return torch.tensor(float("nan"))
-
-    def reset(self):
-        super().reset()
-        self.scores = []
-        self.labels = []
+        # Only the order of the scores matters. The function of torchmetrics turns values above 1 into probabilities with a
+        # sigmoid first, after which all large scores are the same.
+        _, group, group_sizes = scores.cpu().unique(return_inverse=True, return_counts=True)
+        ranks = (group_sizes.cumsum(0) - (group_sizes - 1) / 2).double()[group]  # equal scores share their mean rank
+        is_anomaly = labels.cpu() == 1
+        num_anomalies, num_normal = is_anomaly.sum().double(), (~is_anomaly).sum().double()
+        num_ordered_pairs = ranks[is_anomaly].sum() - num_anomalies * (num_anomalies + 1) / 2
+        return (num_ordered_pairs / (num_anomalies * num_normal)).float()
 
 
 @register_metric(F1_MAX, [ANOMALY], MAXIMIZE, ANOMALY_SCORE)
-class F1MaxMetric(LudwigMetric):
+class F1MaxMetric(_AnomalyScoresMetric):
     """Maximum F1 score over all anomaly score thresholds.
 
     Sweeps all unique threshold values and returns the best achievable F1, providing a threshold-independent estimate of
     classification performance.
     """
 
-    def __init__(self, **kwargs):
+    def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
+        scores, labels = _select_labeled(scores, labels)
+        if labels.unique().numel() < 2 or scores.isnan().any():
+            return torch.tensor(float("nan"))
+        # Going through the examples from the highest score to the lowest one gives the counts for each threshold.
+        order = scores.argsort(descending=True)
+        sorted_scores, true_positives = scores[order], labels[order].cumsum(0)
+        num_predicted = torch.arange(1, len(scores) + 1, device=scores.device)
+        f1_scores = 2 * true_positives / (num_predicted + labels.sum())
+        # Examples with the same score are on the same side of any threshold, so only the last one of them counts.
+        is_threshold = torch.ones_like(labels, dtype=torch.bool)
+        is_threshold[:-1] = sorted_scores[1:] != sorted_scores[:-1]
+        return f1_scores[is_threshold].max()
+
+
+@register_metric(DEEP_SVDD, [ANOMALY], MINIMIZE, ANOMALY_SCORE)
+class DeepSVDDMetric(_AnomalyScoresMetric):
+    """The Deep SVDD loss of all examples. With a soft boundary, it is not the mean of the losses of the batches."""
+
+    def __init__(self, config: DeepSVDDLossConfig, **kwargs):
         super().__init__()
-        self.add_state("scores", default=[], dist_reduce_fx="cat")
-        self.add_state("labels", default=[], dist_reduce_fx="cat")
+        self.loss_function = create_loss(config)
 
-    def update(self, preds: Tensor, target: Tensor) -> None:
-        self.scores.append(preds.detach().cpu().float())
-        self.labels.append(target.detach().cpu().float())
+    def compute_from_scores(self, scores: Tensor, labels: Tensor) -> Tensor:
+        if not is_not_anomaly(labels).any():
+            return torch.tensor(float("nan"))  # 0 would be the best possible loss
+        return _replace_nan_by_inf(self.loss_function(scores, labels))
 
-    def compute(self) -> Tensor:
-        if not self.scores:
-            return torch.tensor(float("nan"))
-        scores = torch.cat(self.scores)
-        labels = torch.cat(self.labels)
-        if labels.unique().numel() < 2:
-            return torch.tensor(float("nan"))
-        try:
-            best_f1 = torch.tensor(0.0)
-            labels_bool = labels.bool()
-            for t in torch.unique(scores):
-                preds_bin = scores >= t
-                tp = (preds_bin & labels_bool).float().sum()
-                fp = (preds_bin & ~labels_bool).float().sum()
-                fn = (~preds_bin & labels_bool).float().sum()
-                if tp + fp + fn > 0:
-                    f1 = 2 * tp / (2 * tp + fp + fn)
-                    if f1 > best_f1:
-                        best_f1 = f1
-            return best_f1
-        except (RuntimeError, ValueError):
-            return torch.tensor(float("nan"))
+    @classmethod
+    def can_report(cls, feature: "OutputFeature") -> bool:  # noqa: F821
+        return False
 
-    def reset(self):
-        super().reset()
-        self.scores = []
-        self.labels = []
+
+class TrainingLossMetric(LossMetric):
+    """Reports the value of the loss function that the output feature is trained with."""
+
+    def __init__(self, config: BaseLossConfig, **kwargs):
+        super().__init__()
+        self.loss_function = create_loss(config)
+
+    def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
+        loss = self.loss_function(preds, target)
+        return _replace_nan_by_inf(loss) if isinstance(self.loss_function, DROCCLoss) else loss
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
+        if isinstance(self.loss_function, TokenLoss):
+            return self.loss_function.is_target(target).sum()
+        if isinstance(self.loss_function, DROCCLoss):
+            return is_not_anomaly(target).sum()
+        return super().get_weight(preds, target)
+
+
+def _register_metrics_of_losses() -> None:
+    """Registers a metric for each loss that has no own one, because evaluation reports the loss as well."""
+    for feature_type, loss_configs in get_loss_feature_registry().items():
+        for loss_type, config_cls in loss_configs.items():
+            if loss_type in get_metric_feature_type_registry().get(feature_type, {}):
+                continue
+            metric_cls = get_metric_registry().get(loss_type, TrainingLossMetric)
+            loss_input = loss_impl_registry[config_cls].get_loss_inputs()
+            register_metric(loss_type, feature_type, MINIMIZE, loss_input)(metric_cls)
+
+
+_register_metrics_of_losses()

@@ -3,6 +3,7 @@ from ludwig.constants import TIMESERIES
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.encoders.base import BaseEncoderConfig
 from ludwig.schema.encoders.utils import register_encoder_config
+from ludwig.schema.metadata.parameter_metadata import INTERNAL_ONLY
 
 
 @DeveloperAPI
@@ -20,6 +21,13 @@ class PatchTSTConfig(BaseEncoderConfig):
         return "PatchTSTEncoder"
 
     type: str = schema_utils.ProtectedString("patchtst")
+
+    max_sequence_length: int = schema_utils.PositiveInteger(
+        default=None,
+        allow_none=True,
+        description="Length of the time series, which Ludwig finds in the dataset.",
+        parameter_metadata=INTERNAL_ONLY,
+    )
 
     patch_size: int = schema_utils.PositiveInteger(
         default=16,
@@ -89,6 +97,13 @@ class NBEATSConfig(BaseEncoderConfig):
         return "NBEATSEncoder"
 
     type: str = schema_utils.ProtectedString("nbeats")
+
+    max_sequence_length: int = schema_utils.PositiveInteger(
+        default=None,
+        allow_none=True,
+        description="Length of the time series, which Ludwig finds in the dataset.",
+        parameter_metadata=INTERNAL_ONLY,
+    )
 
     num_stacks: int = schema_utils.PositiveInteger(
         default=2,

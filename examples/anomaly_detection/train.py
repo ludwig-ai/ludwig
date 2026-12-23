@@ -96,10 +96,8 @@ INPUT_FEATURES = [
     {"name": "timestamp_hour", "type": "number", "preprocessing": {"normalization": "zscore"}},
 ]
 
-COMBINER = {
-    "type": "concat",
-    "fc_layers": [{"output_size": 64}, {"output_size": 32}],
-}
+# No layers here. Their bias parameters would let the model give all examples the same score (hypersphere collapse).
+COMBINER = {"type": "concat"}
 
 TRAINER = {"epochs": 20, "learning_rate": 0.001}
 
@@ -150,7 +148,7 @@ for method_name, config in CONFIGS.items():
 
     predictions, _ = model.predict(dataset=test_df)
 
-    score_col = "anomaly_anomaly_score_predictions"
+    score_col = "anomaly_anomaly_score"
     scores = predictions[score_col].values
     true_labels = test_df["anomaly"].values
 

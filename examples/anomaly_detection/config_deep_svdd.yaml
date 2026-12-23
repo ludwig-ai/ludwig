@@ -32,7 +32,5 @@ trainer:
   learning_rate: 0.001
 
 combiner:
+  # No layers here. Their bias parameters would let the model give all examples the same score (hypersphere collapse).
   type: concat
-  fc_layers:
-    - output_size: 64
-    - output_size: 32

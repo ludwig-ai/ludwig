@@ -17,6 +17,7 @@
 import numpy as np
 
 from ludwig.backend import Backend
+from ludwig.constants import ANOMALY, ANOMALY_SCORE
 from ludwig.models.ecd import ECD
 
 
@@ -34,6 +35,27 @@ class Calibrator:
         If no output features have calibration enabled, the calibration phase should be skipped.
         """
         return any(o.calibration_module is not None for o in self.model.output_features.values())
+
+    def choose_anomaly_thresholds(self, dataset, dataset_name: str) -> None:
+        """Chooses the thresholds of the anomaly output features that do not have one in the config.
+
+        Args:
+            dataset: The preprocessed dataset whose scores are used, usually the validation set.
+            dataset_name: Its name, for the progress bar.
+
+        Example:
+            >>> Calibrator(model, backend).choose_anomaly_thresholds(validation_set, "validation")
+        """
+        features = [o for o in self.model.output_features.values() if o.type() == ANOMALY and o.needs_threshold]
+        if not features:
+            return
+        with self.backend.create_predictor(self.model, batch_size=self.batch_size) as predictor:
+            _, predictions = predictor.batch_evaluation(dataset, collect_predictions=True, dataset_name=dataset_name)
+        dataset_df = dataset.to_df()
+        for output_feature in features:
+            scores = self.backend.df_engine.compute(predictions[f"{output_feature.feature_name}_{ANOMALY_SCORE}"])
+            labels = self.backend.df_engine.compute(dataset_df[output_feature.proc_column])
+            output_feature.choose_threshold(np.asarray(scores, dtype=np.float64), np.asarray(labels))
 
     def train_calibration(self, dataset, dataset_name: str):
         """Calibrates model output probabilities on validation set after training.

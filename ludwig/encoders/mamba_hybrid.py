@@ -34,6 +34,36 @@ from ludwig.schema.encoders.mamba_hybrid import JambaEncoderConfig, Mamba2Encode
 from ludwig.utils.torch_utils import initializer_registry
 
 
+def _unmask_empty_sequences(mask: torch.Tensor | None) -> torch.Tensor | None:
+    """Keeps all elements of sequences that only have padding, because attention to nothing is not a number."""
+    return None if mask is None else mask | ~mask.any(dim=1, keepdim=True)
+
+
+def _reduce_sequence(x: torch.Tensor, reduce_output: str | None, mask: torch.Tensor | None) -> torch.Tensor:
+    """Reduces the sequence dimension of ``[batch, sequence, hidden]`` over the elements that are not padding.
+
+    Args:
+        x: The hidden states.
+        reduce_output: How to reduce them. ``None`` and ``"none"`` keep the sequence.
+        mask: ``[batch, sequence]``, True for the elements that count. All of them do without a mask.
+    """
+    if reduce_output in (None, "none"):
+        return x
+    if mask is None:
+        mask = torch.ones(x.shape[:2], dtype=torch.bool, device=x.device)
+    if reduce_output == "max":
+        return x.masked_fill(~mask.unsqueeze(-1), torch.finfo(x.dtype).min).max(dim=1).values
+    if reduce_output == "last":
+        last_index = (mask * torch.arange(x.shape[1], device=x.device)).argmax(dim=1)
+        return x[torch.arange(len(x), device=x.device), last_index]
+    if reduce_output in ("mean", "sum"):
+        total = (x * mask.unsqueeze(-1)).sum(dim=1)
+        return total if reduce_output == "sum" else total / mask.sum(dim=1, keepdim=True)
+    raise ValueError(
+        f"Unknown reduce_output={reduce_output!r}. Valid options: None, 'none', 'mean', 'sum', 'max', 'last'."
+    )
+
+
 class _Mamba2Block(nn.Module):
     """Single Mamba-2 SSM block.
 
@@ -168,8 +198,9 @@ class Mamba2Encoder(Encoder):
             else:
                 self.embed_proj = nn.Identity()
         else:
+            # The elements of the sequence are vectors, or numbers in a time series.
             self.embedding = None
-            self.embed_proj = nn.Identity()
+            self.embed_proj = nn.Linear(embedding_size, d_model) if embedding_size != d_model else nn.Identity()
 
         self.stack = _Mamba2Stack(d_model, n_layers, num_heads, d_conv, expand_factor, dropout)
         self.final_norm = nn.LayerNorm(d_model)
@@ -191,25 +222,12 @@ class Mamba2Encoder(Encoder):
         if self.should_embed:
             x = self.embedding(inputs.long())
         else:
-            x = inputs
+            x = inputs if inputs.dim() == 3 else inputs.unsqueeze(-1)
         x = self.embed_proj(x)
+        mask = _unmask_empty_sequences(mask)
         x = self.stack(x)
         x = self.final_norm(x)
-        if self.reduce_output in (None, "none"):
-            pass
-        elif self.reduce_output == "mean":
-            x = x.mean(dim=1)
-        elif self.reduce_output == "sum":
-            x = x.sum(dim=1)
-        elif self.reduce_output == "max":
-            x = x.max(dim=1).values
-        elif self.reduce_output == "last":
-            x = x[:, -1]
-        else:
-            raise ValueError(
-                f"Unknown reduce_output={self.reduce_output!r}. "
-                "Valid options: None, 'none', 'mean', 'sum', 'max', 'last'."
-            )
+        x = _reduce_sequence(x, self.reduce_output, mask)
         x = self.output_proj(x)
         return {"encoder_output": x}
 
@@ -266,8 +284,9 @@ class JambaEncoder(Encoder):
             else:
                 self.embed_proj = nn.Identity()
         else:
+            # The elements of the sequence are vectors, or numbers in a time series.
             self.embedding = None
-            self.embed_proj = nn.Identity()
+            self.embed_proj = nn.Linear(embedding_size, d_model) if embedding_size != d_model else nn.Identity()
 
         layers: list[nn.Module] = []
         for i in range(n_layers):
@@ -308,29 +327,18 @@ class JambaEncoder(Encoder):
         if self.should_embed:
             x = self.embedding(inputs.long())
         else:
-            x = inputs
+            x = inputs if inputs.dim() == 3 else inputs.unsqueeze(-1)
         x = self.embed_proj(x)
+        mask = _unmask_empty_sequences(mask)
+        # PyTorch's mask is the opposite of Ludwig's: it is True for the elements to ignore.
+        padding_mask = None if mask is None else ~mask
         for layer in self.layers:
             if isinstance(layer, nn.TransformerEncoderLayer):
-                x = layer(x, src_key_padding_mask=mask)
+                x = layer(x, src_key_padding_mask=padding_mask)
             else:
                 x = layer(x)
         x = self.final_norm(x)
-        if self.reduce_output in (None, "none"):
-            pass
-        elif self.reduce_output == "mean":
-            x = x.mean(dim=1)
-        elif self.reduce_output == "sum":
-            x = x.sum(dim=1)
-        elif self.reduce_output == "max":
-            x = x.max(dim=1).values
-        elif self.reduce_output == "last":
-            x = x[:, -1]
-        else:
-            raise ValueError(
-                f"Unknown reduce_output={self.reduce_output!r}. "
-                "Valid options: None, 'none', 'mean', 'sum', 'max', 'last'."
-            )
+        x = _reduce_sequence(x, self.reduce_output, mask)
         x = self.output_proj(x)
         return {"encoder_output": x}
 

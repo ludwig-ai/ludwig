@@ -385,7 +385,8 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
         feature_config.decoder.vocab_size = feature_metadata["vocab_size"]
         feature_config.decoder.max_sequence_length = feature_metadata["max_sequence_length"]
-        if isinstance(feature_config.loss.class_weights, (list, tuple)):
+        class_weights = getattr(feature_config.loss, "class_weights", None)  # not all losses support them
+        if isinstance(class_weights, (list, tuple)):
             # [0, 0] for UNK and PAD
             feature_config.loss.class_weights = [0, 0] + feature_config.loss.class_weights
             if len(feature_config.loss.class_weights) != feature_config.decoder.vocab_size:
@@ -394,7 +395,7 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
                     f"the number of classes ({feature_config.decoder.vocab_size})"
                 )
 
-        if isinstance(feature_config.loss.class_weights, dict):
+        if isinstance(class_weights, dict):
             if feature_metadata["str2idx"].keys() != feature_config.loss.class_weights.keys():
                 raise ValueError(
                     f"The class_weights keys ({feature_config.loss.class_weights.keys()}) are not compatible with "
@@ -409,7 +410,7 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
                 class_weights_list = [class_weights[s] for s in idx2str]
                 feature_config.loss.class_weights = class_weights_list
 
-        if feature_config.loss.class_similarities_temperature > 0:
+        if getattr(feature_config.loss, "class_similarities_temperature", 0) > 0:
             if feature_config.class_similarities:
                 distances = feature_config.class_similarities
                 temperature = feature_config.loss.class_similarities_temperature

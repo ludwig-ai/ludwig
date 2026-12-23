@@ -27,6 +27,7 @@ import dask
 import numpy as np
 import pandas as pd
 import ray
+import ray.data
 import ray.train as rt
 import torch
 from fsspec.config import conf

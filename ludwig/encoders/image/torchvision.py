@@ -300,6 +300,13 @@ class TVMaxVitEncoder(TVBaseEncoder):
         return TVMaxVitEncoderConfig
 
 
+class _MNASNetOfAnyFile(tvm.MNASNet):
+    """MNASNet whose weights can be loaded from files without versions of the modules, such as safetensors."""
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, *args):
+        super()._load_from_state_dict(state_dict, prefix, {"version": self._version, **local_metadata}, *args)
+
+
 @DeveloperAPI
 @register_torchvision_model_variants(
     [
@@ -313,6 +320,10 @@ class TVMaxVitEncoder(TVBaseEncoder):
 class TVMNASNetEncoder(TVBaseEncoder):
     torchvision_model_type: str = "mnasnet"
     _softmax_removal: str = "classifier_last"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.model.__class__ = _MNASNetOfAnyFile
 
     @staticmethod
     def get_schema_cls() -> type[BaseEncoderConfig]:

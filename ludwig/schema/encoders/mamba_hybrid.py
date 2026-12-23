@@ -1,7 +1,5 @@
 """Schemas for Mamba-2 and Jamba encoders (Phase 6.6.2)."""
 
-from __future__ import annotations
-
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import AUDIO, SEQUENCE, TEXT, TIMESERIES
 from ludwig.schema import common_fields

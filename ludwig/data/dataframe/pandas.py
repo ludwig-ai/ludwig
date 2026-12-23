@@ -22,6 +22,7 @@ from ludwig.data.dataframe.base import DataFrameEngine
 from ludwig.globals import PREDICTIONS_SHAPES_FILE_NAME
 from ludwig.utils.data_utils import load_json, save_json, split_by_slices
 from ludwig.utils.dataframe_utils import flatten_df, unflatten_df
+from ludwig.utils.ray_data_utils import keep_order
 
 
 class PandasEngine(DataFrameEngine):
@@ -93,7 +94,7 @@ class PandasEngine(DataFrameEngine):
 
     @staticmethod
     def from_ray_dataset(dataset) -> pd.DataFrame:
-        return dataset.to_pandas()
+        return keep_order(dataset).to_pandas()
 
     @staticmethod
     def reset_index(df) -> pd.DataFrame:

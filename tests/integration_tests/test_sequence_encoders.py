@@ -93,19 +93,15 @@ def test_sequence_encoders(
     assert isinstance(encoder_out[ENCODER_OUTPUT], torch.Tensor)
 
     if enc_encoder == "parallel_cnn" or enc_encoder == "stacked_parallel_cnn":
-        number_parallel_cnn_layers = PARALLEL_CNN_LAYERS
-        output_dimension = encoder_parameters["num_filters"] * number_parallel_cnn_layers
-        assert (
-            encoder_out[ENCODER_OUTPUT].shape == (BATCH_SIZE, SEQ_SIZE, output_dimension)
-            if enc_reduce_output is None
-            else (BATCH_SIZE, output_dimension)
-        )
+        if enc_reduce_output is None:
+            output_dimension = encoder_parameters["num_filters"] * PARALLEL_CNN_LAYERS
+            assert encoder_out[ENCODER_OUTPUT].shape == (BATCH_SIZE, SEQ_SIZE, output_dimension)
+        # With reduction, fully connected layers follow, which determine the size.
+        assert encoder_out[ENCODER_OUTPUT].shape[1:] == encoder_obj.output_shape
 
     elif enc_encoder == "rnn":
-        assert (
-            encoder_out[ENCODER_OUTPUT].shape == (BATCH_SIZE, SEQ_SIZE, TEST_STATE_SIZE)
-            if enc_reduce_output is None
-            else (BATCH_SIZE, TEST_STATE_SIZE)
+        assert encoder_out[ENCODER_OUTPUT].shape == (
+            (BATCH_SIZE, SEQ_SIZE, TEST_STATE_SIZE) if enc_reduce_output is None else (BATCH_SIZE, TEST_STATE_SIZE)
         )
 
         assert ENCODER_OUTPUT_STATE in encoder_out
@@ -135,8 +131,8 @@ def test_sequence_encoders(
         assert encoder_out[ENCODER_OUTPUT].shape[1:] == encoder_obj.output_shape
 
     elif enc_encoder == "embed":
-        assert (
-            encoder_out[ENCODER_OUTPUT].shape == (BATCH_SIZE, SEQ_SIZE, TEST_EMBEDDING_SIZE)
+        assert encoder_out[ENCODER_OUTPUT].shape == (
+            (BATCH_SIZE, SEQ_SIZE, TEST_EMBEDDING_SIZE)
             if enc_reduce_output is None
             else (BATCH_SIZE, TEST_EMBEDDING_SIZE)
         )
@@ -145,11 +141,9 @@ def test_sequence_encoders(
         assert encoder_out[ENCODER_OUTPUT].shape[1:] == encoder_obj.output_shape
 
     elif enc_encoder == "passthrough":
-        assert (
-            encoder_out[ENCODER_OUTPUT].shape == (BATCH_SIZE, SEQ_SIZE, 1)
-            if enc_reduce_output is None
-            else (BATCH_SIZE, 1)
-        )
+        # Without reduction, a sequence of numbers is a vector already.
+        expected_shape = (BATCH_SIZE, SEQ_SIZE) if enc_reduce_output is None else (BATCH_SIZE, 1)
+        assert encoder_out[ENCODER_OUTPUT].shape == expected_shape
 
     else:
         raise ValueError(f"{enc_encoder} is an invalid encoder specification")
@@ -157,7 +151,7 @@ def test_sequence_encoders(
 
 @pytest.mark.parametrize("enc_reduce_output", [None, "sum", "last", "mean", "max", "concat"])
 def test_passthrough_encoder(enc_reduce_output, input_sequence):
-    encoder_parameters = {"reduce_output": enc_reduce_output}
+    encoder_parameters = {"reduce_output": enc_reduce_output, "max_sequence_length": SEQ_SIZE}
 
     # retrieve encoder to test
     encoder_obj = get_encoder_cls(SEQUENCE, "passthrough")(**encoder_parameters)
@@ -165,9 +159,10 @@ def test_passthrough_encoder(enc_reduce_output, input_sequence):
     encoder_out = encoder_obj(input_sequence)
 
     assert ENCODER_OUTPUT in encoder_out
-    assert (
-        encoder_out[ENCODER_OUTPUT].shape == (BATCH_SIZE, SEQ_SIZE, 1) if enc_reduce_output is None else (BATCH_SIZE, 1)
-    )
+    # The elements are numbers, so the whole sequence is a vector.
+    expected_shape = (BATCH_SIZE, SEQ_SIZE) if enc_reduce_output in (None, "concat") else (BATCH_SIZE, 1)
+    assert encoder_out[ENCODER_OUTPUT].shape == expected_shape
+    assert encoder_obj.output_shape == expected_shape[1:]
 
 
 # test to ensure correct handling of vocab_size and embedding_size specifications

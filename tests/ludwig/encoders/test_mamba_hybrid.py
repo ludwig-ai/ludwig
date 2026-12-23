@@ -62,6 +62,7 @@ class TestMamba2Encoder:
     def test_forward_shapes_without_embedding(self):
         encoder = Mamba2Encoder(
             should_embed=False,
+            embedding_size=32,
             d_model=32,
             n_layers=2,
             num_heads=4,
@@ -74,7 +75,13 @@ class TestMamba2Encoder:
 
     def test_reduce_output_last(self):
         encoder = Mamba2Encoder(
-            should_embed=False, d_model=16, n_layers=2, num_heads=4, output_size=16, reduce_output="last"
+            should_embed=False,
+            embedding_size=16,
+            d_model=16,
+            n_layers=2,
+            num_heads=4,
+            output_size=16,
+            reduce_output="last",
         )
         inputs = torch.randn(2, 5, 16)
         out = encoder(inputs)["encoder_output"]
@@ -86,7 +93,14 @@ class TestJambaEncoder:
         import torch.nn as nn
 
         encoder = JambaEncoder(
-            should_embed=False, d_model=16, n_layers=8, attention_every_k=4, num_heads=4, ffn_size=32, output_size=16
+            should_embed=False,
+            embedding_size=16,
+            d_model=16,
+            n_layers=8,
+            attention_every_k=4,
+            num_heads=4,
+            ffn_size=32,
+            output_size=16,
         )
         # Every 4th position (indices 3 and 7) is attention.
         types = [type(layer).__name__ for layer in encoder.layers]
@@ -100,6 +114,7 @@ class TestJambaEncoder:
     def test_forward_shape(self):
         encoder = JambaEncoder(
             should_embed=False,
+            embedding_size=32,
             d_model=32,
             n_layers=4,
             attention_every_k=2,  # alternate SSM / attention
@@ -113,7 +128,14 @@ class TestJambaEncoder:
 
     def test_backward(self):
         encoder = JambaEncoder(
-            should_embed=False, d_model=16, n_layers=4, attention_every_k=2, num_heads=4, ffn_size=32, output_size=16
+            should_embed=False,
+            embedding_size=16,
+            d_model=16,
+            n_layers=4,
+            attention_every_k=2,
+            num_heads=4,
+            ffn_size=32,
+            output_size=16,
         )
         x = torch.randn(2, 6, 16, requires_grad=True)
         out = encoder(x)["encoder_output"]
@@ -171,3 +193,33 @@ class TestSchemaRegistration:
         )
         assert cfg.input_features[0].encoder.type == "jamba"
         assert cfg.input_features[0].encoder.attention_every_k == 2
+
+
+@pytest.mark.parametrize("encoder_cls", [Mamba2Encoder, JambaEncoder])
+def test_encodes_time_series(encoder_cls):
+    encoder = encoder_cls(should_embed=False, embedding_size=1, d_model=16, n_layers=2, num_heads=4, output_size=8)
+    assert encoder(torch.randn(2, 5))["encoder_output"].shape == (2, 8)
+
+
+@pytest.mark.parametrize("reduce_output", ["mean", "sum", "max", "last"])
+@pytest.mark.parametrize("encoder_cls", [Mamba2Encoder, JambaEncoder])
+def test_padding_does_not_change_the_output(encoder_cls, reduce_output):
+    """Jamba's attention once only saw the padding, which gave NaN for sequences without any."""
+    encoder = encoder_cls(
+        vocab=list("abcdef"), embedding_size=16, d_model=16, n_layers=4, num_heads=4, reduce_output=reduce_output
+    )
+    if encoder_cls is JambaEncoder:
+        assert any(isinstance(layer, torch.nn.TransformerEncoderLayer) for layer in encoder.layers)
+    encoder.eval()
+    tokens = torch.tensor([[1, 3, 4, 5]])
+    padded_tokens = torch.tensor([[1, 3, 4, 5, 2, 2, 2]])
+
+    with torch.no_grad():
+        expected = encoder(tokens, mask=tokens != 2)["encoder_output"]
+        padded = encoder(padded_tokens, mask=padded_tokens != 2)["encoder_output"]
+        other = encoder(torch.tensor([[1, 5, 4, 5]]), mask=tokens != 2)["encoder_output"]
+        only_padding = encoder(torch.full((1, 4), 2), mask=torch.zeros(1, 4, dtype=torch.bool))["encoder_output"]
+
+    assert torch.allclose(padded, expected, atol=1e-5)
+    assert not torch.allclose(other, expected, atol=1e-3)
+    assert only_padding.isfinite().all()

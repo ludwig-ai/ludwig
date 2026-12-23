@@ -184,9 +184,13 @@ class _SequencePostprocessing(BasePostprocessingModule):
 
 
 class _SequencePredict(PredictModule):
+    def __init__(self, loss_type: str | None = None):
+        super().__init__()
+        self.get_probabilities = output_feature_utils.get_probability_function(loss_type)
+
     def forward(self, inputs: dict[str, torch.Tensor], feature_name: str) -> dict[str, torch.Tensor]:
         logits = output_feature_utils.get_output_feature_tensor(inputs, feature_name, self.logits_key)
-        probabilities = torch.softmax(logits, -1)
+        probabilities = self.get_probabilities(logits, -1)
         predictions = torch.argmax(logits, -1)
 
         # predictions: [batch_size, sequence_length]
@@ -358,7 +362,7 @@ class SequenceOutputFeature(SequenceFeatureMixin, OutputFeature):
         return self.decoder_obj(inputs, target=target)
 
     def create_predict_module(self) -> PredictModule:
-        return _SequencePredict()
+        return _SequencePredict(self.loss.type)
 
     def get_prediction_set(self):
         return self.decoder_obj.get_prediction_set()
@@ -380,7 +384,8 @@ class SequenceOutputFeature(SequenceFeatureMixin, OutputFeature):
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
         feature_config.decoder.vocab_size = feature_metadata["vocab_size"]
         feature_config.decoder.max_sequence_length = feature_metadata["max_sequence_length"]
-        if isinstance(feature_config.loss.class_weights, (list, tuple)):
+        class_weights = getattr(feature_config.loss, "class_weights", None)  # not all losses support them
+        if isinstance(class_weights, (list, tuple)):
             if len(feature_config.loss.class_weights) != feature_config.decoder.vocab_size:
                 raise ValueError(
                     f"The length of class_weights ({len(feature_config.loss.class_weights)}) is not compatible with "
@@ -390,7 +395,7 @@ class SequenceOutputFeature(SequenceFeatureMixin, OutputFeature):
                     "for the <UNK> and <PAD> class too."
                 )
 
-        if isinstance(feature_config.loss.class_weights, dict):
+        if isinstance(class_weights, dict):
             if feature_metadata["str2idx"].keys() != feature_config.loss.class_weights.keys():
                 raise ValueError(
                     f"The class_weights keys ({feature_config.loss.class_weights.keys()}) are not compatible with "
@@ -405,7 +410,7 @@ class SequenceOutputFeature(SequenceFeatureMixin, OutputFeature):
                 class_weights_list = [class_weights[s] for s in idx2str]
                 feature_config.loss.class_weights = class_weights_list
 
-        if feature_config.loss.class_similarities_temperature > 0:
+        if getattr(feature_config.loss, "class_similarities_temperature", 0) > 0:
             if feature_config.loss.class_similarities is not None:
                 similarities = feature_config.loss.class_similarities
                 temperature = feature_config.loss.class_similarities_temperature

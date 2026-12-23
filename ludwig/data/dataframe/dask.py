@@ -32,6 +32,7 @@ from ludwig.data.dataframe.base import DataFrameEngine
 from ludwig.utils.data_utils import get_pa_schema, get_parquet_filename, split_by_slices
 from ludwig.utils.dataframe_utils import set_index_name
 from ludwig.utils.fs_utils import get_fs_and_path
+from ludwig.utils.ray_data_utils import keep_order
 
 TMP_COLUMN = "__TMP_COLUMN__"
 
@@ -177,7 +178,7 @@ class DaskEngine(DataFrameEngine):
         with tensor_extension_casting(enable_tensor_extension_casting):
             ds = ray.data.from_dask(series)
             ds = ds.map_batches(map_fn, batch_format="pandas")
-            return ds.to_dask()
+            return keep_order(ds).to_dask()
 
     def apply_objects(self, df, apply_fn, meta=None):
         meta = meta if meta is not None else ("result", "object")
@@ -267,7 +268,7 @@ class DaskEngine(DataFrameEngine):
             # (the default) Dask eagerly computes the first partition to check types, finds TensorDtype != object, and
             # raises a ValueError.  Passing verify_meta=False skips that check and lets downstream code handle any
             # type coercions (e.g. write_predictions already disables tensor casting before writing to Parquet).
-            return dataset.to_dask(verify_meta=False)
+            return keep_order(dataset).to_dask(verify_meta=False)
         except IndexError as e:
             logging.warning(
                 f"Encountered an empty Dataset, {dataset.show()} with error {e}. Manually returning an empty dask "

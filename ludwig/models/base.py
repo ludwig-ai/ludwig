@@ -1,5 +1,6 @@
 import contextlib
 import logging
+import math
 from abc import ABCMeta, abstractmethod
 from collections import OrderedDict
 from typing import Any
@@ -9,7 +10,7 @@ import torch
 import torchmetrics
 
 from ludwig.combiners.combiners import Combiner
-from ludwig.constants import COMBINED, LOSS, NAME
+from ludwig.constants import ANOMALY, COMBINED, LOSS, NAME
 from ludwig.encoders.base import Encoder
 from ludwig.features.base_feature import InputFeature, NonPropertyModuleWrapper, OutputFeature
 from ludwig.features.feature_registries import get_input_type_registry, get_output_type_registry
@@ -294,9 +295,18 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
         all_of_metrics = {}
         for of_name, of_obj in self.output_features.items():
             all_of_metrics[of_name] = of_obj.get_metrics()
+        combined_loss = get_scalar_from_ludwig_metric(self.eval_loss_metric)
+        if any(not isinstance(of_obj.eval_loss_metric, MeanMetric) for of_obj in self.output_features.values()):
+            # The loss of all examples is not the mean of the losses of the batches.
+            losses = [
+                of_obj.loss.weight * all_of_metrics[of_name][LOSS]
+                for of_name, of_obj in self.output_features.items()
+                # Without normal examples, there is no loss of an anomaly feature, but there is one of the other features.
+                if not (of_obj.type() == ANOMALY and math.isnan(all_of_metrics[of_name][LOSS]))
+            ]
+            combined_loss = sum(losses) if losses else math.nan
         all_of_metrics[COMBINED] = {
-            LOSS: get_scalar_from_ludwig_metric(self.eval_loss_metric)
-            + get_scalar_from_ludwig_metric(self.eval_additional_losses_metrics)
+            LOSS: combined_loss + get_scalar_from_ludwig_metric(self.eval_additional_losses_metrics)
         }
         return all_of_metrics
 
@@ -305,6 +315,7 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
         for of_obj in self.output_features.values():
             of_obj.reset_metrics()
         self.eval_loss_metric.reset()
+        self.eval_additional_losses_metrics.reset()
 
     def collect_weights(self, tensor_names=None, **kwargs):
         """Returns named parameters filtered against `tensor_names` if not None."""

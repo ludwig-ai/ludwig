@@ -36,7 +36,9 @@ import torch
 from torch.utils.tensorboard import SummaryWriter
 
 from ludwig.constants import (
+    ANOMALY,
     AUTO,
+    LAST_HIDDEN,
     LOSS,
     MAX_CPU_BATCH_SIZE,
     MINIMIZE,
@@ -82,6 +84,7 @@ from ludwig.utils.metric_utils import get_metric_names, TrainerMetric
 from ludwig.utils.metrics_printed_table import print_metrics_table
 from ludwig.utils.misc_utils import set_random_seed
 from ludwig.utils.model_utils import contains_nan_or_inf_tensors
+from ludwig.utils.output_feature_utils import get_output_feature_tensor
 from ludwig.utils.torch_utils import get_torch_device
 from ludwig.utils.trainer_utils import (
     append_metrics,
@@ -1025,6 +1028,8 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         self.distributed.sync_optimizer(self.optimizer)
         self.scheduler.load_state_dict(self.distributed.broadcast_object(self.scheduler.state_dict()))
 
+        self._initialize_anomaly_centers(training_set)
+
         # Set the batch size in case it was modified during auto-tuning
         self.distributed.set_batch_size(self.dist_model, self.batch_size)
 
@@ -1504,7 +1509,59 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 return True
             return False
 
+    def _initialize_anomaly_centers(self, training_set) -> None:
+        """Sets the center of each anomaly output feature that has none yet to the mean of its decoder inputs."""
+        features = [
+            of for of in self.model.output_features.values() if of.type() == ANOMALY and not of.is_center_initialized
+        ]
+        if not features:
+            return
+        sums = [torch.zeros_like(of.decoder_obj.center) for of in features]
+        counts = [torch.zeros(1, device=self.device) for _ in features]
+        num_labeled_anomalies = [torch.zeros(1, device=self.device) for _ in features]
+        was_training = self.model.training
+        self.model.eval()
+        with torch.no_grad():
+            with training_set.initialize_batcher(
+                batch_size=self.batch_size, should_shuffle=False, distributed=self.distributed
+            ) as batcher:
+                while not batcher.last_batch():
+                    inputs, targets = self._batch_to_tensors(batcher.next_batch())
+                    outputs = self.model(inputs)
+                    for index, of in enumerate(features):
+                        hidden = get_output_feature_tensor(outputs, of.feature_name, LAST_HIDDEN)
+                        is_anomaly = targets[of.feature_name] == 1
+                        num_labeled_anomalies[index] += is_anomaly.sum()
+                        hidden = hidden[~is_anomaly]  # labeled anomalies are not what is normal
+                        sums[index] += hidden.sum(dim=0)
+                        counts[index] += len(hidden)
+        self.model.train(was_training)
+
+        def has_bias(*modules: torch.nn.Module) -> bool:
+            return any(
+                parameter.requires_grad and name.endswith("bias")
+                for module in modules
+                for name, parameter in module.named_parameters()
+            )
+
+        is_input_biased = has_bias(self.model.input_features, self.model.combiner)
+        for of, total, count, num_anomalies in zip(features, sums, counts, num_labeled_anomalies, strict=True):
+            total, count = self.distributed.allreduce(total), self.distributed.allreduce(count)
+            num_anomalies = self.distributed.allreduce(num_anomalies)
+            of.initialize_center(total / count.clamp(min=1))
+            can_collapse = is_input_biased or (of.loss.type != "drocc" and has_bias(of.fc_stack))
+            if can_collapse and not (of.loss.type == "deep_sad" and num_anomalies > 0) and self.is_coordinator():
+                logger.warning(
+                    f"The anomaly feature '{of.feature_name}' may stop to tell anomalies from normal examples in a long "
+                    "training. Some layers have bias parameters, with which the model can learn to give "
+                    "all examples the same score. The training loss does not show that. Check `anomaly_auroc` on a "
+                    "validation set with labeled anomalies. To avoid it, use the `concat` combiner without layers, keep "
+                    "`fc_use_bias: false` in the decoder, freeze "
+                    "the encoders (`trainable: false`), or use the `deep_sad` loss with some labeled anomalies."
+                )
+
     def train_online(self, dataset):
+        self._initialize_anomaly_centers(dataset)
         self.dist_model.train()  # Sets model training mode.
         self._set_optimizer_mode(is_training=True)
         with dataset.initialize_batcher(
@@ -1591,15 +1648,20 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         eval_metric: TrainerMetric = all_validation_metrics[validation_metric][-1]
         eval_metric_value = eval_metric[-1]
 
-        if eval_metric_value != eval_metric_value:
-            # Fallback to 0 if the validation metric value is a NaN.
-            # This is potentially relevant for small datasets like those used in testing where if there's only a
-            # single output label, some metrics like ROC may turn out to be NaN.
-            # However, we want to guarantee that the model will be saved at least once over a full
-            # training-checkpoint-eval-loop.
-            eval_metric_value = 0
+        worst_metric_value = get_initial_validation_value(validation_metric)
+        is_undefined = eval_metric_value != eval_metric_value
+        if is_undefined:
+            # NaN if the model diverged, or if the metric cannot be computed, such as ROC AUC with a single class. It is
+            # never better than a number. As long as there was no number, the latest model is kept, so that one is saved.
+            eval_metric_value = worst_metric_value
+            if self.is_coordinator():
+                logger.warning(
+                    f"The metric '{validation_metric}' of '{validation_output_feature_name}' is not a number on the "
+                    "validation set, so it cannot tell which model is the best."
+                )
+        is_only_choice = is_undefined and progress_tracker.best_eval_metric_value == worst_metric_value
 
-        if improved_fn(eval_metric_value, progress_tracker.best_eval_metric_value):
+        if is_only_choice or improved_fn(eval_metric_value, progress_tracker.best_eval_metric_value):
             previous_best_eval_metric_value = progress_tracker.best_eval_metric_value
 
             # Save the value, steps, epoch, and checkpoint number.
@@ -1613,7 +1675,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             progress_tracker.best_eval_validation_metrics = get_latest_metrics_dict(progress_tracker.validation_metrics)
             progress_tracker.best_eval_test_metrics = get_latest_metrics_dict(progress_tracker.test_metrics)
 
-            if self.is_coordinator():
+            if self.is_coordinator() and not is_undefined:
                 logger.info(
                     f"Evaluation validation metric: '{validation_output_feature_name}' '{validation_metric}' improved."
                 )
@@ -1638,7 +1700,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 self.callback(lambda c: c.on_save_best_checkpoint(self, progress_tracker, save_path))
 
                 # Save top-K checkpoint for model soup
-                if checkpoint_manager.top_k > 0:
+                if checkpoint_manager.top_k > 0 and not is_undefined:
                     is_minimize = get_metric_objective(validation_metric) == MINIMIZE
                     checkpoint_manager.save_top_k(progress_tracker.steps, eval_metric_value, is_minimize)
 
