@@ -38,7 +38,8 @@ trainer:
   learning_rate: {learning_rate}
   batch_size: {batch_size}
   gradient_accumulation_steps: 8
-  beta: {beta}
+  rejected_column: rejected
+  dpo_beta: {beta}
 
 input_features:
   - name: prompt
@@ -59,7 +60,7 @@ def main():
     parser.add_argument("--dataset", required=True, help="Path to the DPO CSV (prompt, chosen, rejected).")
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--learning_rate", type=float, default=5e-7)
-    parser.add_argument("--beta", type=float, default=0.1, help="KL penalty coefficient.")
+    parser.add_argument("--beta", type=float, default=0.1, help="DPO beta: higher stays closer to the reference model.")
     parser.add_argument("--batch_size", type=int, default=2)
     parser.add_argument("--experiment_name", default="hh_rlhf_dpo")
     parser.add_argument("--output_dir", default="results")

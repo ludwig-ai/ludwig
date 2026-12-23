@@ -41,6 +41,80 @@ def compute_token_log_probs(logits: torch.Tensor, labels: torch.Tensor) -> torch
     return per_token_log_probs.sum(dim=-1)
 
 
+def count_label_tokens(labels: torch.Tensor) -> torch.Tensor:
+    """Counts the tokens per example that ``compute_token_log_probs`` sums over.
+
+    Args:
+        labels: [batch, seq_len] with -100 for tokens to ignore
+
+    Returns:
+        Number of scored tokens per example. Shape: [batch]
+
+    Example:
+        >>> count_label_tokens(torch.tensor([[-100, 5, 6], [-100, -100, 7]]))
+        tensor([2, 1])
+    """
+    return (labels[:, 1:] != -100).sum(dim=-1)
+
+
+def dpo_loss_from_log_probs(
+    policy_chosen_log_probs: torch.Tensor,
+    policy_rejected_log_probs: torch.Tensor,
+    reference_chosen_log_probs: torch.Tensor,
+    reference_rejected_log_probs: torch.Tensor,
+    chosen_token_counts: torch.Tensor,
+    rejected_token_counts: torch.Tensor,
+    beta: float = 0.1,
+    label_smoothing: float = 0.0,
+    loss_type: str = "sigmoid",
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Computes the DPO loss from the summed log probs of each response.
+
+    - ``sigmoid`` (Rafailov et al., 2023, Eq. 7): ``-log sigmoid(beta * (r_chosen - r_rejected))`` with
+      ``r = log pi(y|x) - log pi_ref(y|x)``. Label smoothing is the conservative DPO variant.
+    - ``ipo`` (Azar et al., 2023, Eq. 17): ``(r_chosen - r_rejected - 1 / (2 * beta))^2``. ``beta`` is the paper's tau
+      and does not scale the log ratios, which are averaged per token as in TRL: summed ones would make the target
+      margin depend on the response length.
+
+    Args:
+        policy_chosen_log_probs: [batch] summed log probs of the chosen responses under the policy
+        policy_rejected_log_probs: [batch] summed log probs of the rejected responses under the policy
+        reference_chosen_log_probs: [batch] same as above, under the frozen reference model
+        reference_rejected_log_probs: [batch] same as above, under the frozen reference model
+        chosen_token_counts: [batch] number of tokens in each chosen response (only used by ``ipo``)
+        rejected_token_counts: [batch] number of tokens in each rejected response (only used by ``ipo``)
+        beta: Strength of the pull towards the reference model
+        label_smoothing: Assumed probability that a preference label is flipped (only used by ``sigmoid``)
+        loss_type: "sigmoid" or "ipo"
+
+    Returns:
+        (mean loss, chosen rewards, rejected rewards). Rewards are ``beta * r`` per example, detached, with the
+        per-token ``r`` for ``ipo``, so that their margin agrees with the loss.
+
+    Example:
+        >>> zeros, count = torch.zeros(1), torch.ones(1)
+        >>> loss, _, _ = dpo_loss_from_log_probs(zeros, zeros, zeros, zeros, count, count)
+        >>> round(loss.item(), 4)  # log(2): the policy still equals the reference
+        0.6931
+    """
+    chosen_log_ratios = policy_chosen_log_probs - reference_chosen_log_probs
+    rejected_log_ratios = policy_rejected_log_probs - reference_rejected_log_probs
+
+    if loss_type == "ipo":
+        chosen_log_ratios = chosen_log_ratios / chosen_token_counts.clamp(min=1)
+        rejected_log_ratios = rejected_log_ratios / rejected_token_counts.clamp(min=1)
+
+    if loss_type == "sigmoid":
+        margins = beta * (chosen_log_ratios - rejected_log_ratios)
+        losses = -F.logsigmoid(margins) * (1 - label_smoothing) - F.logsigmoid(-margins) * label_smoothing
+    elif loss_type == "ipo":
+        losses = (chosen_log_ratios - rejected_log_ratios - 1 / (2 * beta)) ** 2
+    else:
+        raise ValueError(f"Unknown DPO loss type: {loss_type}. Use 'sigmoid' or 'ipo'.")
+
+    return losses.mean(), beta * chosen_log_ratios.detach(), beta * rejected_log_ratios.detach()
+
+
 def dpo_loss(
     policy_chosen_logits: torch.Tensor,
     policy_rejected_logits: torch.Tensor,
@@ -52,57 +126,45 @@ def dpo_loss(
     label_smoothing: float = 0.0,
     loss_type: str = "sigmoid",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Compute DPO loss.
-
-    When reference log probs are None, uses the implicit reference model
-    (the model's own log probs before training, approximated as 0).
+    """Computes the DPO loss from logits. See ``dpo_loss_from_log_probs`` for the formulas.
 
     Args:
         policy_chosen_logits: [batch, seq_len, vocab_size] from policy model on chosen text
         policy_rejected_logits: [batch, seq_len, vocab_size] from policy model on rejected text
         chosen_labels: [batch, seq_len] token IDs for chosen, -100 for masked
         rejected_labels: [batch, seq_len] token IDs for rejected, -100 for masked
-        reference_chosen_log_probs: [batch] pre-computed reference model log probs (optional)
-        reference_rejected_log_probs: [batch] pre-computed reference model log probs (optional)
+        reference_chosen_log_probs: [batch] summed reference model log probs. None treats them as 0, which is only
+            the DPO objective if the reference finds both responses equally likely.
+        reference_rejected_log_probs: [batch] summed reference model log probs, None as above
         beta: Temperature parameter controlling deviation from reference (typical: 0.1-0.5)
         label_smoothing: Smoothing factor for label targets (0 = no smoothing)
         loss_type: "sigmoid" (standard DPO) or "ipo" (identity preference optimization)
 
     Returns:
-        (loss, chosen_rewards, rejected_rewards)
+        (loss, mean chosen reward, mean rejected reward)
+
+    Example:
+        >>> logits, labels = torch.zeros(1, 3, 4), torch.tensor([[-100, 1, 2]])
+        >>> loss, _, _ = dpo_loss(logits, logits, labels, labels)
+        >>> round(loss.item(), 4)
+        0.6931
     """
     policy_chosen_log_probs = compute_token_log_probs(policy_chosen_logits, chosen_labels)
     policy_rejected_log_probs = compute_token_log_probs(policy_rejected_logits, rejected_labels)
+    if reference_chosen_log_probs is None:
+        reference_chosen_log_probs = torch.zeros_like(policy_chosen_log_probs)
+    if reference_rejected_log_probs is None:
+        reference_rejected_log_probs = torch.zeros_like(policy_rejected_log_probs)
 
-    # Log ratios: log(pi(y|x)) - log(pi_ref(y|x))
-    if reference_chosen_log_probs is not None:
-        chosen_log_ratios = policy_chosen_log_probs - reference_chosen_log_probs
-    else:
-        chosen_log_ratios = policy_chosen_log_probs
-
-    if reference_rejected_log_probs is not None:
-        rejected_log_ratios = policy_rejected_log_probs - reference_rejected_log_probs
-    else:
-        rejected_log_ratios = policy_rejected_log_probs
-
-    # Preference margin
-    logits_diff = beta * (chosen_log_ratios - rejected_log_ratios)
-
-    if loss_type == "sigmoid":
-        # Standard DPO: -log(sigmoid(beta * (log_ratio_chosen - log_ratio_rejected)))
-        if label_smoothing > 0:
-            # Soft labels: interpolate between 1 and 0.5
-            losses = -F.logsigmoid(logits_diff) * (1 - label_smoothing) - F.logsigmoid(-logits_diff) * label_smoothing
-        else:
-            losses = -F.logsigmoid(logits_diff)
-    elif loss_type == "ipo":
-        # Identity Preference Optimization: (logits_diff - 1/(2*beta))^2
-        losses = (logits_diff - 1 / (2 * beta)) ** 2
-    else:
-        raise ValueError(f"Unknown DPO loss type: {loss_type}. Use 'sigmoid' or 'ipo'.")
-
-    # Rewards for logging
-    chosen_rewards = beta * chosen_log_ratios.detach()
-    rejected_rewards = beta * rejected_log_ratios.detach()
-
-    return losses.mean(), chosen_rewards.mean(), rejected_rewards.mean()
+    loss, chosen_rewards, rejected_rewards = dpo_loss_from_log_probs(
+        policy_chosen_log_probs,
+        policy_rejected_log_probs,
+        reference_chosen_log_probs,
+        reference_rejected_log_probs,
+        count_label_tokens(chosen_labels),
+        count_label_tokens(rejected_labels),
+        beta=beta,
+        label_smoothing=label_smoothing,
+        loss_type=loss_type,
+    )
+    return loss, chosen_rewards.mean(), rejected_rewards.mean()

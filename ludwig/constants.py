@@ -221,6 +221,7 @@ MINIMUM_BATCH_SIZE = 1
 MAX_POSSIBLE_BATCH_SIZE = 1099511627776
 # min batch size. Used as a floor for batch size tuning.
 MIN_POSSIBLE_BATCH_SIZE = 1
+MIN_KTO_BATCH_SIZE = 2  # KTO pairs each prompt with the response of another example of the batch
 # max batch size for dataset is 20% of dataset size
 MAX_BATCH_SIZE_DATASET_FRACTION = 0.2
 MAX_CPU_BATCH_SIZE = 128
@@ -287,6 +288,11 @@ BASE_MODEL = "base_model"
 MODEL_TYPE = "model_type"
 MODEL_ECD = "ecd"
 MODEL_LLM = "llm"
+
+# LLM trainers that learn from preference data: a second column next to the response (see utils/preference_data.py).
+LLM_PREFERENCE_TRAINER_TYPES = ("dpo", "kto", "orpo")
+# LLM trainers that can train a PEFT adapter.
+LLM_ADAPTER_TRAINER_TYPES = ("finetune", "grpo", *LLM_PREFERENCE_TRAINER_TYPES)
 DASK_MODULE_NAME = "dask.dataframe"
 LUDWIG_VERSION = "ludwig_version"
 

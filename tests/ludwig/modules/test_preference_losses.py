@@ -1,9 +1,19 @@
 """Tests for KTO, ORPO, and GRPO loss functions."""
 
+import math
+
+import pytest
 import torch
+import torch.nn.functional as F
 
 from ludwig.modules.dpo_loss import compute_token_log_probs
-from ludwig.modules.preference_losses import grpo_loss, kto_loss, orpo_loss
+from ludwig.modules.preference_losses import (
+    estimate_kto_kl,
+    grpo_loss,
+    kto_loss,
+    orpo_loss,
+    orpo_loss_from_log_probs,
+)
 
 BATCH = 4
 SEQ_LEN = 20
@@ -18,27 +28,83 @@ def _random_inputs():
     return chosen_logits, rejected_logits, chosen_labels, rejected_labels
 
 
-class TestKTOLoss:
-    def test_basic(self):
-        loss, cr, rr = kto_loss(*_random_inputs())
-        assert torch.isfinite(loss)
-        assert loss.shape == ()
+def _sigmoid(x: float) -> float:
+    return 1 / (1 + math.exp(-x))
 
-    def test_gradient_flow(self):
-        chosen_logits = torch.randn(BATCH, SEQ_LEN, VOCAB, requires_grad=True)
-        rejected_logits = torch.randn(BATCH, SEQ_LEN, VOCAB, requires_grad=True)
-        labels = torch.randint(0, VOCAB, (BATCH, SEQ_LEN))
-        loss, _, _ = kto_loss(chosen_logits, rejected_logits, labels, labels)
+
+class TestKTOLoss:
+    # Log ratios to the reference: +2 (desirable), +1 (undesirable), -3 (undesirable)
+    POLICY = torch.tensor([-3.0, -4.0, -8.0])
+    REFERENCE = torch.tensor([-5.0, -5.0, -5.0])
+    IS_DESIRABLE = torch.tensor([True, False, False])
+
+    def test_hand_computed_value(self):
+        loss, rewards = kto_loss(self.POLICY, self.REFERENCE, self.IS_DESIRABLE, 0.5, beta=0.4)
+        expected = [1 - _sigmoid(0.4 * (2 - 0.5)), 1 - _sigmoid(0.4 * (0.5 - 1)), 1 - _sigmoid(0.4 * (0.5 + 3))]
+        assert loss.item() == pytest.approx(sum(expected) / 3)
+        assert rewards.tolist() == pytest.approx([0.8, 0.4, -1.2])
+
+    def test_weights(self):
+        loss, _ = kto_loss(
+            self.POLICY, self.REFERENCE, self.IS_DESIRABLE, 0.5, 0.4, desirable_weight=3.0, undesirable_weight=0.5
+        )
+        expected = [
+            3 * (1 - _sigmoid(0.4 * (2 - 0.5))),
+            0.5 * (1 - _sigmoid(0.4 * (0.5 - 1))),
+            0.5 * (1 - _sigmoid(0.4 * (0.5 + 3))),
+        ]
+        assert loss.item() == pytest.approx(sum(expected) / 3)
+
+    def test_gradient_follows_the_labels(self):
+        policy = torch.zeros(2, requires_grad=True)
+        loss, rewards = kto_loss(policy, torch.zeros(2), torch.tensor([True, False]), 0.0)
         loss.backward()
-        assert chosen_logits.grad is not None
-        assert rejected_logits.grad is not None
+        assert policy.grad[0] < 0 < policy.grad[1]
+        assert not rewards.requires_grad
+
+    @pytest.mark.parametrize("is_desirable", [True, False])
+    def test_batch_with_a_single_kind_of_label(self, is_desirable):
+        loss, _ = kto_loss(torch.zeros(2), torch.zeros(2), torch.tensor([is_desirable] * 2), 0.0)
+        assert loss.item() == pytest.approx(0.5)
+
+    def test_kl_estimate(self):
+        assert estimate_kto_kl(torch.tensor([-1.0, -4.0]), torch.tensor([-3.0, -5.0])).item() == pytest.approx(1.5)
+
+    def test_kl_estimate_is_clamped_at_zero_and_detached(self):
+        kl = estimate_kto_kl(torch.tensor([-4.0], requires_grad=True), torch.tensor([-1.0]))
+        assert kl.item() == 0.0
+        assert not kl.requires_grad
 
 
 class TestORPOLoss:
-    def test_basic(self):
-        loss, cr, rr = orpo_loss(*_random_inputs())
+    def test_hand_computed_value(self):
+        # Mean token probabilities: chosen 0.8 over 2 tokens, rejected 0.4 over 3 tokens.
+        chosen, rejected = torch.tensor([2 * math.log(0.8)]), torch.tensor([3 * math.log(0.4)])
+        loss, chosen_rewards, rejected_rewards = orpo_loss_from_log_probs(
+            chosen, rejected, torch.tensor([2]), torch.tensor([3]), beta=0.5
+        )
+        odds_ratio = (0.8 / 0.2) / (0.4 / 0.6)
+        expected = -math.log(0.8) - 0.5 * math.log(odds_ratio / (1 + odds_ratio))
+        assert loss.item() == pytest.approx(expected, rel=1e-5)
+        assert chosen_rewards.item() == pytest.approx(0.5 * math.log(0.8))
+        assert rejected_rewards.item() == pytest.approx(0.5 * math.log(0.4))
+
+    def test_supervised_term_is_the_token_mean_of_the_chosen_responses(self):
+        chosen_logits, rejected_logits, chosen_labels, rejected_labels = _random_inputs()
+        chosen_labels[0, :15] = -100
+        loss, _, _ = orpo_loss(chosen_logits, rejected_logits, chosen_labels, rejected_labels, beta=0.0)
+        cross_entropy = F.cross_entropy(chosen_logits[:, :-1].reshape(-1, VOCAB), chosen_labels[:, 1:].reshape(-1))
+        assert loss.item() == pytest.approx(cross_entropy.item(), rel=1e-5)
+
+    @pytest.mark.parametrize("log_prob, token_count", [(0.0, 2), (-1e-9, 2), (0.0, 0)])
+    def test_certain_or_empty_responses_stay_finite(self, log_prob, token_count):
+        """Probability 1 has infinite odds, and a prompt that fills the context leaves no response tokens."""
+        chosen = torch.tensor([log_prob], requires_grad=True)
+        counts = torch.tensor([token_count])
+        loss, _, _ = orpo_loss_from_log_probs(chosen, torch.tensor([log_prob]), counts, counts)
+        loss.backward()
         assert torch.isfinite(loss)
-        assert loss.shape == ()
+        assert torch.isfinite(chosen.grad).all()
 
     def test_gradient_flow(self):
         chosen_logits = torch.randn(BATCH, SEQ_LEN, VOCAB, requires_grad=True)
@@ -46,7 +112,8 @@ class TestORPOLoss:
         labels = torch.randint(0, VOCAB, (BATCH, SEQ_LEN))
         loss, _, _ = orpo_loss(chosen_logits, rejected_logits, labels, labels)
         loss.backward()
-        assert chosen_logits.grad is not None
+        assert chosen_logits.grad.abs().sum() > 0
+        assert rejected_logits.grad.abs().sum() > 0
 
 
 class TestGRPOLoss:

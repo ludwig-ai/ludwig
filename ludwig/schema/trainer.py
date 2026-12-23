@@ -751,16 +751,18 @@ class DPOTrainerConfig(FineTuneTrainerConfig):
     DPO trains a model to prefer chosen completions over rejected ones without a separate reward model. Based on
     Rafailov et al., NeurIPS 2023.
 
-    Requires data with 'chosen' and 'rejected' text columns alongside the prompt.
+    The output feature is the chosen response; `rejected_column` names the column with the rejected one.
     """
 
     type: str = schema_utils.ProtectedString("dpo")
 
-    dpo_beta: float = schema_utils.Float(
+    dpo_beta: float = schema_utils.FloatRange(
         default=0.1,
+        min=0,
+        min_inclusive=False,
         description=(
             "Temperature parameter for DPO loss. Controls how much the policy "
-            "can deviate from the reference model. Lower values keep the policy "
+            "can deviate from the reference model. Higher values keep the policy "
             "closer to the reference. Typical range: 0.05 to 0.5."
         ),
     )
@@ -771,7 +773,8 @@ class DPOTrainerConfig(FineTuneTrainerConfig):
         allow_none=False,
         description=(
             "DPO loss variant. 'sigmoid' is the standard DPO loss. "
-            "'ipo' is Identity Preference Optimization which uses a squared loss."
+            "'ipo' is Identity Preference Optimization, a squared loss that pushes the average per-token margin over "
+            "the reference model towards 1 / (2 * dpo_beta)."
         ),
     )
 
@@ -784,28 +787,79 @@ class DPOTrainerConfig(FineTuneTrainerConfig):
 
     rejected_column: str = schema_utils.String(
         default="rejected",
-        description="Name of the column containing rejected completions for preference training.",
+        description="Name of the dataset column with the rejected response to each prompt.",
     )
 
 
 @DeveloperAPI
 @register_llm_trainer_schema("kto")
 class KTOTrainerConfig(FineTuneTrainerConfig):
-    """Kahneman-Tversky Optimization (Ethayarajh et al., 2024)."""
+    """Kahneman-Tversky Optimization (Ethayarajh et al., 2024).
+
+    Learns from unpaired feedback: the output feature is a response, `label_column` says whether it is desirable.
+    """
 
     type: str = schema_utils.ProtectedString("kto")
-    kto_beta: float = schema_utils.Float(default=0.1, description="KTO temperature parameter.")
-    rejected_column: str = schema_utils.String(default="rejected", description="Column with rejected completions.")
+
+    batch_size: int | str | None = schema_utils.OneOfOptionsField(
+        default=2,
+        allow_none=False,
+        description=(
+            "The number of training examples utilized in one training step of the model. KTO needs at least 2, because "
+            "it estimates a KL divergence by pairing each prompt with the response of another example of the batch. If "
+            "`auto`, the batch size that maximized training throughput (samples / sec) will be used."
+        ),
+        field_options=[
+            schema_utils.PositiveInteger(default=2, description="", allow_none=False),
+            schema_utils.StringOptions(options=["auto"], default="auto", allow_none=False),
+        ],
+    )
+
+    kto_beta: float = schema_utils.FloatRange(
+        default=0.1,
+        min=0,
+        min_inclusive=False,
+        description="KTO temperature parameter. Higher values keep the policy closer to the reference model.",
+    )
+
+    kto_desirable_weight: float = schema_utils.NonNegativeFloat(
+        default=1.0,
+        description="Weight of the loss on desirable responses. Raise it when they are the minority.",
+    )
+
+    kto_undesirable_weight: float = schema_utils.NonNegativeFloat(
+        default=1.0,
+        description="Weight of the loss on undesirable responses. Raise it when they are the minority.",
+    )
+
+    label_column: str = schema_utils.String(
+        default="label",
+        description=(
+            "Name of the dataset column that says whether each response is desirable, with boolean values "
+            "(true/false, 1/0, yes/no)."
+        ),
+    )
 
 
 @DeveloperAPI
 @register_llm_trainer_schema("orpo")
 class ORPOTrainerConfig(FineTuneTrainerConfig):
-    """Odds Ratio Preference Optimization (Hong et al., 2024)."""
+    """Odds Ratio Preference Optimization (Hong et al., 2024).
+
+    The output feature is the chosen response; `rejected_column` names the column with the rejected one.
+    """
 
     type: str = schema_utils.ProtectedString("orpo")
-    orpo_beta: float = schema_utils.Float(default=0.1, description="ORPO odds ratio weight.")
-    rejected_column: str = schema_utils.String(default="rejected", description="Column with rejected completions.")
+
+    orpo_beta: float = schema_utils.NonNegativeFloat(
+        default=0.1,
+        description="Weight of the odds ratio term, added to the supervised loss on the chosen response.",
+    )
+
+    rejected_column: str = schema_utils.String(
+        default="rejected",
+        description="Name of the dataset column with the rejected response to each prompt.",
+    )
 
 
 @DeveloperAPI

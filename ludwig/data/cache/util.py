@@ -4,6 +4,7 @@ from ludwig.data.cache.types import CacheableDataset
 from ludwig.types import ModelConfigDict
 from ludwig.utils.data_utils import hash_dict
 from ludwig.utils.defaults import default_random_seed
+from ludwig.utils.preference_data import get_preference_features
 
 
 def calculate_checksum(
@@ -26,7 +27,12 @@ def calculate_checksum(
         test_set: The test set, if it is a separate dataset.
         random_seed: The seed used to sample, split and balance the dataset.
     """
-    features = config.get(INPUT_FEATURES, []) + config.get(OUTPUT_FEATURES, []) + config.get("features", [])
+    features = (
+        config.get(INPUT_FEATURES, [])
+        + config.get(OUTPUT_FEATURES, [])
+        + config.get("features", [])
+        + get_preference_features(config)
+    )
     info = {
         "ludwig_version": ludwig.globals.LUDWIG_VERSION,
         "dataset_checksum": original_dataset.checksum,

@@ -547,3 +547,51 @@ def test_check_grpo_requires_text_output():
     }
     with pytest.raises(ConfigValidationError, match="GRPO trainer requires a text output feature"):
         ModelConfig.from_dict(config)
+
+
+def _preference_config(trainer_type: str, **trainer_overrides) -> dict:
+    return {
+        "model_type": "llm",
+        "base_model": "facebook/opt-350m",
+        "input_features": [{"name": "prompt", "type": "text"}],
+        "output_features": [{"name": "response", "type": "text"}],
+        "trainer": {"type": trainer_type, **trainer_overrides},
+    }
+
+
+@pytest.mark.parametrize("trainer_type", ["dpo", "kto", "orpo"])
+def test_preference_trainers_accept_defaults_and_adapters(trainer_type):
+    config = _preference_config(trainer_type)
+    config["adapter"] = {"type": "lora"}
+    trainer = ModelConfig.from_dict(config).trainer
+    assert (trainer.label_column if trainer_type == "kto" else trainer.rejected_column) in {"label", "rejected"}
+
+
+@pytest.mark.parametrize("trainer_type", ["dpo", "kto", "orpo"])
+def test_preference_trainers_require_text_output(trainer_type):
+    config = _preference_config(trainer_type)
+    config["output_features"] = [{"name": "response", "type": "category"}]
+    with pytest.raises(ConfigValidationError, match=f"{trainer_type.upper()} trainer requires a text output feature"):
+        ModelConfig.from_dict(config)
+
+
+@pytest.mark.parametrize(
+    "trainer_type, overrides, error",
+    [
+        ("dpo", {"rejected_column": ""}, "requires `trainer.rejected_column`"),
+        ("dpo", {"rejected_column": "response"}, "already the prompt or response feature"),
+        ("orpo", {"rejected_column": "prompt"}, "already the prompt or response feature"),
+        ("kto", {"label_column": "response"}, "already the prompt or response feature"),
+        ("kto", {"batch_size": 1}, "`trainer.batch_size` of at least 2"),
+        ("dpo", {"validation_metric": "perplexity"}, "`trainer.validation_metric` must be `loss`"),
+    ],
+)
+def test_preference_trainers_reject_misconfiguration(trainer_type, overrides, error):
+    with pytest.raises(ConfigValidationError, match=error):
+        ModelConfig.from_dict(_preference_config(trainer_type, **overrides))
+
+
+@pytest.mark.parametrize("trainer_type, parameter", [("dpo", "dpo_beta"), ("kto", "kto_beta")])
+def test_preference_trainers_reject_zero_beta(trainer_type, parameter):
+    with pytest.raises(ConfigValidationError):
+        ModelConfig.from_dict(_preference_config(trainer_type, **{parameter: 0}))

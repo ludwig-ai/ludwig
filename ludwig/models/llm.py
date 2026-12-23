@@ -8,7 +8,15 @@ import torch
 from transformers import AutoConfig, GenerationConfig
 
 from ludwig.accounting.used_tokens import get_used_tokens_for_llm
-from ludwig.constants import IGNORE_INDEX_TOKEN_ID, LOGITS, MODEL_LLM, PREDICTIONS, TEXT, USED_TOKENS
+from ludwig.constants import (
+    IGNORE_INDEX_TOKEN_ID,
+    LLM_ADAPTER_TRAINER_TYPES,
+    LOGITS,
+    MODEL_LLM,
+    PREDICTIONS,
+    TEXT,
+    USED_TOKENS,
+)
 from ludwig.features.base_feature import NonPropertyModuleWrapper, OutputFeature
 from ludwig.features.text_feature import TextOutputFeature
 from ludwig.globals import MODEL_WEIGHTS_FILE_NAME
@@ -216,15 +224,15 @@ class LLM(BaseModel):
 
         if (has_adapter or has_adapters) and not self._adapter_initialized:
             # A training trainer is required for any adapter path unless we're loading pretrained
-            # adapter weights on the single-adapter fast path. GRPO trains the adapter and uses the
-            # adapter-free base model as its reference.
-            if self.config_obj.trainer.type not in {"finetune", "grpo"}:
+            # adapter weights on the single-adapter fast path. The alignment trainers train the adapter and use the
+            # adapter-free base model as their reference.
+            if self.config_obj.trainer.type not in LLM_ADAPTER_TRAINER_TYPES:
                 if has_adapter and self.config_obj.adapter.pretrained_adapter_weights:
                     pass  # allowed: pretrained adapter inference
                 else:
                     raise ValueError(
-                        "Adapter config was provided, but trainer type is not `finetune` or `grpo`. "
-                        "Either set the trainer to one of those or remove the adapter config."
+                        f"Adapter config was provided, but trainer type is `{self.config_obj.trainer.type}`. Either set "
+                        f"it to one of {list(LLM_ADAPTER_TRAINER_TYPES)} or remove the adapter config."
                     )
 
             self.model = initialize_adapter(self.model, self.config_obj)

@@ -434,6 +434,12 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             predictions = self.model.outputs_to_predictions(model_outputs)
             self.model.update_metrics(targets, predictions)
 
+    def _pop_training_metrics(self) -> dict[str, dict[str, float]]:
+        """Returns the metrics accumulated since the last call, by output feature, and resets them."""
+        metrics = self.model.get_metrics()
+        self.model.reset_metrics()
+        return metrics
+
     def clip_grads(self, variables):
         """Applies gradient clipping."""
         if self.gradient_clipping_config.clipglobalnorm:
@@ -750,9 +756,8 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             )
         else:
             # Use metrics accumulated during training
-            metrics = self.model.get_metrics()
+            metrics = self._pop_training_metrics()
             append_metrics(self.model, "train", metrics, progress_tracker.train_metrics, progress_tracker)
-            self.model.reset_metrics()
 
         self.write_eval_summary(
             summary_writer=train_summary_writer,
@@ -1493,18 +1498,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
 
             while not batcher.last_batch():
                 batch = batcher.next_batch()
-                inputs = {
-                    i_feat.feature_name: torch.from_numpy(np.array(batch[i_feat.proc_column], copy=True)).to(
-                        self.device
-                    )
-                    for i_feat in self.model.input_features.values()
-                }
-                targets = {
-                    o_feat.feature_name: torch.from_numpy(np.array(batch[o_feat.proc_column], copy=True)).to(
-                        self.device
-                    )
-                    for o_feat in self.model.output_features.values()
-                }
+                inputs, targets = self._batch_to_tensors(batch)
 
                 self.train_step(
                     inputs,
