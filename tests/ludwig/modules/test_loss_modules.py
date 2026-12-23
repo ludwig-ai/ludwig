@@ -20,6 +20,7 @@ from ludwig.schema.features.loss.loss import (
     ObjectosphereLossConfig,
     RMSELossConfig,
     RMSPELossConfig,
+    SequenceSoftmaxCrossEntropyLossConfig,
     SigmoidCrossEntropyLossConfig,
     SoftmaxCrossEntropyLossConfig,
 )
@@ -115,6 +116,23 @@ def test_bwcew_loss(
 def test_softmax_cross_entropy_loss(preds: torch.Tensor, target: torch.Tensor, output: torch.Tensor):
     loss = loss_modules.SoftmaxCrossEntropyLoss(SoftmaxCrossEntropyLossConfig())
     assert torch.isclose(loss(preds, target), output, rtol=0.0001)
+
+
+@pytest.mark.parametrize("batch_size", [1, 3])
+def test_sequence_softmax_cross_entropy_loss_uses_every_sample(batch_size: int):
+    torch.manual_seed(0)
+    preds = torch.randn(batch_size, 4, 6, requires_grad=True)
+    # 2 is the padding symbol, which must not contribute to the loss.
+    target = torch.tensor([[1, 4, 0, 2], [1, 5, 4, 0], [1, 3, 0, 2]])[:batch_size]
+
+    loss = loss_modules.SequenceSoftmaxCrossEntropyLoss(SequenceSoftmaxCrossEntropyLossConfig())(preds, target)
+    loss.backward()
+
+    log_probs = F.log_softmax(preds.detach(), dim=-1)
+    not_padding = target != 2
+    expected = -log_probs.gather(2, target.unsqueeze(2)).squeeze(2)[not_padding].mean()
+    assert torch.isclose(loss, expected)
+    assert torch.equal(preds.grad.abs().sum(dim=2) > 0, not_padding)
 
 
 @pytest.mark.parametrize("preds", [torch.arange(6).reshape(3, 2).float()])
