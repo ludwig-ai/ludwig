@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import tempfile
+import uuid
 from typing import Any
 
 import numpy as np
@@ -1099,7 +1100,7 @@ class LLM(BaseModel):
             )
             if os.path.isdir(path):
                 # They may be the right ones, if the model was moved here, or those of another model that was saved here.
-                unverified_path = tempfile.mkdtemp(prefix=f"{STARTING_WEIGHTS_DIR_NAME}_unverified_", dir=save_path)
+                unverified_path = f"{path}_unverified_{uuid.uuid4().hex[:8]}"
                 os.rename(path, unverified_path)
                 logger.warning(
                     f"{path} may belong to another model, so it was renamed to {unverified_path}. If this model was moved "

@@ -170,8 +170,13 @@ class CategoryVocabularyLogitsProcessor(LogitsProcessor):
         mask = torch.full_like(scores, -math.inf)
         for row, generated_ids in enumerate(input_ids[:, self.prompt_length :].tolist()):
             # Only beams that have ended already are not the start of a label.
-            allowed = self._next_token_ids.get(tuple(generated_ids), self.stop_token_ids)
-            mask[row, list(allowed)] = 0.0
+            allowed = list(self._next_token_ids.get(tuple(generated_ids), self.stop_token_ids))
+            mask[row, allowed] = 0.0
+            if torch.isneginf(scores[row, allowed]).all():
+                # Another setting forbids all of them, such as `no_repeat_ngram_size` if the prompt lists the labels.
+                # Without any possible token, the generation would fail.
+                scores = scores.clone()
+                scores[row, allowed] = 0.0
         return scores + mask
 
 

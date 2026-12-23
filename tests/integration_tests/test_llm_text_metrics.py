@@ -278,7 +278,19 @@ def test_warns_about_models_trained_with_a_start_token(
         (model_path / "model_hyperparameters.json").write_text(json.dumps({**config, "ludwig_version": "0.18.3"}))
 
 
-@pytest.mark.parametrize("generation", [{}, {"num_beams": 3}, {"eos_token_id": 13}])
+@pytest.mark.parametrize(
+    "generation",
+    [
+        {},
+        {"num_beams": 3},
+        {"eos_token_id": 13},
+        # These forbid the only tokens that a label can continue with.
+        {"min_new_tokens": 4},
+        {"min_new_tokens": 4, "do_sample": True},
+        {"min_new_tokens": 4, "num_beams": 3},
+        {"no_repeat_ngram_size": 1, "do_sample": True},
+    ],
+)
 def test_constrained_generation_returns_labels(tmp_path, base_model_path, generation):
     """The untrained model would write anything else. One label contains another one, and both have several tokens."""
     labels = ["b c", "a b c", "d"]
