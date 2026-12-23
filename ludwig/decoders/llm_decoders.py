@@ -348,9 +348,6 @@ class CategoryExtractorDecoder(Decoder):
         self.constrain_to_vocabulary = getattr(self.config, "constrain_to_vocabulary", False)
 
         self.matcher = Matcher(self.config.match)
-        self._generated_labels = (
-            {label.lower(): label for label in self.str2idx} if self.constrain_to_vocabulary else {}
-        )
 
         self.tokenizer_type = self.config.tokenizer
         self.pretrained_model_name_or_path = self.config.pretrained_model_name_or_path
@@ -410,6 +407,16 @@ class CategoryExtractorDecoder(Decoder):
             labels, hf_tok, prompt_length, stop_token_ids or [hf_tok.eos_token_id]
         )
         return LogitsProcessorList([processor])
+
+    def _get_generated_label(self, output: str) -> str | None:
+        """Returns the label that constrained decoding generated, or None if the output is not constrained.
+
+        Patterns could find another label in it, such as "good" in "not good". The text of a stop token may follow it.
+        """
+        if not self.constrain_to_vocabulary:
+            return None
+        labels = [label for label in self.str2idx if output.strip().startswith(label.lower())]
+        return max(labels, key=len, default=None)
 
     def _compute_category_logits_from_scores(
         self,
@@ -492,8 +499,7 @@ class CategoryExtractorDecoder(Decoder):
         for sample_idx, output in enumerate(decoded_outputs):
             output = output.lower()
 
-            # A constrained output is a label. Patterns could find another label in it, such as "good" in "not good".
-            matched_label = self._generated_labels.get(output.strip()) or self.matcher(output)
+            matched_label = self._get_generated_label(output) or self.matcher(output)
             idx = self.str2idx[matched_label] if matched_label in self.str2idx else self.str2idx[self.fallback_label]
             matched_labels.append(idx)
 
