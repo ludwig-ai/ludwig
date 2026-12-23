@@ -141,8 +141,7 @@ class VersionTransformationRegistry:
         from_version = pkg_version.parse(from_version)
 
         # Ignore pre-release, development versions. Otherwise transformations for upcoming releases will not be applied.
-        to_version = pkg_version.parse(to_version)
-        to_version = pkg_version.parse(f"{to_version.major}.{to_version.minor}")
+        to_version = pkg_version.parse(pkg_version.parse(to_version).base_version)
 
         def in_range(v, to_version, from_version):
             v = pkg_version.parse(v)

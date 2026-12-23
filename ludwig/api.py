@@ -52,10 +52,13 @@ from ludwig.constants import (
     MIN_DATASET_SPLIT_ROWS,
     MODEL_ECD,
     MODEL_LLM,
+    MODEL_TYPE,
     PROC_COLUMN,
     TEST,
     TIMESERIES,
+    TRAINER,
     TRAINING,
+    TYPE,
     VALIDATION,
 )
 from ludwig.data.cache.types import CacheableDataset
@@ -120,27 +123,31 @@ from ludwig.utils.upload_utils import HuggingFaceHub
 logger = logging.getLogger(__name__)
 
 
-def _get_ludwig_version_of_model(model_dir: str) -> str | None:
-    """Returns the version of Ludwig that trained a saved model, or None if there is no model."""
-    config_path = os.path.join(model_dir, MODEL_HYPERPARAMETERS_FILE_NAME)
-    return load_json(config_path).get("ludwig_version") if path_exists(config_path) else None
+# Saving a model updates its Ludwig version, so models that need the version that trained them keep it under this key.
+RESPONSE_START_TOKEN_VERSION = "response_start_token_version"
 
 
-def _warn_about_start_token(model: BaseModel, trained_with_version: str | None) -> None:
-    """Warns about LLMs that learned to start each response with the start token of the tokenizer."""
-    if not isinstance(model, LLM) or model.config_obj.trainer.type == "none" or trained_with_version is None:
-        return
-    if Version(trained_with_version) >= Version("0.18.3"):
-        return
+def _get_response_start_token_version(config: ModelConfigDict) -> str | None:
+    """Returns the Ludwig version that trained a saved LLM to start its responses with the start token, if any did.
+
+    Args:
+        config: The saved config of the model, as it is in the file.
+
+    Returns:
+        The version, or None if the model was not trained by a version that did so.
+    """
+    if config.get(RESPONSE_START_TOKEN_VERSION):
+        return config[RESPONSE_START_TOKEN_VERSION]
+    version = config.get("ludwig_version")
+    is_trained_llm = config.get(MODEL_TYPE) == MODEL_LLM and (config.get(TRAINER) or {}).get(TYPE, "none") != "none"
+    if not is_trained_llm or version is None or Version(version).release >= (0, 18, 3):
+        return None
+    return version
+
+
+def _adds_start_token(model: BaseModel) -> bool:
     start_token_id = model.tokenizer.bos_token_id
-    if start_token_id is None or model.tokenizer.encode("a")[:1] != [start_token_id]:
-        return
-    logger.warning(
-        f"This model was trained with Ludwig {trained_with_version}, which put the start token "
-        f"{model.tokenizer.bos_token!r} between each prompt and its response. Ludwig 0.18.3 and later do not. Predictions "
-        "are not affected, but the loss, the perplexity and the rewards of this model look worse than they are, and "
-        "training it further has to change this habit first."
-    )
+    return start_token_id is not None and model.tokenizer.encode("a")[:1] == [start_token_id]
 
 
 @PublicAPI
@@ -220,6 +227,7 @@ class LudwigModel:
 
         # setup model
         self.model = None
+        self._response_start_token_version = None
         self.training_set_metadata: dict[str, dict] | None = None
 
         # online training state
@@ -340,11 +348,13 @@ class LudwigModel:
             logger.warning(HYPEROPT_WARNING)
 
         # setup directories and file names
-        trained_with_version = None
+        response_start_token_version = None
         if model_resume_path is not None:
             if path_exists(model_resume_path):
                 output_directory = model_resume_path
-                trained_with_version = _get_ludwig_version_of_model(os.path.join(model_resume_path, MODEL_FILE_NAME))
+                saved_config_path = os.path.join(model_resume_path, MODEL_FILE_NAME, MODEL_HYPERPARAMETERS_FILE_NAME)
+                if path_exists(saved_config_path):
+                    response_start_token_version = _get_response_start_token_version(load_json(saved_config_path))
                 if self.backend.is_coordinator():
                     logger.info(f"Model resume path '{model_resume_path}' exists, trying to resume training.")
             else:
@@ -497,8 +507,8 @@ class LudwigModel:
                 update_config_with_model(self.config_obj, self.model)
                 set_saved_weights_in_checkpoint_flag(self.config_obj)
 
-            if trained_with_version:
-                _warn_about_start_token(self.model, trained_with_version)
+            if response_start_token_version:
+                self._set_response_start_token_version(response_start_token_version)
 
             # auto tune learning rate
             if hasattr(self.config_obj.trainer, "learning_rate") and self.config_obj.trainer.learning_rate == AUTO:
@@ -1666,7 +1676,8 @@ class LudwigModel:
         logger.info(f"Loading model from {model_dir}")
         config = backend.broadcast_return(lambda: load_json(os.path.join(model_dir, MODEL_HYPERPARAMETERS_FILE_NAME)))
 
-        trained_with_version = config.get("ludwig_version")
+        response_start_token_version = _get_response_start_token_version(config)
+        config.pop(RESPONSE_START_TOKEN_VERSION, None)
 
         # Ludwig 0.18.1 and later always save which adapter is active.
         has_unknown_active_adapter = bool(config.get("adapters")) and config["adapters"].get("active") is None
@@ -1697,7 +1708,8 @@ class LudwigModel:
         # load model weights
         logger.info(f"Loading model weights from {model_dir}")
         ludwig_model.load_weights(model_dir, from_checkpoint)
-        _warn_about_start_token(ludwig_model.model, trained_with_version)
+        if response_start_token_version:
+            ludwig_model._set_response_start_token_version(response_start_token_version)
         if has_unknown_active_adapter:
             ludwig_model.config_obj.adapters.active = ludwig_model.model.activate_trained_adapter()
 
@@ -1831,7 +1843,22 @@ class LudwigModel:
         """
         os.makedirs(save_path, exist_ok=True)
         model_hyperparameters_path = os.path.join(save_path, MODEL_HYPERPARAMETERS_FILE_NAME)
-        save_json(model_hyperparameters_path, self.config_obj.to_dict())
+        config = self.config_obj.to_dict()
+        if self._response_start_token_version:
+            config[RESPONSE_START_TOKEN_VERSION] = self._response_start_token_version
+        save_json(model_hyperparameters_path, config)
+
+    def _set_response_start_token_version(self, version: str) -> None:
+        """Remembers and warns that an LLM learned to start its responses with the start token of the tokenizer."""
+        if not _adds_start_token(self.model):
+            return
+        self._response_start_token_version = version
+        logger.warning(
+            f"This model was trained with Ludwig {version}, which put the start token "
+            f"{self.model.tokenizer.bos_token!r} between each prompt and its response. Ludwig 0.18.3 and later do not. "
+            "Predictions are not affected, but the loss, the perplexity and the rewards of this model look worse than "
+            "they are, and training it further has to change this habit first."
+        )
 
     def export_model(self, save_path: str, format: str = "safetensors", sample_input: dict | None = None) -> None:
         """Export the model in various formats.

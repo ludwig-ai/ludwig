@@ -485,10 +485,17 @@ def test_model_can_be_saved_after_its_directory_was_moved(tmp_path, base_model_p
     model = LudwigModel.load(f"{run_directory}/model", backend={"type": "local"}, logging_level=logging.WARNING)
     Path(run_directory).rename(tmp_path / "moved")
 
+    other_weights = tmp_path / "saved" / "starting_weights"
+    other_weights.mkdir(parents=True)
+    (other_weights / "marker").touch()
+
     with caplog.at_level(logging.WARNING):
         model.save(str(tmp_path / "saved"))
 
     assert "are no longer at" in caplog.text
+    # They may belong to another model, so they are neither used nor deleted.
+    assert not other_weights.exists()
+    assert len(list((tmp_path / "saved").glob("starting_weights_unverified_*/marker"))) == 1
     assert (tmp_path / "saved" / "training_set_metadata.json").exists()
     with pytest.raises(FileNotFoundError, match="Load the model from its new location"):
         model.model.load_starting_model()

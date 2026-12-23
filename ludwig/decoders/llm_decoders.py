@@ -120,75 +120,59 @@ class Matcher:
 
 
 class CategoryVocabularyLogitsProcessor(LogitsProcessor):
-    """HuggingFace LogitsProcessor that restricts generation to valid category prefixes.
+    """HuggingFace LogitsProcessor that only allows generating one of the category labels.
 
-    At each decoding step the processor masks (sets to ``-inf``) every token
-    whose addition to the current partial sequence cannot be a prefix of any
-    known category label.  This steers greedy / beam-search decoding towards
-    producing only recognisable label strings.
+    At each step, it masks (sets to ``-inf``) every token that does not continue a label. A stop token is only allowed
+    after a complete label.
 
     Parameters
     ----------
     category_labels:
-        The set of valid category label strings (lower-cased comparison).
+        The category labels, which are generated in lower case.
     tokenizer:
         A HuggingFace tokenizer used to encode each label into token ids.
-    eos_token_id:
-        Token id of the end-of-sequence token; always kept unmasked.
+    prompt_length:
+        Number of tokens before the generated ones.
+    stop_token_ids:
+        The tokens that end the generation.
+
+    Example
+    -------
+    >>> processor = CategoryVocabularyLogitsProcessor(["yes", "no"], tokenizer, prompt_length=12, stop_token_ids=[2])
+    >>> model.generate(prompt_ids, logits_processor=LogitsProcessorList([processor]))
     """
 
-    def __init__(self, category_labels: list[str], tokenizer, eos_token_id: int):
-        self.eos_token_id = eos_token_id
-        self._label_token_ids: list[list[int]] = []
+    def __init__(self, category_labels: list[str], tokenizer, prompt_length: int, stop_token_ids: list[int]):
+        self.prompt_length = prompt_length
+        self.stop_token_ids = stop_token_ids
+        self._next_token_ids: dict[tuple[int, ...], set[int]] = {}
         for label in category_labels:
-            ids = tokenizer.encode(label.lower(), add_special_tokens=False)
-            self._label_token_ids.append(ids)
-
-        self._prefix_cache: dict[tuple[int, ...], set[int]] = {}
-        self._build_prefix_cache()
-
-    def _build_prefix_cache(self):
-        """Pre-populate the prefix cache for all label token sequences."""
-        for ids in self._label_token_ids:
-            for depth in range(len(ids)):
-                prefix = tuple(ids[:depth])
-                allowed = self._prefix_cache.setdefault(prefix, set())
-                allowed.add(ids[depth])
-        self._prefix_cache.setdefault((), set())
+            token_ids = tokenizer.encode(label.lower(), add_special_tokens=False)
+            for position, token_id in enumerate(token_ids):
+                self._next_token_ids.setdefault(tuple(token_ids[:position]), set()).add(token_id)
+            self._next_token_ids.setdefault(tuple(token_ids), set()).update(stop_token_ids)
 
     def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
-        """Mask tokens that cannot extend a valid category prefix.
+        """Masks the tokens that do not continue a label.
 
         Parameters
         ----------
         input_ids:
-            Shape ``(batch_size, sequence_length)``.
+            Shape ``(batch_size, sequence_length)``, the prompt and the tokens generated so far.
         scores:
             Shape ``(batch_size, vocab_size)``.
 
         Returns
         -------
         torch.FloatTensor
-            Modified *scores* with invalid token positions set to ``-inf``.
+            Copy of *scores* with the other tokens set to ``-inf``.
         """
-        for batch_idx in range(input_ids.shape[0]):
-            generated_ids = input_ids[batch_idx]
-            allowed: set[int] | None = None
-            for tail_len in range(len(generated_ids) + 1):
-                tail = tuple(generated_ids[-tail_len:].tolist()) if tail_len > 0 else ()
-                if tail in self._prefix_cache:
-                    allowed = self._prefix_cache[tail]
-                    break
-
-            if allowed is not None:
-                mask = torch.full((scores.shape[1],), -math.inf, device=scores.device, dtype=scores.dtype)
-                for token_id in allowed:
-                    if token_id < scores.shape[1]:
-                        mask[token_id] = 0.0
-                if self.eos_token_id is not None and self.eos_token_id < scores.shape[1]:
-                    mask[self.eos_token_id] = 0.0
-                scores[batch_idx] = scores[batch_idx] + mask
-        return scores
+        mask = torch.full_like(scores, -math.inf)
+        for row, generated_ids in enumerate(input_ids[:, self.prompt_length :].tolist()):
+            # Only beams that have ended already are not the start of a label.
+            allowed = self._next_token_ids.get(tuple(generated_ids), self.stop_token_ids)
+            mask[row, list(allowed)] = 0.0
+        return scores + mask
 
 
 @DeveloperAPI
@@ -340,7 +324,7 @@ class CategoryExtractorDecoder(Decoder):
        label's first token to its score and normalising via softmax.
 
     Constrained decoding is available when ``constrain_to_vocabulary=True``.
-    Call ``get_logits_processor()`` and pass the result to ``model.generate``.
+    Call ``get_logits_processor(...)`` and pass the result to ``model.generate``.
 
     Parameters
     ----------
@@ -364,6 +348,9 @@ class CategoryExtractorDecoder(Decoder):
         self.constrain_to_vocabulary = getattr(self.config, "constrain_to_vocabulary", False)
 
         self.matcher = Matcher(self.config.match)
+        self._generated_labels = (
+            {label.lower(): label for label in self.str2idx} if self.constrain_to_vocabulary else {}
+        )
 
         self.tokenizer_type = self.config.tokenizer
         self.pretrained_model_name_or_path = self.config.pretrained_model_name_or_path
@@ -391,12 +378,19 @@ class CategoryExtractorDecoder(Decoder):
     def get_prediction_set(self):
         return {LOGITS, PREDICTIONS, PROBABILITIES}
 
-    def get_logits_processor(self) -> LogitsProcessorList | None:
+    def get_logits_processor(self, prompt_length: int, stop_token_ids: list[int]) -> LogitsProcessorList | None:
         """Return a LogitsProcessorList for constrained decoding, or None.
 
         When ``constrain_to_vocabulary`` is True this returns a list containing
         a :class:`CategoryVocabularyLogitsProcessor` that restricts generation
-        to valid category label prefixes.
+        to the category labels.
+
+        Parameters
+        ----------
+        prompt_length:
+            Number of tokens of the prompt.
+        stop_token_ids:
+            The tokens that end the generation.
 
         Returns
         -------
@@ -412,7 +406,9 @@ class CategoryExtractorDecoder(Decoder):
 
         hf_tok = self.tokenizer.tokenizer
         labels = list(self.str2idx.keys())
-        processor = CategoryVocabularyLogitsProcessor(labels, hf_tok, hf_tok.eos_token_id)
+        processor = CategoryVocabularyLogitsProcessor(
+            labels, hf_tok, prompt_length, stop_token_ids or [hf_tok.eos_token_id]
+        )
         return LogitsProcessorList([processor])
 
     def _compute_category_logits_from_scores(
@@ -496,7 +492,8 @@ class CategoryExtractorDecoder(Decoder):
         for sample_idx, output in enumerate(decoded_outputs):
             output = output.lower()
 
-            matched_label = self.matcher(output)
+            # A constrained output is a label. Patterns could find another label in it, such as "good" in "not good".
+            matched_label = self._generated_labels.get(output.strip()) or self.matcher(output)
             idx = self.str2idx[matched_label] if matched_label in self.str2idx else self.str2idx[self.fallback_label]
             matched_labels.append(idx)
 

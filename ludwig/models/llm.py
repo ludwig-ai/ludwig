@@ -507,9 +507,6 @@ class LLM(BaseModel):
         # Retrieve an optional logits processor from the decoder (e.g. for
         # constrained category generation). Returns None for text decoders.
         decoder_obj = self.output_feature_decoder.decoder_obj
-        logits_processor = None
-        if hasattr(decoder_obj, "get_logits_processor"):
-            logits_processor = decoder_obj.get_logits_processor()
 
         with torch.no_grad():
             input_lengths = []
@@ -541,8 +538,10 @@ class LLM(BaseModel):
                     "output_scores": True,
                     **get_remote_code_arguments(self.generation, self.config_obj.trust_remote_code),
                 }
-                if logits_processor is not None:
-                    generate_kwargs["logits_processor"] = logits_processor
+                if hasattr(decoder_obj, "get_logits_processor"):
+                    logits_processor = decoder_obj.get_logits_processor(input_lengths[-1], self.stop_token_ids)
+                    if logits_processor is not None:
+                        generate_kwargs["logits_processor"] = logits_processor
 
                 # Generate text using the model
                 model_outputs = self.model.generate(**generate_kwargs)
@@ -1098,6 +1097,14 @@ class LLM(BaseModel):
                 f"The weights that training started from are no longer at {self._starting_weights_path}, so they are not "
                 f"saved with the model. Copy them to {path} to evaluate the preferences or to resume the training."
             )
+            if os.path.isdir(path):
+                # They may be the right ones, if the model was moved here, or those of another model that was saved here.
+                unverified_path = tempfile.mkdtemp(prefix=f"{STARTING_WEIGHTS_DIR_NAME}_unverified_", dir=save_path)
+                os.rename(path, unverified_path)
+                logger.warning(
+                    f"{path} may belong to another model, so it was renamed to {unverified_path}. If this model was moved "
+                    "here, rename it back."
+                )
             return
         elif not os.path.isdir(path) or not os.path.samefile(self._starting_weights_path, path):
             with tempfile.TemporaryDirectory(dir=save_path) as temporary_directory:

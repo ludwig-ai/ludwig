@@ -267,7 +267,56 @@ def test_warns_about_models_trained_with_a_start_token(
     config = json.loads((model_path / "model_hyperparameters.json").read_text())
     (model_path / "model_hyperparameters.json").write_text(json.dumps({**config, "ludwig_version": version}))
 
-    with caplog.at_level(logging.WARNING):
-        LudwigModel.load(str(model_path), backend={"type": "local"}, logging_level=logging.WARNING)
+    for _ in range(2):  # saving updates the Ludwig version of the model, but not what it learned
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            model = LudwigModel.load(str(model_path), backend={"type": "local"}, logging_level=logging.WARNING)
+        assert ("between each prompt and its response" in caplog.text) is is_warned
+        model_path = tmp_path / "saved_again"
+        model.save(str(model_path))
+        config = json.loads((model_path / "model_hyperparameters.json").read_text())
+        (model_path / "model_hyperparameters.json").write_text(json.dumps({**config, "ludwig_version": "0.18.3"}))
 
-    assert ("between each prompt and its response" in caplog.text) is is_warned
+
+@pytest.mark.parametrize("generation", [{}, {"num_beams": 3}, {"eos_token_id": 13}])
+def test_constrained_generation_returns_labels(tmp_path, base_model_path, generation):
+    """The untrained model would write anything else. One label contains another one, and both have several tokens."""
+    labels = ["b c", "a b c", "d"]
+    dataset = pd.DataFrame({"prompt": WORDS, "label": [labels[i % 3] for i in range(10)]})
+    config = {
+        "model_type": "llm",
+        "base_model": base_model_path,
+        "input_features": [{"name": "prompt", "type": "text"}],
+        "output_features": [
+            {
+                "name": "label",
+                "type": "category",
+                "preprocessing": {"fallback_label": "d"},
+                "decoder": {
+                    "type": "category_extractor",
+                    "constrain_to_vocabulary": True,
+                    "match": {label: {"type": "contains", "value": label} for label in labels},
+                },
+            }
+        ],
+        "generation": {"max_new_tokens": 5, "do_sample": False, **generation},
+        "backend": {"type": "local"},
+    }
+    model = LudwigModel(config, logging_level=logging.ERROR)
+    model.train(dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    llm, tokenizer = model.model, model.model.tokenizer
+    generated = []
+    original_generate = llm.model.generate
+
+    def generate(**kwargs):
+        outputs = original_generate(**kwargs)
+        new_ids = outputs.sequences[0, kwargs["input_ids"].shape[1] :]
+        generated.append(tokenizer.decode(new_ids, skip_special_tokens=False).split())
+        return outputs
+
+    llm.model.generate = generate
+    predictions, _ = model.predict(dataset)
+
+    stop_token = tokenizer.convert_ids_to_tokens(llm.stop_token_ids[0])
+    for tokens, prediction in zip(generated, predictions["label_predictions"], strict=True):
+        assert " ".join(tokens[: tokens.index(stop_token)]) == prediction

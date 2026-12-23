@@ -817,7 +817,9 @@ class GRPOTrainer(AlignmentTrainer):
         settings["temperature"] = settings.get("temperature") or 1.0
         generation_config = GenerationConfig(**get_effective_generation_settings(settings))
         generation_config.pad_token_id = llm.generation.pad_token_id
-        generation_config.eos_token_id = llm.generation.eos_token_id
+        # Training ends each response with the token of the tokenizer, whatever tokens the config stops at.
+        stop_token_ids = list(dict.fromkeys([*llm.stop_token_ids, tokenizer.eos_token_id]))
+        generation_config.eos_token_id = stop_token_ids
         if generation_config.temperature < 0.5 and not self._warned_low_temperature:
             # Ludwig's default generation temperature (0.1) suits inference, but GRPO learns from differences between
             # the completions of a group: near-greedy samples barely differ, so their rewards and advantages are ~0.
@@ -847,7 +849,7 @@ class GRPOTrainer(AlignmentTrainer):
                     # Normalize like generate_merged_ids treats targets, so the labels line up with the merged ids.
                     completions.append(
                         [
-                            remove_left_padding(self._strip_after_eos(tokens, llm.stop_token_ids), tokenizer)[0]
+                            remove_left_padding(self._strip_after_eos(tokens, stop_token_ids), tokenizer)[0]
                             for tokens in new_tokens
                         ]
                     )

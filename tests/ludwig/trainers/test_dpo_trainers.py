@@ -215,6 +215,9 @@ class TestGRPOCompletionHandling:
     def test_strip_after_eos_keeps_truncated_completion(self):
         assert torch.equal(GRPOTrainer._strip_after_eos(torch.tensor([5, 6, 7]), 2), torch.tensor([5, 6, 7]))
 
+    def test_strip_after_eos_accepts_several_tokens(self):
+        assert torch.equal(GRPOTrainer._strip_after_eos(torch.tensor([5, 2, 6, 13]), [13, 2]), torch.tensor([5]))
+
     def test_left_pad_handles_empty_completions(self):
         padded = GRPOTrainer._left_pad([torch.tensor([5, 6]), torch.tensor([], dtype=torch.int64)], pad_token_id=1)
         assert torch.equal(padded, torch.tensor([[5, 6], [1, 1]]))
