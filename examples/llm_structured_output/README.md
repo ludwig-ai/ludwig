@@ -67,5 +67,5 @@ Both configs use freely available models that fit on a free Colab GPU (T4, 16 GB
 
 ## Further reading
 
-- [Structured and Constrained LLM Output — Ludwig User Guide](../../docs/user_guide/llms/structured_output.md)
-- [Ludwig LLM configuration reference](../../docs/configuration/large_language_model.md)
+- [Structured and Constrained LLM Output — Ludwig User Guide](https://ludwig.ai/latest/user_guide/llms/structured_output/)
+- [Ludwig LLM configuration reference](https://ludwig.ai/latest/configuration/large_language_model/)
