@@ -38,6 +38,7 @@ from torch.utils.tensorboard import SummaryWriter
 from ludwig.constants import (
     ANOMALY,
     AUTO,
+    ENCODER_OUTPUT,
     LAST_HIDDEN,
     LOSS,
     MAX_CPU_BATCH_SIZE,
@@ -61,6 +62,7 @@ from ludwig.globals import (
 from ludwig.models.ecd import ECD
 from ludwig.models.llm import LLM
 from ludwig.models.predictor import Predictor
+from ludwig.modules.contrastive_alignment import ContrastiveAlignmentLoss
 from ludwig.modules.lr_scheduler import LRScheduler
 from ludwig.modules.metric_modules import get_improved_fn, get_initial_validation_value
 from ludwig.modules.metric_registry import get_metric_objective
@@ -83,6 +85,7 @@ from ludwig.utils.llm_utils import update_embedding_layer
 from ludwig.utils.metric_utils import get_metric_names, TrainerMetric
 from ludwig.utils.metrics_printed_table import print_metrics_table
 from ludwig.utils.misc_utils import set_random_seed
+from ludwig.utils.model_soup import greedy_soup, uniform_soup
 from ludwig.utils.model_utils import contains_nan_or_inf_tensors
 from ludwig.utils.output_feature_utils import get_output_feature_tensor
 from ludwig.utils.torch_utils import get_torch_device
@@ -1028,6 +1031,8 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         self.distributed.sync_optimizer(self.optimizer)
         self.scheduler.load_state_dict(self.distributed.broadcast_object(self.scheduler.state_dict()))
 
+        if progress_tracker.steps == 0:
+            self._align_encoders(training_set)
         self._initialize_anomaly_centers(training_set)
 
         # Set the batch size in case it was modified during auto-tuning
@@ -1215,28 +1220,13 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 checkpoint_manager.close()
 
         # Load the best weights from saved checkpoint, optionally applying model soup
+        soup_state_dict = self._get_model_soup(checkpoint_manager, validation_set)
         state_dict = None
         if self.distributed.is_coordinator():
             if not self.skip_save_model:
-                model_soup_strategy = getattr(self.config, "model_soup", None)
-                if model_soup_strategy and checkpoint_manager.top_k_entries:
-                    from ludwig.utils.model_soup import uniform_soup
-
-                    top_k_sds = checkpoint_manager.get_top_k_state_dicts(self.return_device)
-                    if len(top_k_sds) > 1:
-                        if model_soup_strategy == "uniform":
-                            logger.info(f"Applying uniform model soup with {len(top_k_sds)} checkpoints")
-                            state_dict = uniform_soup(top_k_sds)
-                        elif model_soup_strategy == "greedy":
-                            logger.info(f"Applying greedy model soup with {len(top_k_sds)} checkpoints")
-                            # For greedy soup we'd need eval_fn — fall back to uniform for now
-                            state_dict = uniform_soup(top_k_sds)
-                        else:
-                            state_dict = checkpoint_manager.get_best_checkpoint_state_for_inference(self.return_device)
-                    else:
-                        state_dict = checkpoint_manager.get_best_checkpoint_state_for_inference(self.return_device)
-                else:
-                    state_dict = checkpoint_manager.get_best_checkpoint_state_for_inference(self.return_device)
+                state_dict = soup_state_dict or checkpoint_manager.get_best_checkpoint_state_for_inference(
+                    self.return_device
+                )
                 if not state_dict:
                     error_message = "Training ran into an error. No checkpoint was saved."
                     if has_nan_or_inf_tensors:
@@ -1509,6 +1499,99 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 return True
             return False
 
+    def _get_model_soup(self, checkpoint_manager: CheckpointManager, validation_set) -> dict | None:
+        """Returns the averaged weights of the best checkpoints, or None if there are not at least two of them."""
+        strategy = getattr(self.config, "model_soup", None)
+        if not strategy or self.skip_save_model or len(checkpoint_manager.top_k_entries) < 2:
+            return None
+        state_dicts = checkpoint_manager.get_top_k_state_dicts(self.return_device) if self.is_coordinator() else None
+        if strategy == "uniform":
+            return uniform_soup(state_dicts) if state_dicts else None
+
+        # All workers have to take part in the evaluations, but only the coordinator may have the files.
+        state_dicts = self.distributed.broadcast_object(state_dicts)
+        if not state_dicts:
+            return None
+        predictor = Predictor(
+            self.dist_model,
+            batch_size=self.eval_batch_size,
+            distributed=self.distributed,
+            report_tqdm_to_ray=self.report_tqdm_to_ray,
+            model=self.model,
+        )
+
+        def evaluate() -> float:
+            metrics, _ = predictor.batch_evaluation(validation_set, dataset_name="model soup")
+            return metrics[self.validation_field][self.validation_metric]
+
+        return greedy_soup(state_dicts, self.model, evaluate, get_metric_objective(self.validation_metric) == MINIMIZE)
+
+    def _align_encoders(self, training_set) -> None:
+        """Trains the encoders to give the features of the same example similar embeddings, before the main training.
+
+        It is the contrastive loss of CLIP between all pairs of input features. The projections into the shared space are
+        only used here.
+        """
+        num_epochs = self.config.contrastive_pretrain_epochs
+        if num_epochs == 0:
+            return
+        parameters = [p for p in self.model.input_features.parameters() if p.requires_grad]
+        if not parameters:
+            logger.warning("`contrastive_pretrain_epochs` has no effect, because no encoder has trainable parameters.")
+            return
+
+        # The prefix avoids conflicts of feature names with the attributes of modules.
+        alignment_loss = ContrastiveAlignmentLoss(
+            {f"input_{name}": feature.output_shape[-1] for name, feature in self.model.input_features.items()},
+            projection_dim=self.config.contrastive_pretrain_projection_dim,
+            temperature=self.config.contrastive_pretrain_temperature,
+            learnable_temperature=self.config.contrastive_pretrain_learnable_temperature,
+        ).to(self.device)
+        for parameter in alignment_loss.parameters():
+            self.distributed.broadcast(parameter.data)
+        parameters += alignment_loss.parameters()
+        optimizer = torch.optim.Adam(parameters, lr=self.base_learning_rate)
+
+        was_training = self.model.training
+        self.model.train()
+        with training_set.initialize_batcher(
+            batch_size=self.batch_size,
+            should_shuffle=self.should_shuffle,
+            random_seed=self.random_seed,
+            distributed=self.distributed,
+            ignore_last=True,
+            augmentation_pipeline=self.model.get_augmentation_pipelines(),
+        ) as batcher:
+            for epoch in range(num_epochs):
+                batcher.set_epoch(epoch, self.batch_size)
+                losses = []
+                while not batcher.last_batch():
+                    inputs, _ = self._batch_to_tensors(batcher.next_batch())
+                    embeddings = {}
+                    for name, encoder_outputs in self.model.encode(inputs).items():
+                        embedding = encoder_outputs[ENCODER_OUTPUT]
+                        # Embeddings of sequences are averaged.
+                        embeddings[f"input_{name}"] = (
+                            embedding.flatten(1, -2).mean(1) if embedding.dim() > 2 else embedding
+                        )
+                    loss = alignment_loss(embeddings)
+                    optimizer.zero_grad()
+                    loss.backward()
+                    if self.distributed.size() > 1:
+                        # The encoders run without the wrapper of the model that averages the gradients.
+                        for parameter in parameters:
+                            if parameter.grad is not None:
+                                parameter.grad = self.distributed.allreduce(parameter.grad) / self.distributed.size()
+                    optimizer.step()
+                    losses.append(loss.detach())
+                if losses and self.is_coordinator():
+                    logger.info(
+                        f"Contrastive pre-alignment, epoch {epoch + 1} of {num_epochs}: "
+                        f"loss {torch.stack(losses).mean().item():.4f}"
+                    )
+        self.model.zero_grad()
+        self.model.train(was_training)
+
     def _initialize_anomaly_centers(self, training_set) -> None:
         """Sets the center of each anomaly output feature that has none yet to the mean of its decoder inputs."""
         features = [
@@ -1705,10 +1788,10 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 checkpoint_manager.save_best(progress_tracker.steps)
                 self.callback(lambda c: c.on_save_best_checkpoint(self, progress_tracker, save_path))
 
-                # Save top-K checkpoint for model soup
-                if checkpoint_manager.top_k > 0 and not is_undefined:
-                    is_minimize = get_metric_objective(validation_metric) == MINIMIZE
-                    checkpoint_manager.save_top_k(progress_tracker.steps, eval_metric_value, is_minimize)
+        # Models that are not better than the best one can still be among the best ones, which the model soup averages.
+        if not skip_save_model and checkpoint_manager.top_k > 0 and not is_undefined:
+            is_minimize = get_metric_objective(validation_metric) == MINIMIZE
+            checkpoint_manager.save_top_k(progress_tracker.steps, eval_metric_value, is_minimize)
 
         last_improvement_in_steps = progress_tracker.steps - progress_tracker.best_eval_metric_steps
         progress_tracker.last_improvement_steps = last_improvement_in_steps

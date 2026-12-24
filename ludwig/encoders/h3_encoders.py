@@ -380,6 +380,10 @@ class H3RNN(Encoder):
             bidirectional=bidirectional,
             use_bias=use_bias,
             dropout=recurrent_dropout,
+            activation=activation,
+            recurrent_activation=recurrent_activation,
+            unit_forget_bias=unit_forget_bias,
+            recurrent_initializer=recurrent_initializer,
         )
 
     def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:

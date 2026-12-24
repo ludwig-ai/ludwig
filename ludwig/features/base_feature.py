@@ -14,6 +14,7 @@
 # ==============================================================================
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +22,7 @@ import torch
 from torch import Tensor
 
 from ludwig.constants import (
+    DROPOUT_SAMPLES,
     ENCODER_OUTPUT_STATE,
     HIDDEN,
     LENGTHS,
@@ -170,6 +172,31 @@ class PredictModule(torch.nn.Module):
         self.predictions_key = PREDICTIONS
         self.probabilities_key = PROBABILITIES
         self.logits_key = LOGITS
+
+    def average_dropout_samples(
+        self,
+        outputs: dict[str, torch.Tensor],
+        feature_name: str,
+        get_probabilities: Callable[[torch.Tensor], torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """Returns the mean and variance of the probabilities over the passes of Monte Carlo dropout.
+
+        Args:
+            outputs: The outputs of the model.
+            feature_name: The name of the output feature.
+            get_probabilities: Converts the logits of a pass to probabilities.
+
+        Returns:
+            Two tensors with the shape of the probabilities, or None if the model did not sample any passes.
+
+        Example:
+            >>> mean, variance = module.average_dropout_samples(outputs, "label", torch.sigmoid)
+        """
+        samples = outputs.get(output_feature_utils.get_feature_concat_name(feature_name, DROPOUT_SAMPLES))
+        if samples is None:
+            return None
+        probabilities = torch.stack([get_probabilities(logits) for logits in samples.unbind(1)])
+        return probabilities.mean(dim=0), probabilities.var(dim=0, correction=0)
 
 
 class BaseFeature:
@@ -354,6 +381,7 @@ class OutputFeature(BaseFeature, LudwigModule, ABC):
             default_activation=feature.decoder.fc_activation,
             default_dropout=feature.decoder.fc_dropout,
         )
+        self.mc_dropout_samples = getattr(feature.decoder, "mc_dropout_samples", 0)
         self._calibration_module = self.create_calibration_module(feature)
         self._prediction_module = NonPropertyModuleWrapper(self.create_predict_module())
 
@@ -428,6 +456,16 @@ class OutputFeature(BaseFeature, LudwigModule, ABC):
     def create_calibration_module(self, feature: BaseOutputFeatureConfig) -> CalibrationModule:
         """Creates and returns a CalibrationModule that converts logits to a probability distribution."""
         return None
+
+    @staticmethod
+    def is_calibration_enabled(feature: BaseOutputFeatureConfig) -> bool:
+        """Returns whether the config asks for calibrated probabilities, in the output feature or in its decoder.
+
+        Example:
+            >>> OutputFeature.is_calibration_enabled(config.output_features[0])
+            False
+        """
+        return bool(getattr(feature, "calibration", False) or getattr(feature.decoder, "calibration", None))
 
     def get_metric_function(self, metric_name: str) -> LudwigMetric:
         """Returns the metric that is reported under a name.

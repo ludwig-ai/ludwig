@@ -81,3 +81,10 @@ def test_ordinal_temperature_scaling():
     assert module.temperature.item() == pytest.approx(3, rel=0.1)
     assert result.after_calibration_nll < result.before_calibration_nll
     assert torch.allclose(module((logits * 3).to(module.device)).cpu(), probabilities, atol=0.05)
+
+
+def test_calibration_parameters_are_saved_with_models_on_a_gpu(monkeypatch):
+    """A parameter that was moved to the GPU after its creation was not registered."""
+    monkeypatch.setattr(torch.Tensor, "to", lambda tensor, *args, **kwargs: tensor.data.clone())
+    assert set(calibration.TemperatureScaling().state_dict()) == {"temperature"}
+    assert set(calibration.MatrixScaling().state_dict()) == {"w", "b"}

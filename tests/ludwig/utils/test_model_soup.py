@@ -2,7 +2,7 @@
 
 import torch
 
-from ludwig.utils.model_soup import uniform_soup
+from ludwig.utils.model_soup import greedy_soup, uniform_soup
 
 
 class TestUniformSoup:
@@ -40,3 +40,11 @@ class TestUniformSoup:
         assert torch.allclose(avg["a"], torch.ones(3) * 2)
         assert torch.allclose(avg["b"], torch.ones(2))
         assert torch.allclose(avg["c"], torch.tensor([15.0]))
+
+
+def test_greedy_soup_only_adds_checkpoints_that_help():
+    """The best weight is 2, which is the mean of the first and the third checkpoint."""
+    model = torch.nn.Linear(1, 1, bias=False)
+    state_dicts = [{"weight": torch.tensor([[value]])} for value in (1.0, -5.0, 3.0)]
+    soup = greedy_soup(state_dicts, model, lambda: abs(model.weight.item() - 2), is_minimize=True)
+    assert soup["weight"].item() == 2

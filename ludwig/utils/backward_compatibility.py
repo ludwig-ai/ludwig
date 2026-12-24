@@ -997,3 +997,26 @@ def _remove_options_that_losses_ignored(config: ModelConfigDict) -> ModelConfigD
         if loss.get("robust_lambda", 0) > 1:
             loss["robust_lambda"] = 1  # larger values are no longer valid
     return config
+
+
+@register_config_transformation("0.18.4")
+def _remove_bin_edges_of_encoders(config: ModelConfigDict) -> ModelConfigDict:
+    """Removes internal fields of the `ple` and `bins` encoders, which were renamed and never had a value."""
+    defaults = [section for section in (config.get(DEFAULTS) or {}).values() if isinstance(section, dict)]
+    for section in [*config.get(INPUT_FEATURES, []), *defaults]:
+        encoder = section.get(ENCODER) or {}
+        encoder.pop("ple_bin_edges", None)
+        encoder.pop("bins_bin_edges", None)
+    return config
+
+
+@register_config_transformation("0.18.4")
+def _remove_ignored_calibration_of_decoders(config: ModelConfigDict) -> ModelConfigDict:
+    """Keeps saved models without calibration as they are, whose decoder asked for it.
+
+    Earlier versions only used `calibration` of the output feature, so there is no temperature in the saved weights.
+    """
+    if _is_saved_before(config, "0.18.4"):
+        for feature in config.get(OUTPUT_FEATURES, []):
+            (feature.get(DECODER) or {}).pop("calibration", None)
+    return config

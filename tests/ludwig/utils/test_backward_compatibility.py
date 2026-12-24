@@ -27,6 +27,8 @@ from ludwig.schema.model_config import ModelConfig
 from ludwig.schema.trainer import ECDTrainerConfig
 from ludwig.utils.backward_compatibility import (
     _keep_encoder_of_sequence_combiner,
+    _remove_bin_edges_of_encoders,
+    _remove_ignored_calibration_of_decoders,
     _remove_options_that_losses_ignored,
     _remove_packing_of_inference_only_trainer,
     _remove_parameters_that_encoders_ignored,
@@ -961,3 +963,25 @@ def test_transformation_of_nested_section():
     )
     upgraded_config = registry.update_config({"defaults": {"text": {}, "number": {}}}, "0.1", "0.2")
     assert upgraded_config["defaults"] == {"text": {"is_upgraded": True}, "number": {}}
+
+
+def test_calibration_that_was_ignored_is_removed_from_saved_models():
+    def upgrade(**version):
+        decoder = {"type": "classifier", "calibration": "temperature_scaling"}
+        config = {"output_features": [{"name": "label", "type": "category", "decoder": decoder}], **version}
+        return _remove_ignored_calibration_of_decoders(config)["output_features"][0]["decoder"]
+
+    assert "calibration" not in upgrade(ludwig_version="0.18.3")
+    assert "calibration" in upgrade(ludwig_version="0.18.4")
+    assert "calibration" in upgrade()
+
+
+def test_renamed_bin_edges_are_removed():
+    config = {
+        "input_features": [{"name": "x", "type": "number", "encoder": {"type": "ple", "ple_bin_edges": None}}],
+        "defaults": {"number": {"encoder": {"type": "bins", "bins_bin_edges": None}}},
+    }
+    assert _remove_bin_edges_of_encoders(config) == {
+        "input_features": [{"name": "x", "type": "number", "encoder": {"type": "ple"}}],
+        "defaults": {"number": {"encoder": {"type": "bins"}}},
+    }

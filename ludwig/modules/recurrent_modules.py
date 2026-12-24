@@ -29,6 +29,15 @@ rnn_layers_registry = {
 }
 
 
+# Options of the recurrent layers of early versions of Ludwig, with their defaults. Those of PyTorch do not have them.
+UNSUPPORTED_OPTIONS = {
+    "activation": "tanh",
+    "recurrent_activation": "sigmoid",
+    "unit_forget_bias": True,
+    "recurrent_initializer": "orthogonal",
+}
+
+
 class RecurrentStack(LudwigModule):
     def __init__(
         self,
@@ -43,6 +52,11 @@ class RecurrentStack(LudwigModule):
         **kwargs,
     ):
         super().__init__()
+        for name, default in UNSUPPORTED_OPTIONS.items():
+            if kwargs.get(name, default) != default:
+                logger.warning(
+                    f"`{name}: {kwargs[name]}` has no effect, because the recurrent layers of PyTorch do not support it."
+                )
         self.supports_masking = True
         self.input_size = input_size  # api doc: H_in
         self.hidden_size = hidden_size  # api doc: H_out

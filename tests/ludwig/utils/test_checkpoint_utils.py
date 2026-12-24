@@ -1,7 +1,7 @@
 import torch
 
 from ludwig.distributed.base import LocalStrategy
-from ludwig.utils.checkpoint_utils import MultiNodeCheckpoint
+from ludwig.utils.checkpoint_utils import CheckpointManager, MultiNodeCheckpoint
 
 
 class QuantizedLinear(torch.nn.Linear):
@@ -32,3 +32,13 @@ def test_checkpoint_with_frozen_quantized_weights_can_be_loaded(tmp_path):
     assert set(checkpoint.get_state_for_inference(save_path)) == {"adapter.weight", "adapter.bias"}
     assert MultiNodeCheckpoint(LocalStrategy(), resumed).load(save_path)
     assert torch.equal(resumed["adapter"].weight, trained["adapter"].weight)
+
+
+def test_best_checkpoints_are_kept_for_model_soup(tmp_path):
+    """They are the best of all evaluations, not only of those that improved the best model."""
+    checkpoint = MultiNodeCheckpoint(LocalStrategy(), torch.nn.Linear(1, 1))
+    manager = CheckpointManager(checkpoint, str(tmp_path), device=torch.device("cpu"), top_k=2)
+    for step, loss in enumerate([0.5, 0.1, 0.3, 0.4]):
+        manager.save_top_k(step, loss, is_minimize=True)
+    assert [value for value, _ in manager.top_k_entries] == [0.1, 0.3]
+    assert len(manager.get_top_k_state_dicts(torch.device("cpu"))) == 2

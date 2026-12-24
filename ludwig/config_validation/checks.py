@@ -818,3 +818,25 @@ def check_grpo_requires_reward_function(config: "ModelConfig") -> None:
         raise ConfigValidationError(
             f"`trainer.grpo_reward_function` must look like `package.module:function`, got `{reward_function}`."
         )
+
+
+@register_config_check
+def check_contrastive_pretraining(config: "ModelConfig") -> None:
+    """Contrastive pre-alignment compares the encoders of input features, which only ECD models have."""
+    if not getattr(config.trainer, "contrastive_pretrain_epochs", 0):
+        return
+    if config.model_type != MODEL_ECD:
+        raise ConfigValidationError(
+            f"`trainer.contrastive_pretrain_epochs` requires `model_type: {MODEL_ECD}`, found `{config.model_type}`."
+        )
+    if len(config.input_features) < 2:
+        raise ConfigValidationError(
+            "`trainer.contrastive_pretrain_epochs` aligns the encoders of different input features, so it requires at "
+            f"least 2 of them, found {len(config.input_features)}."
+        )
+    strategy = (config.backend or {}).get("trainer", {}).get("strategy") if isinstance(config.backend, dict) else None
+    strategy_type = strategy.get("type") if isinstance(strategy, dict) else strategy
+    if strategy_type in ("fsdp", "deepspeed"):
+        raise ConfigValidationError(
+            f"`trainer.contrastive_pretrain_epochs` does not support the `{strategy_type}` strategy. Use `ddp`."
+        )

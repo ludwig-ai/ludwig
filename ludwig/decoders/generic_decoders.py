@@ -296,9 +296,9 @@ class MLPClassifier(Decoder):
       See: Guo et al., "On Calibration of Modern Neural Networks", ICML 2017.
 
     * **MC Dropout uncertainty** (``mc_dropout_samples > 0``):
-      At inference time the decoder is run ``mc_dropout_samples`` times with dropout layers kept
-      in training mode.  The mean of the resulting probability distributions is returned as the
-      prediction, and the per-class variance is reported as an ``uncertainty`` tensor.
+      At inference time the model runs the combiner and the decoder ``mc_dropout_samples`` times with
+      dropout.  The mean of the resulting probabilities is returned, and their variance is reported
+      as ``uncertainty``.  See ``ECD._add_dropout_samples``.
       See: Gal & Ghahramani, "Dropout as a Bayesian Approximation: Representing Model
       Uncertainty in Deep Learning", ICML 2016.
     """
@@ -314,7 +314,6 @@ class MLPClassifier(Decoder):
         use_bias: bool = True,
         weights_initializer: str = "xavier_uniform",
         bias_initializer: str = "zeros",
-        mc_dropout_samples: int = 0,
         decoder_config=None,
         **kwargs,
     ):
@@ -326,7 +325,6 @@ class MLPClassifier(Decoder):
         # For binary features num_classes is not set by the caller; default to 1 (single logit).
         effective_num_classes = num_classes if num_classes is not None else 1
         self.num_classes = effective_num_classes
-        self.mc_dropout_samples = mc_dropout_samples
         self._input_size = input_size
 
         # Build hidden FC layers.  FCLayer is imported here to avoid circular imports at
@@ -393,48 +391,5 @@ class MLPClassifier(Decoder):
 
         Returns logits of shape ``[batch, num_classes]`` for category features,
         or ``[batch]`` for binary features.
-        MC Dropout inference is available via :meth:`mc_forward`.
         """
         return self._single_forward(inputs)
-
-    def mc_forward(self, inputs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """MC Dropout inference: run ``mc_dropout_samples`` stochastic passes.
-
-        Keeps dropout layers in training mode so each pass samples a different sub-network,
-        then averages the resulting probability distributions.
-
-        For category features returns (mean_probs [batch, num_classes], variance [batch, num_classes]).
-        For binary features returns (mean_probs [batch, 2], variance [batch, 2]).
-
-        Args:
-            inputs: Float tensor of shape ``[batch, input_size]``.
-
-        Returns:
-            mean_probs: Averaged softmax/sigmoid probabilities over MC samples.
-            uncertainty: Per-class variance across MC samples.
-
-        References:
-            Gal & Ghahramani, "Dropout as a Bayesian Approximation: Representing Model
-            Uncertainty in Deep Learning", ICML 2016.
-        """
-        was_training = self.training
-        # Enable dropout (train mode) while keeping BN in eval mode if present.
-        self.train()
-        with torch.no_grad():
-            probs_list = []
-            for _ in range(self.mc_dropout_samples):
-                logits = self._single_forward(inputs)
-                if self.num_classes == 1:
-                    # Binary: convert scalar logit to 2-class probability pair for consistent output.
-                    pos_prob = torch.sigmoid(logits)
-                    probs = torch.stack([1 - pos_prob, pos_prob], dim=-1)
-                else:
-                    probs = torch.softmax(logits, dim=-1)
-                probs_list.append(probs)
-        if not was_training:
-            self.eval()
-        # Stack to [num_samples, batch, 2_or_num_classes]
-        probs_stack = torch.stack(probs_list, dim=0)
-        mean_probs = probs_stack.mean(dim=0)
-        uncertainty = probs_stack.var(dim=0)
-        return mean_probs, uncertainty
