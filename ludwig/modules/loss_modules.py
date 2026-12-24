@@ -158,6 +158,7 @@ class BWCEWLoss(nn.Module, LogitsInputsMixin):
         # confidence penalty
         if self.confidence_penalty > 0:
             probabilities = torch.sigmoid(preds)
+            probabilities = torch.stack([1 - probabilities, probabilities], dim=-1)
             mean_penalty = utils.mean_confidence_penalty(probabilities, 2)
             train_mean_loss += self.confidence_penalty * mean_penalty
 
