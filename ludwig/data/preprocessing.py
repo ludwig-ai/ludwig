@@ -14,6 +14,7 @@
 # limitations under the License.
 # ==============================================================================
 import contextlib
+import json
 import logging
 import warnings
 from collections.abc import Callable
@@ -1378,6 +1379,22 @@ def load_hdf5(hdf5_file_path, preprocessing_params, backend, split_data=True, sh
     return training_set, test_set, validation_set
 
 
+def _has_same_feature_metadata(
+    features: list[FeatureConfigDict], metadata: TrainingSetMetadataDict, cached_metadata: TrainingSetMetadataDict
+) -> bool:
+    """Whether a cached dataset was preprocessed with the given metadata, as far as that covers the features."""
+
+    def normalize(feature_metadata: dict) -> str:
+        # The cached metadata has been through JSON, which changes the types of keys and numbers.
+        return json.dumps(json.loads(json.dumps(feature_metadata, cls=data_utils.NumpyEncoder)), sort_keys=True)
+
+    return all(
+        normalize(metadata[feature[NAME]]) == normalize(cached_metadata.get(feature[NAME]))
+        for feature in features
+        if feature[NAME] in metadata
+    )
+
+
 def load_metadata(metadata_file_path: str) -> TrainingSetMetadataDict:
     logger.info(f"Loading metadata from: {metadata_file_path}")
     training_set_metadata = data_utils.load_json(metadata_file_path)
@@ -1468,7 +1485,11 @@ def preprocess_for_training(
                 cache_results = cache.get()
                 if cache_results is not None:
                     valid, *cache_values = cache_results
-                    if valid:
+                    # The checksum does not cover the metadata of a trained model, which its weights depend on.
+                    has_other_metadata = not _has_same_feature_metadata(
+                        features, training_set_metadata, cache_values[0]
+                    )
+                    if valid and not has_other_metadata:
                         logger.info(_get_cache_hit_message(cache))
                         training_set_metadata, training_set, test_set, validation_set = cache_values
                         config_dict["data_cache_fp"] = training_set
@@ -1476,9 +1497,10 @@ def preprocess_for_training(
                         cached = True
                         dataset = None
                     else:
+                        reason = "it was preprocessed with other metadata" if valid else "checksums don't match"
                         logger.info(
                             "Found cached dataset and meta.json with the same filename "
-                            "of the dataset, but checksums don't match, "
+                            f"of the dataset, but {reason}, "
                             "if saving of processed input is not skipped "
                             "they will be overridden"
                         )
@@ -1511,6 +1533,9 @@ def preprocess_for_training(
                 )
                 training_set, test_set, validation_set, training_set_metadata = processed
         else:
+            # The metadata of a trained model has the paths of its own cached dataset, which can be another one, or gone.
+            cache_paths = {DATA_TRAIN_HDF5_FP, DATA_TRAIN_PARQUET_FP, DATA_VALIDATION_PARQUET_FP, DATA_TEST_PARQUET_FP}
+            training_set_metadata = {k: v for k, v in training_set_metadata.items() if k not in cache_paths}
             processed = data_format_processor.preprocess_for_training(
                 config_dict,
                 features,

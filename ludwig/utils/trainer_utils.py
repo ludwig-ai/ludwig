@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 import time
 from collections import defaultdict
@@ -277,9 +278,19 @@ class ProgressTracker:
         return min(self.steps / self.total_steps, 1.0)
 
     def save(self, filepath):
+        """Save the progress, so that an interruption leaves either the previous file or the new one.
+
+        Args:
+            filepath: Path of the JSON file.
+
+        Example:
+            >>> progress_tracker.save("model/training_progress.json")  # doctest: +SKIP
+        """
         _EPHEMERAL = {"steps_per_epoch", "total_steps", "training_start_time"}
         # sort_keys=False to ensure that token usage dictionaries (keyed by integers) are encodable.
-        save_json(filepath, {k: v for k, v in self.__dict__.items() if k not in _EPHEMERAL})
+        temporary_path = f"{filepath}.tmp"
+        save_json(temporary_path, {k: v for k, v in self.__dict__.items() if k not in _EPHEMERAL})
+        os.replace(temporary_path, filepath)
 
     @staticmethod
     def load(progress_tracking_dict: dict):

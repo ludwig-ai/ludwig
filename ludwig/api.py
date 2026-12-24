@@ -355,6 +355,11 @@ class LudwigModel:
                 saved_config_path = os.path.join(model_resume_path, MODEL_FILE_NAME, MODEL_HYPERPARAMETERS_FILE_NAME)
                 if path_exists(saved_config_path):
                     response_start_token_version = _get_response_start_token_version(load_json(saved_config_path))
+                # The weights belong to the vocabularies and statistics of the original training. They can differ from
+                # those of the dataset, if the file changed or the run started from another model.
+                saved_metadata_path = os.path.join(model_resume_path, MODEL_FILE_NAME, TRAIN_SET_METADATA_FILE_NAME)
+                if not training_set_metadata and path_exists(saved_metadata_path):
+                    training_set_metadata = load_metadata(saved_metadata_path)
                 if self.backend.is_coordinator():
                     logger.info(f"Model resume path '{model_resume_path}' exists, trying to resume training.")
             else:
