@@ -93,10 +93,9 @@ class AccelerateStrategy(DistributedStrategy):
         return self._prepared_model, self._prepared_optimizer
 
     def to_device(self, model, device=None):
-        # Accelerate handles device placement via prepare()
-        if device is not None:
-            return model.to_device(device)
-        return model.to_device(self.accelerator.device)
+        # With several workers, prepare() wraps the model in a module without the methods of Ludwig models.
+        self.accelerator.unwrap_model(model).to_device(device if device is not None else self.accelerator.device)
+        return model
 
     def backward(self, loss: torch.Tensor, model: Module):
         self.accelerator.backward(loss)
