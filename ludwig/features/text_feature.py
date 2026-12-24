@@ -257,8 +257,9 @@ class TextFeatureMixin(FeaturePreprocessingMixin):
 class TextInputFeature(TextFeatureMixin, SequenceInputFeature):
     def __init__(self, input_feature_config: TextInputFeatureConfig, encoder_obj=None, **kwargs):
         super().__init__(input_feature_config, encoder_obj=encoder_obj, **kwargs)
-        # Pretrained tokenizers have their own padding id.
-        pad_idx = input_feature_config.encoder.pad_idx
+        # Pretrained tokenizers have their own padding id. The passthrough encoder of LLMs has none, they mask the
+        # tokens themselves.
+        pad_idx = getattr(input_feature_config.encoder, "pad_idx", None)
         self.pad_idx = SpecialSymbol.PADDING.value if pad_idx is None else pad_idx
 
     def forward(self, inputs, mask=None):
