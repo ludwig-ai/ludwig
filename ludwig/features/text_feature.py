@@ -42,7 +42,11 @@ from ludwig.constants import (
     TEXT,
 )
 from ludwig.features.base_feature import BasePreprocessingModule, FeaturePreprocessingMixin, OutputFeature
-from ludwig.features.feature_utils import compute_sequence_probability, compute_token_probabilities
+from ludwig.features.feature_utils import (
+    check_class_similarities,
+    compute_sequence_probability,
+    compute_token_probabilities,
+)
 from ludwig.features.sequence_feature import (
     _SequencePostprocessing,
     _SequencePreprocessing,
@@ -52,7 +56,6 @@ from ludwig.features.sequence_feature import (
 from ludwig.modules.metric_registry import get_metric_tensor_input
 from ludwig.schema.features.text_feature import TextInputFeatureConfig, TextOutputFeatureConfig
 from ludwig.types import FeatureMetadataDict, ModelConfigDict, PreprocessingConfigDict, TrainingSetMetadataDict
-from ludwig.utils.math_utils import softmax
 from ludwig.utils.strings_utils import (
     build_sequence_matrix,
     create_vocabulary,
@@ -414,19 +417,7 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
                 class_weights_list = [class_weights[s] for s in idx2str]
                 feature_config.loss.class_weights = class_weights_list
 
-        if getattr(feature_config.loss, "class_similarities_temperature", 0) > 0:
-            if feature_config.class_similarities:
-                distances = feature_config.class_similarities
-                temperature = feature_config.loss.class_similarities_temperature
-                for i in range(len(distances)):
-                    distances[i, :] = softmax(distances[i, :], temperature=temperature)
-                feature_config.loss.class_similarities = distances
-            else:
-                raise ValueError(
-                    "class_similarities_temperature > 0,"
-                    "but no class similarities are provided "
-                    f"for feature {feature_config.column}"
-                )
+        check_class_similarities(feature_config.loss, feature_config.decoder.vocab_size, feature_config.column)
 
     @staticmethod
     def calculate_overall_stats(

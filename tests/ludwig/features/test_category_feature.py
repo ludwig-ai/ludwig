@@ -6,13 +6,16 @@ import torch
 
 from ludwig.backend import LOCAL_BACKEND
 from ludwig.constants import CORN, ENCODER, ENCODER_OUTPUT, LOGITS, PREDICTIONS, PROBABILITIES, TYPE
+from ludwig.error import InputDataError
 from ludwig.features.category_feature import (
     _CategoryPredict,
     _CategoryPreprocessing,
     CategoryFeatureMixin,
     CategoryInputFeature,
+    order_classes,
 )
-from ludwig.schema.features.category_feature import ECDCategoryInputFeatureConfig
+from ludwig.schema.features.category_feature import ECDCategoryInputFeatureConfig, ECDCategoryOutputFeatureConfig
+from ludwig.schema.features.preprocessing.category import CategoryOutputPreprocessingConfig
 from ludwig.schema.utils import load_config_with_kwargs
 from ludwig.utils.misc_utils import merge_dict
 from ludwig.utils.strings_utils import UNKNOWN_SYMBOL
@@ -129,3 +132,37 @@ def test_corn_predictions_ignore_the_untrained_logit(last_logit: float):
         [0.1, 0.09, 0.081, 0.729],
     ]
     assert torch.allclose(outputs[PROBABILITIES], torch.tensor(expected))
+
+
+@pytest.mark.parametrize(
+    "class_order, classes, expected",
+    [
+        ("frequency", ["10", "9", "2"], ["10", "9", "2"]),
+        ("value", [UNKNOWN_SYMBOL, "10", "9", "-2.5"], [UNKNOWN_SYMBOL, "-2.5", "9", "10"]),
+        ("value", ["mid", "low", "high"], ["high", "low", "mid"]),
+        (["low", "mid", "high", "extreme"], ["mid", "low", "high"], ["low", "mid", "high", "extreme"]),
+    ],
+)
+def test_order_of_classes(class_order, classes, expected):
+    assert order_classes(classes, class_order, "level") == expected
+
+
+def test_order_of_classes_has_to_be_complete():
+    with pytest.raises(InputDataError, match="lacks these classes of the dataset: .'high'."):
+        order_classes(["low", "high"], ["low", "mid"], "level")
+
+
+@pytest.mark.parametrize(
+    "loss, class_order, expected",
+    [("softmax_cross_entropy", None, None), ("corn", None, "value"), ("corn", [1, 2], ["1", "2"])],
+)
+def test_corn_loss_needs_ordered_classes(loss, class_order, expected):
+    config = {"name": "level", "type": "category", "loss": {"type": loss}}
+    config["preprocessing"] = {"class_order": class_order}
+    assert ECDCategoryOutputFeatureConfig.model_validate(config).preprocessing.class_order == expected
+
+
+@pytest.mark.parametrize("class_order", ["size", ["a", "a"]])
+def test_invalid_class_order(class_order):
+    with pytest.raises(ValueError, match="class_order"):
+        CategoryOutputPreprocessingConfig(class_order=class_order)

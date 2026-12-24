@@ -83,8 +83,35 @@ def test_loss(dataset, tmp_path, feature_type, loss_type):
     output_feature = {"name": feature_type, "type": feature_type, "loss": {"type": loss_type}}
     predictions = _check_model(dataset, tmp_path, {"name": "x", "type": "number"}, output_feature)
 
-    if feature_type == "category" and loss_type != "corn":
+    if feature_type == "category":
         assert np.stack(predictions["category_probabilities"]).sum(axis=1) == pytest.approx(1, abs=1e-4)
+
+
+@pytest.mark.parametrize("class_order", [None, ["low", "mid", "high", "extreme"]])
+@pytest.mark.parametrize("calibration", [False, True])
+def test_ordered_classes(tmp_path, class_order, calibration):
+    """The corn loss learns the order of the classes, which is not the one of their frequencies."""
+    x = np.random.default_rng(0).uniform(-1, 1, 600)
+    levels = np.digitize(x, [-0.8, -0.2, 0.7])  # the most frequent class is not the first one
+    names = np.array(class_order or ["1", "2", "3", "10"])
+    dataset = pd.DataFrame({"x": x, "level": names[levels]})
+    output_feature = {"name": "level", "type": "category", "loss": {"type": "corn"}, "calibration": calibration}
+    if class_order:
+        output_feature["preprocessing"] = {"class_order": class_order}
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "combiner": {"type": "concat", "num_fc_layers": 1, "output_size": 32},
+        "output_features": [output_feature],
+        "trainer": {"epochs": 40, "batch_size": 32, "learning_rate": 0.02},
+    }
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    model.train(dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    assert model.training_set_metadata["level"]["idx2str"] == list(names)
+    metrics, predictions, _ = model.evaluate(dataset, collect_predictions=True)
+    assert metrics["level"]["accuracy"] > 0.85
+    assert metrics["level"]["hits_at_k"] > 0.95
+    probabilities = np.stack(predictions["level_probabilities"])
+    assert probabilities.sum(axis=1) == pytest.approx(1, abs=1e-4)
 
 
 @pytest.mark.parametrize("loss_type", ["softmax_cross_entropy", "focal", "dice", "lovasz_softmax"])

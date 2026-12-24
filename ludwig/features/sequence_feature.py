@@ -17,7 +17,6 @@
 import logging
 from functools import partial
 
-import numpy as np
 import torch
 
 from ludwig.constants import (
@@ -39,7 +38,11 @@ from ludwig.features.base_feature import (
     OutputFeature,
     PredictModule,
 )
-from ludwig.features.feature_utils import compute_sequence_probability, compute_token_probabilities
+from ludwig.features.feature_utils import (
+    check_class_similarities,
+    compute_sequence_probability,
+    compute_token_probabilities,
+)
 from ludwig.schema.features.sequence_feature import SequenceInputFeatureConfig, SequenceOutputFeatureConfig
 from ludwig.types import (
     FeatureMetadataDict,
@@ -49,7 +52,6 @@ from ludwig.types import (
     TrainingSetMetadataDict,
 )
 from ludwig.utils import output_feature_utils
-from ludwig.utils.math_utils import softmax
 from ludwig.utils.strings_utils import (
     build_sequence_matrix,
     create_vocabulary,
@@ -410,58 +412,7 @@ class SequenceOutputFeature(SequenceFeatureMixin, OutputFeature):
                 class_weights_list = [class_weights[s] for s in idx2str]
                 feature_config.loss.class_weights = class_weights_list
 
-        if getattr(feature_config.loss, "class_similarities_temperature", 0) > 0:
-            if feature_config.loss.class_similarities is not None:
-                similarities = feature_config.loss.class_similarities
-                temperature = feature_config.loss.class_similarities_temperature
-
-                curr_row = 0
-                first_row_length = 0
-                is_first_row = True
-                for row in similarities:
-                    if is_first_row:
-                        first_row_length = len(row)
-                        is_first_row = False
-                        curr_row += 1
-                    else:
-                        curr_row_length = len(row)
-                        if curr_row_length != first_row_length:
-                            raise ValueError(
-                                f"The length of row {curr_row} of the class_similarities "
-                                f"of {feature_config.column} is {curr_row_length}, different from the length of "
-                                f"the first row {first_row_length}. All rows must have "
-                                "the same length."
-                            )
-                        else:
-                            curr_row += 1
-                all_rows_length = first_row_length
-
-                if all_rows_length != len(similarities):
-                    raise ValueError(
-                        f"The class_similarities matrix of {feature_config.column} has "
-                        f"{len(similarities)} rows and {all_rows_length} columns, "
-                        "their number must be identical."
-                    )
-
-                if all_rows_length != feature_config.decoder.vocab_size:
-                    raise ValueError(
-                        f"The size of the class_similarities matrix of {feature_config.column} is "
-                        f"{all_rows_length}, different from the number of classes "
-                        f"({feature_config.decoder.vocab_size}). Check the metadata JSON file to see the classes "
-                        "and their order and "
-                        "consider <UNK> and <PAD> class too."
-                    )
-
-                similarities = np.array(similarities, dtype=np.float32)
-                for i in range(len(similarities)):
-                    similarities[i, :] = softmax(similarities[i, :], temperature=temperature)
-                feature_config.loss.class_similarities = similarities
-            else:
-                raise ValueError(
-                    "class_similarities_temperature > 0, "
-                    "but no class_similarities are provided "
-                    f"for feature {feature_config.column}"
-                )
+        check_class_similarities(feature_config.loss, feature_config.decoder.vocab_size, feature_config.column)
 
     @staticmethod
     def calculate_overall_stats(predictions, targets, train_set_metadata):

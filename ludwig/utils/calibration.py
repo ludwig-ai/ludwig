@@ -165,12 +165,13 @@ class TemperatureScaling(CalibrationModule):
             logits = torch.stack([torch.zeros_like(logits), logits], axis=-1)
         nll_criterion = nn.CrossEntropyLoss().to(self.device)
         ece_criterion = ECELoss().to(self.device)
+        uncalibrated_logits = self.get_class_logits(logits)
         # Saves the original temperature parameter, in case something goes wrong in optimization.
         original_temperature = self.temperature.clone().detach()
         self.temperature.requires_grad = True
         # Calculate NLL and ECE before temperature scaling
-        before_calibration_nll = nll_criterion(logits, one_hot_labels).item()
-        before_calibration_ece = ece_criterion(logits, one_hot_labels).item()
+        before_calibration_nll = nll_criterion(uncalibrated_logits, one_hot_labels).item()
+        before_calibration_ece = ece_criterion(uncalibrated_logits, one_hot_labels).item()
         logger.info(
             "Before temperature scaling:\n"
             f"    Negative log-likelihood: {before_calibration_nll:.3f}\n"
@@ -210,8 +211,12 @@ class TemperatureScaling(CalibrationModule):
             before_calibration_nll, before_calibration_ece, after_calibration_nll, after_calibration_ece
         )
 
+    def get_class_logits(self, logits: torch.Tensor) -> torch.Tensor:
+        """Returns logits whose softmax are the probabilities of the classes."""
+        return logits
+
     def scale_logits(self, logits: torch.Tensor) -> torch.Tensor:
-        return torch.div(logits, self.temperature)
+        return self.get_class_logits(torch.div(logits, self.temperature))
 
     def forward(self, logits: torch.Tensor) -> torch.Tensor:
         """Converts logits to probabilities."""
@@ -220,6 +225,37 @@ class TemperatureScaling(CalibrationModule):
             return torch.sigmoid(scaled_logits)
         else:
             return torch.softmax(scaled_logits, -1)
+
+
+@DeveloperAPI
+def get_ordinal_log_probabilities(logits: torch.Tensor) -> torch.Tensor:
+    """Returns the logarithms of the probabilities of ordered classes, for the logits of the CORN loss.
+
+    The sigmoid of logit k is P(label > k | label > k - 1). The last logit is not used, because no label is above the
+    last class.
+
+    Args:
+        logits: Float tensor [N, C].
+
+    Example:
+        >>> get_ordinal_log_probabilities(torch.zeros(1, 3)).exp()
+        tensor([[0.5000, 0.2500, 0.2500]])
+    """
+    conditional_logits = logits[:, :-1]
+    log_is_above = torch.cumsum(nn.functional.logsigmoid(conditional_logits), dim=1)
+    log_reaches_class = nn.functional.pad(log_is_above, (1, 0))  # every label is at least the first class
+    log_stays_at_class = nn.functional.pad(nn.functional.logsigmoid(-conditional_logits), (0, 1))
+    return log_reaches_class + log_stays_at_class
+
+
+@DeveloperAPI
+@register_calibration("ordinal_temperature_scaling", CATEGORY, default=False)
+class OrdinalTemperatureScaling(TemperatureScaling):
+    """Temperature scaling for the logits of the CORN loss, which are not those of a softmax over the classes."""
+
+    def get_class_logits(self, logits: torch.Tensor) -> torch.Tensor:
+        # They are normalized, so the softmax returns them unchanged.
+        return get_ordinal_log_probabilities(logits)
 
 
 @DeveloperAPI

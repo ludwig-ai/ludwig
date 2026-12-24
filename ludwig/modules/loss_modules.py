@@ -134,6 +134,70 @@ class RMSPELoss(nn.Module, LogitsInputsMixin):
         return loss
 
 
+class CrossEntropyOptions(nn.Module):
+    """Cross entropy with the options of the softmax losses for noisy labels and similar classes.
+
+    Args:
+        config: Config of a softmax loss.
+
+    Example:
+        >>> options = CrossEntropyOptions(SoftmaxCrossEntropyLossConfig(confidence_penalty=0.1))
+        >>> loss = options(torch.randn(8, 3), torch.randint(0, 3, (8,)))
+    """
+
+    def __init__(self, config: SoftmaxCrossEntropyLossConfig | SequenceSoftmaxCrossEntropyLossConfig):
+        super().__init__()
+        self.robust_lambda = config.robust_lambda
+        self.confidence_penalty = config.confidence_penalty
+        target_distributions = None
+        if config.class_similarities is not None and config.class_similarities_temperature > 0:
+            similarities = torch.tensor(config.class_similarities, dtype=torch.float32)
+            target_distributions = torch.softmax(similarities / config.class_similarities_temperature, dim=-1)
+        # Not persistent, so that models that were trained when the similarities were ignored can still be loaded.
+        self.register_buffer("target_distributions", target_distributions, persistent=False)
+
+    @property
+    def is_used(self) -> bool:
+        """Whether any of the options differs from plain cross entropy."""
+        return self.robust_lambda > 0 or self.confidence_penalty > 0 or self.target_distributions is not None
+
+    def forward(self, preds: Tensor, target: Tensor, weight: Tensor | None = None) -> Tensor:
+        """
+        Params:
+            preds: Float tensor [N, C] of class logits.
+            target: Integer tensor [N] of class indices, or float tensor [N, C] of class probabilities.
+            weight: Optional float tensor [C] of class weights.
+        """
+        if self.target_distributions is not None:
+            target_distributions = self.target_distributions.to(preds.dtype)
+            is_class_index = target.dim() == 1
+            target = target_distributions[target] if is_class_index else target.to(preds.dtype) @ target_distributions
+        loss = F.cross_entropy(preds, target, weight=weight)
+        num_classes = preds.size(-1)
+        if self.robust_lambda > 0:
+            loss = (1 - self.robust_lambda) * loss + self.robust_lambda / num_classes
+        if self.confidence_penalty > 0:
+            probabilities = torch.softmax(preds.float(), dim=-1)
+            loss = loss + self.confidence_penalty * utils.mean_confidence_penalty(probabilities, num_classes)
+        return loss
+
+
+def is_first_occurrence(target: Tensor) -> Tensor:
+    """Returns which elements of each sequence are not a repetition of an earlier element.
+
+    Args:
+        target: Integer tensor [B, S].
+
+    Example:
+        >>> is_first_occurrence(torch.tensor([[5, 7, 5]]))
+        tensor([[ True,  True, False]])
+    """
+    sorted_target, positions = torch.sort(target, dim=1, stable=True)
+    is_first = torch.ones_like(target, dtype=torch.bool)
+    is_first[:, 1:] = sorted_target[:, 1:] != sorted_target[:, :-1]
+    return torch.zeros_like(is_first).scatter(1, positions, is_first)
+
+
 @register_loss(BWCEWLossConfig)
 class BWCEWLoss(nn.Module, LogitsInputsMixin):
     """Binary weighted cross entropy loss."""
@@ -177,6 +241,7 @@ class SoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
             self.loss_fn = nn.CrossEntropyLoss(weight=torch.Tensor(config.class_weights))
         else:
             self.loss_fn = nn.CrossEntropyLoss()
+        self.options = CrossEntropyOptions(config)
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """
@@ -192,23 +257,28 @@ class SoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
             # Assumes we are providing the target as a single class, rather than a distribution
             # The target shape can be a 3D tensor [batch x H x W], for image segmentation
             target = target.long()
-        return self.loss_fn(preds, target)
+        if not self.options.is_used:
+            return self.loss_fn(preds, target)
+        if len(target.shape) == 3:
+            preds, target = preds.movedim(1, -1).flatten(0, -2), target.flatten()
+        return self.options(preds, target, self.loss_fn.weight)
 
 
 @register_loss(SequenceSoftmaxCrossEntropyLossConfig)
 class SequenceSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
+    # Which tokens do not count, unless the targets are masked.
+    ignore_index = strings_utils.SpecialSymbol.PADDING.value
+
     def __init__(self, config: SequenceSoftmaxCrossEntropyLossConfig):
         """
         Params:
             config: Loss configuration, including optional class weights.
         """
         super().__init__()
-        if config.class_weights:
-            self.loss_fn = nn.CrossEntropyLoss(
-                weight=torch.Tensor(config.class_weights), ignore_index=strings_utils.SpecialSymbol.PADDING.value
-            )
-        else:
-            self.loss_fn = nn.CrossEntropyLoss(ignore_index=strings_utils.SpecialSymbol.PADDING.value)
+        weight = torch.Tensor(config.class_weights) if config.class_weights else None
+        self.loss_fn = nn.CrossEntropyLoss(weight=weight)
+        self.options = CrossEntropyOptions(config)
+        self.unique = config.unique
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """
@@ -216,16 +286,26 @@ class SequenceSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
             preds: Tensor of shape [batch x sequence_length x vocab_size]
             target: Tensor of shape [batch x sequence_length], where each element is integral between 0 and vocab_size.
         """
-        target = target.long().reshape(-1)
+        preds, target = preds.reshape(-1, preds.size(-1)), self.mask_target(target).reshape(-1)
+        is_target = target != IGNORE_INDEX_TOKEN_ID
+        if self.options.is_used and is_target.any():
+            return self.options(preds[is_target], target[is_target], self.loss_fn.weight)
+        return F.cross_entropy(preds, target, weight=self.loss_fn.weight, ignore_index=IGNORE_INDEX_TOKEN_ID)
+
+    def mask_target(self, target: Tensor) -> Tensor:
+        """Returns the target with `IGNORE_INDEX_TOKEN_ID` in place of the tokens that do not count."""
+        target = target.long()
         # LLMs mask what is not part of the target. For them, the padding id of the other models is a token like any
         # other, and often the one that ends a response.
-        is_masked = (target == IGNORE_INDEX_TOKEN_ID).any()
-        return F.cross_entropy(
-            preds.reshape(-1, preds.size(-1)),
-            target,
-            weight=self.loss_fn.weight,
-            ignore_index=IGNORE_INDEX_TOKEN_ID if is_masked else self.loss_fn.ignore_index,
-        )
+        if not (target == IGNORE_INDEX_TOKEN_ID).any():
+            target = target.masked_fill(target == self.ignore_index, IGNORE_INDEX_TOKEN_ID)
+        if self.unique and target.dim() == 2:
+            target = target.masked_fill(~is_first_occurrence(target), IGNORE_INDEX_TOKEN_ID)
+        return target
+
+    def count_targets(self, target: Tensor) -> Tensor:
+        """Returns the number of tokens that the loss is the mean of."""
+        return (self.mask_target(target) != IGNORE_INDEX_TOKEN_ID).sum()
 
 
 class TokenLoss(nn.Module, LogitsInputsMixin):
@@ -252,14 +332,11 @@ class TokenLoss(nn.Module, LogitsInputsMixin):
 
 
 @register_loss(NextTokenSoftmaxCrossEntropyLossConfig)
-class NextTokenSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
+class NextTokenSoftmaxCrossEntropyLoss(SequenceSoftmaxCrossEntropyLoss):
     # Compares the logits of each position with the target of the next one. Other losses need targets that are shifted
     # already if they are used for next token predictions.
     shifts_targets = True
-
-    def __init__(self, config: NextTokenSoftmaxCrossEntropyLossConfig):
-        super().__init__()
-        self.loss_fn = nn.CrossEntropyLoss()
+    ignore_index = IGNORE_INDEX_TOKEN_ID
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """
@@ -270,14 +347,8 @@ class NextTokenSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
         Reference implementation:
         https://github.com/huggingface/transformers/blob/v4.29.1/src/transformers/models/bert/modeling_bert.py#LL1253C1-L1260C1 # noqa
         """
-        target = target.long()
-        _, _, vocab_size = preds.shape
-        # logits for all tensors except n+1 since each logit tensor at position i represents the log probabilities for
-        # the next token i+1 if we were to do argmax on the logits ensor at position i.
-        shifted_predictions = preds[:, :-1, :]
-        # Shift by 1 since the logits at position 0 in predictions represent the log likelihood of target token 1
-        shifted_targets = target[:, 1:]
-        return self.loss_fn(shifted_predictions.reshape(-1, vocab_size), shifted_targets.reshape(-1))
+        # The logits at position i are for the token at position i + 1. There is no target for those of the last one.
+        return super().forward(preds[:, :-1, :], target[:, 1:])
 
 
 @register_loss(SigmoidCrossEntropyLossConfig)

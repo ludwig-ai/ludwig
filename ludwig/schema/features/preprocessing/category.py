@@ -89,6 +89,29 @@ class CategoryOutputPreprocessingConfig(CategoryPreprocessingConfig):
         parameter_metadata=FEATURE_METADATA[CATEGORY][PREPROCESSING]["most_common"],
     )
 
+    class_order: str | list | None = schema_utils.OneOfOptionsField(
+        default=None,
+        allow_none=True,
+        description="The order of the classes. `frequency` starts with the most frequent one. `value` sorts numbers by "
+        "their size and other classes alphabetically. A list contains all classes in their order. If `null`, it is "
+        "`value` with the `corn` loss, which needs ordered classes, and `frequency` with all others.",
+        field_options=[
+            schema_utils.StringOptions(["frequency", "value"], default=None, allow_none=True),
+            schema_utils.List(list_type=str, default=None, allow_none=True),
+        ],
+    )
+
+    def __post_init__(self):
+        if isinstance(self.class_order, str) and self.class_order not in {"frequency", "value"}:
+            raise ConfigValidationError(
+                f"`class_order` is '{self.class_order}', but has to be 'frequency', 'value', or a list of all classes."
+            )
+        if isinstance(self.class_order, list):
+            # The values of the column are read as text.
+            self.class_order = [str(label) for label in self.class_order]
+            if len(set(self.class_order)) != len(self.class_order):
+                raise ConfigValidationError(f"`class_order` contains a class more than once: {self.class_order}.")
+
 
 @DeveloperAPI
 @register_preprocessor("category_distribution_output")
@@ -116,6 +139,8 @@ class LLMCategoryOutputPreprocessingConfig(CategoryOutputPreprocessingConfig):
             raise ConfigValidationError("`vocab` must be specified for `category_llm` output feature.")
         if self.fallback_label is None:
             raise ConfigValidationError("`fallback_label` must be specified for `category_llm` output feature.")
+        if self.class_order is not None:
+            raise ConfigValidationError("The classes of LLMs have the order of `vocab`. Remove `class_order`.")
 
     vocab: list[str] = schema_utils.List(
         default=None,

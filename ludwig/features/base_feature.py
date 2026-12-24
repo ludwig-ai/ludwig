@@ -499,9 +499,22 @@ class OutputFeature(BaseFeature, LudwigModule, ABC):
             predictions: Dict of tensors returned by predictions().
         """
         for metric_name, metric_fn in self._metric_functions.items():
-            prediction_key = get_metric_tensor_input(metric_name)
-            metric_fn = metric_fn.to(predictions[prediction_key].device)
-            metric_fn.update(predictions[prediction_key].detach(), targets)
+            metric_input = self.get_metric_input(metric_name, predictions)
+            metric_fn = metric_fn.to(metric_input.device)
+            metric_fn.update(metric_input.detach(), targets)
+
+    def get_metric_input(self, metric_name: str, predictions: dict[str, Tensor]) -> Tensor:
+        """Returns the tensor that a metric compares with the targets.
+
+        Args:
+            metric_name: Name of the metric.
+            predictions: Dict of tensors returned by predictions().
+
+        Example:
+            >>> output_feature.get_metric_input("accuracy", predictions) is predictions["predictions"]
+            True
+        """
+        return predictions[get_metric_tensor_input(metric_name)]
 
     def get_metrics(self) -> dict[str, float]:
         # NOTE: do NOT wrap metric_fn.compute() in an explicit sync_context() call here.

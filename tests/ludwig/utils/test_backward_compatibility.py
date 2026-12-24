@@ -27,6 +27,7 @@ from ludwig.schema.model_config import ModelConfig
 from ludwig.schema.trainer import ECDTrainerConfig
 from ludwig.utils.backward_compatibility import (
     _keep_encoder_of_sequence_combiner,
+    _remove_options_that_losses_ignored,
     _remove_packing_of_inference_only_trainer,
     _remove_parameters_that_encoders_ignored,
     _replace_names_of_no_reduction,
@@ -917,6 +918,33 @@ def test_parameters_that_encoders_ignored_are_removed_from_saved_models(encoder,
     assert upgrade(ludwig_version="0.18.2") == upgraded_encoder
     assert upgrade(ludwig_version="0.18.3") == encoder
     assert upgrade() == encoder
+
+
+@pytest.mark.parametrize(
+    "loss, upgraded_loss",
+    [
+        (
+            {"type": "softmax_cross_entropy", "class_weights": [1, 2], "confidence_penalty": 0.1, "robust_lambda": 3},
+            {"type": "softmax_cross_entropy", "class_weights": [1, 2]},
+        ),
+        (
+            {"type": "next_token_softmax_cross_entropy", "class_weights": [1]},
+            {"type": "next_token_softmax_cross_entropy"},
+        ),
+        (
+            {"type": "binary_weighted_cross_entropy", "confidence_penalty": 0.1, "robust_lambda": 3},
+            {"type": "binary_weighted_cross_entropy", "confidence_penalty": 0.1, "robust_lambda": 1},
+        ),
+    ],
+)
+def test_options_that_losses_ignored_are_removed_from_saved_models(loss, upgraded_loss):
+    def upgrade(**version):
+        config = {"output_features": [{"name": "label", "type": "category", "loss": dict(loss)}], **version}
+        return _remove_options_that_losses_ignored(config)["output_features"][0]["loss"]
+
+    assert upgrade(ludwig_version="0.18.3") == upgraded_loss
+    assert upgrade(ludwig_version="0.18.4") == loss
+    assert upgrade() == loss
 
 
 @pytest.mark.parametrize("name", ["none", "None"])
