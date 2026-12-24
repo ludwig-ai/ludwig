@@ -1,4 +1,5 @@
 import contextlib
+import math
 
 import pytest
 import torch
@@ -27,6 +28,7 @@ from ludwig.schema.features.loss.loss import (
     SoftmaxCrossEntropyLossConfig,
 )
 from ludwig.schema.model_config import ModelConfig
+from ludwig.utils.loss_utils import mean_confidence_penalty
 from tests.integration_tests.utils import category_feature, set_feature, text_feature
 
 
@@ -86,10 +88,10 @@ def test_rmspe_loss_zero_targets(preds: torch.Tensor, target: torch.Tensor, outp
     "confidence_penalty,positive_class_weight,robust_lambda,output",
     [
         (0.0, None, 0, from_float(-21.4655)),
-        (2.0, None, 0, from_float(-21.1263)),
+        (2.0, None, 0, from_float(-20.4090)),
         (0.0, 2.0, 0, from_float(-20.1222)),
         (0.0, None, 2, from_float(22.4655)),
-        (2, 2, 2, from_float(21.4614)),
+        (2, 2, 2, from_float(22.1788)),
     ],
 )
 @pytest.mark.parametrize("preds", [torch.arange(6).reshape(3, 2).float()])
@@ -110,6 +112,29 @@ def test_bwcew_loss(
         )
     )
     assert torch.isclose(loss(preds, target), output)
+
+
+@pytest.mark.parametrize(
+    "logits,penalty",
+    [
+        ([0.0, 0.0], 0.0),  # as unsure as possible
+        ([100.0, -100.0], 1.0),  # completely sure
+        ([0.0, 100.0], 0.5),
+        # 1 - entropy([0.25, 0.75]) / log(2)
+        ([math.log(3), -math.log(3)], 0.1887),
+    ],
+)
+def test_bwcew_loss_confidence_penalty(logits: list[float], penalty: float):
+    preds = torch.tensor(logits)
+    target = torch.tensor([1.0, 0.0])
+    loss = loss_modules.BWCEWLoss(BWCEWLossConfig())(preds, target)
+    penalized_loss = loss_modules.BWCEWLoss(BWCEWLossConfig(confidence_penalty=1.0))(preds, target)
+    assert torch.isclose(penalized_loss - loss, torch.tensor(penalty), atol=1e-4)
+
+
+def test_mean_confidence_penalty_multiclass():
+    probabilities = torch.tensor([[0.25, 0.25, 0.25, 0.25], [0.0, 0.0, 1.0, 0.0], [0.5, 0.5, 0.0, 0.0]])
+    assert torch.isclose(mean_confidence_penalty(probabilities, 4), torch.tensor(0.5))
 
 
 @pytest.mark.parametrize("preds", [torch.tensor([[0.5, 0.5], [0.2, 0.8], [0.6, 0.4]])])

@@ -15,9 +15,12 @@ def rmspe_loss(targets: torch.Tensor, predictions: torch.Tensor) -> torch.Tensor
 
 
 def mean_confidence_penalty(probabilities: torch.Tensor, num_classes: int) -> torch.Tensor:
+    """Mean of 1 - entropy / max_entropy over all samples: 0 for uniform, 1 for one-hot probabilities.
+
+    The last dimension of the probabilities holds the classes.
+    """
     max_entropy = torch.log(torch.tensor(num_classes))
     # clipping needed for avoiding log(0) = -inf
-    entropy_per_class, _ = torch.max(-probabilities * torch.log(torch.clamp(probabilities, 1e-10, 1)), dim=0)
-    entropy = torch.sum(entropy_per_class, -1)
+    entropy = -torch.sum(probabilities * torch.log(torch.clamp(probabilities, 1e-10, 1)), dim=-1)
     penalty = (max_entropy - entropy) / max_entropy
     return torch.mean(penalty)
