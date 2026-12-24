@@ -26,9 +26,10 @@ class TestNumberMetadata:
         meta = NumberMetadata.from_dict(d)
         assert meta.mean == 5.0
 
-    def test_ple_bin_edges(self):
-        meta = NumberMetadata(ple_bin_edges=[0.0, 0.25, 0.5, 0.75, 1.0])
-        assert len(meta.ple_bin_edges) == 5
+    def test_quantiles_roundtrip(self):
+        quantiles = [0.0, 0.25, 0.5, 0.75, 1.0]
+        meta = NumberMetadata.from_dict(NumberMetadata(quantiles=quantiles).to_dict())
+        assert meta.quantiles == quantiles
 
 
 class TestCategoryMetadata:
