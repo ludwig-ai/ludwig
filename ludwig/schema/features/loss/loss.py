@@ -237,8 +237,10 @@ class BWCEWLossConfig(BaseLossConfig):
         parameter_metadata=LOSS_METADATA["BWCEWLoss"]["positive_class_weight"],
     )
 
-    robust_lambda: int = schema_utils.NonNegativeInteger(
+    robust_lambda: float = schema_utils.FloatRange(
         default=0,
+        min=0,
+        max=1,
         description=ROBUST_LAMBDA_DESCRIPTION,
         parameter_metadata=LOSS_METADATA["BWCEWLoss"]["robust_lambda"],
     )
@@ -278,8 +280,10 @@ class SoftmaxCrossEntropyLossConfig(BaseLossConfig):
         parameter_metadata=LOSS_METADATA["SoftmaxCrossEntropyLoss"]["class_weights"],
     )
 
-    robust_lambda: int = schema_utils.NonNegativeInteger(
+    robust_lambda: float = schema_utils.FloatRange(
         default=0,
+        min=0,
+        max=1,
         description=ROBUST_LAMBDA_DESCRIPTION,
         parameter_metadata=LOSS_METADATA["SoftmaxCrossEntropyLoss"]["robust_lambda"],
     )
@@ -297,7 +301,7 @@ class SoftmaxCrossEntropyLossConfig(BaseLossConfig):
         parameter_metadata=LOSS_METADATA["SoftmaxCrossEntropyLoss"]["class_similarities"],
     )
 
-    class_similarities_temperature: int = schema_utils.NonNegativeInteger(
+    class_similarities_temperature: float = schema_utils.NonNegativeFloat(
         default=0,
         description=CLASS_SIMILARITIES_TEMPERATURE_DESCRIPTION,
         parameter_metadata=LOSS_METADATA["SoftmaxCrossEntropyLoss"]["class_similarities_temperature"],
@@ -332,8 +336,10 @@ class SequenceSoftmaxCrossEntropyLossConfig(BaseLossConfig):
         parameter_metadata=LOSS_METADATA["SequenceSoftmaxCrossEntropyLoss"]["class_weights"],
     )
 
-    robust_lambda: int = schema_utils.NonNegativeInteger(
+    robust_lambda: float = schema_utils.FloatRange(
         default=0,
+        min=0,
+        max=1,
         description=ROBUST_LAMBDA_DESCRIPTION,
         parameter_metadata=LOSS_METADATA["SequenceSoftmaxCrossEntropyLoss"]["robust_lambda"],
     )
@@ -351,7 +357,7 @@ class SequenceSoftmaxCrossEntropyLossConfig(BaseLossConfig):
         parameter_metadata=LOSS_METADATA["SequenceSoftmaxCrossEntropyLoss"]["class_similarities"],
     )
 
-    class_similarities_temperature: int = schema_utils.NonNegativeInteger(
+    class_similarities_temperature: float = schema_utils.NonNegativeFloat(
         default=0,
         description=CLASS_SIMILARITIES_TEMPERATURE_DESCRIPTION,
         parameter_metadata=LOSS_METADATA["SequenceSoftmaxCrossEntropyLoss"]["class_similarities_temperature"],
@@ -365,7 +371,7 @@ class SequenceSoftmaxCrossEntropyLossConfig(BaseLossConfig):
 
     unique: bool = schema_utils.Boolean(
         default=False,
-        description="If true, the loss is only computed for unique elements in the sequence.",
+        description="If true, only the first occurrence of each token in a sequence counts.",
         parameter_metadata=LOSS_METADATA["SequenceSoftmaxCrossEntropyLoss"]["unique"],
     )
 

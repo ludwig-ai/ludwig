@@ -114,6 +114,7 @@ from ludwig.schema.features.loss.loss import (
     DeepSVDDLossConfig,
     get_loss_feature_registry,
     HuberLossConfig,
+    NextTokenSoftmaxCrossEntropyLossConfig,
     SequenceSoftmaxCrossEntropyLossConfig,
     SigmoidCrossEntropyLossConfig,
     SoftmaxCrossEntropyLossConfig,
@@ -458,7 +459,7 @@ class SequenceSoftmaxCrossEntropyMetric(LossMetric):
         return self.sequence_softmax_cross_entropy_function(preds, target)
 
     def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
-        return _count_targets(target, self.sequence_softmax_cross_entropy_function.loss_fn.ignore_index)
+        return self.sequence_softmax_cross_entropy_function.count_targets(target)
 
 
 @register_metric("next_token_softmax_cross_entropy", [SEQUENCE, TEXT], MINIMIZE, LOGITS)
@@ -473,7 +474,7 @@ class NextTokenSoftmaxCrossEntropyMetric(LossMetric):
         return self.next_token_softmax_cross_entropy_function(preds, target)
 
     def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
-        return _count_targets(target[:, 1:])
+        return self.next_token_softmax_cross_entropy_function.count_targets(target[:, 1:])
 
 
 @register_metric("sigmoid_cross_entropy", [SET], MINIMIZE, LOGITS)
@@ -555,7 +556,9 @@ class NextTokenPerplexityMetric(MeanMetric):
 
     def __init__(self, **kwargs):
         super().__init__()
-        self.next_token_softmax_cross_entropy_function = NextTokenSoftmaxCrossEntropyLoss({})
+        self.next_token_softmax_cross_entropy_function = NextTokenSoftmaxCrossEntropyLoss(
+            NextTokenSoftmaxCrossEntropyLossConfig()
+        )
 
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
         # We can't use torchmetrics perplexity because it calculates normal cross-entropy
@@ -737,7 +740,7 @@ class HuberMetric(LossMetric):
         return self.loss_function(preds, target)
 
 
-@register_metric(CORN, [CATEGORY], MINIMIZE, PREDICTIONS)
+@register_metric(CORN, [CATEGORY], MINIMIZE, LOGITS)
 class CORNMetric(LossMetric):
     def __init__(
         self,

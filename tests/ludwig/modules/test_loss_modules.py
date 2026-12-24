@@ -10,6 +10,7 @@ from ludwig.features.category_feature import CategoryOutputFeature
 from ludwig.features.set_feature import SetOutputFeature
 from ludwig.features.text_feature import TextOutputFeature
 from ludwig.modules import loss_modules
+from ludwig.modules.metric_modules import SequenceSoftmaxCrossEntropyMetric
 from ludwig.schema.features.loss.loss import (
     BWCEWLossConfig,
     CORNLossConfig,
@@ -20,6 +21,7 @@ from ludwig.schema.features.loss.loss import (
     MAELossConfig,
     MAPELossConfig,
     MSELossConfig,
+    NextTokenSoftmaxCrossEntropyLossConfig,
     ObjectosphereLossConfig,
     RMSELossConfig,
     RMSPELossConfig,
@@ -28,6 +30,7 @@ from ludwig.schema.features.loss.loss import (
     SoftmaxCrossEntropyLossConfig,
 )
 from ludwig.schema.model_config import ModelConfig
+from ludwig.utils import strings_utils
 from ludwig.utils.loss_utils import mean_confidence_penalty
 from tests.integration_tests.utils import category_feature, set_feature, text_feature
 
@@ -90,8 +93,8 @@ def test_rmspe_loss_zero_targets(preds: torch.Tensor, target: torch.Tensor, outp
         (0.0, None, 0, from_float(-21.4655)),
         (2.0, None, 0, from_float(-20.4090)),
         (0.0, 2.0, 0, from_float(-20.1222)),
-        (0.0, None, 2, from_float(22.4655)),
-        (2, 2, 2, from_float(22.1788)),
+        (0.0, None, 0.5, from_float(-10.4828)),
+        (2, 2, 0.5, from_float(-8.7546)),
     ],
 )
 @pytest.mark.parametrize("preds", [torch.arange(6).reshape(3, 2).float()])
@@ -101,7 +104,7 @@ def test_bwcew_loss(
     target: torch.Tensor,
     confidence_penalty: float,
     positive_class_weight: float | None,
-    robust_lambda: int,
+    robust_lambda: float,
     output: torch.Tensor,
 ):
     loss = loss_modules.BWCEWLoss(
@@ -509,3 +512,73 @@ def test_anomaly_losses_leave_out_labeled_anomalies(config):
     only_anomalies = loss(scores, torch.ones(3))
     only_anomalies.backward()
     assert only_anomalies.item() == 0
+
+
+_SIMILARITIES = [[1.0, 0.5, 0.0], [0.5, 1.0, 0.0], [0.0, 0.0, 1.0]]
+_LOGITS = torch.tensor([[2.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
+_TARGET = torch.tensor([0, 1])
+
+
+def _get_expected_loss(options: dict) -> torch.Tensor:
+    """Computes the documented formulas with plain operations."""
+    log_probabilities = torch.log_softmax(_LOGITS, dim=1)
+    target_distributions = torch.eye(3)
+    if "class_similarities" in options:
+        target_distributions = torch.softmax(torch.tensor(_SIMILARITIES) / 2, dim=1)
+    loss = -(target_distributions[_TARGET] * log_probabilities).sum(dim=1).mean()
+    if "robust_lambda" in options:
+        loss = 0.9 * loss + 0.1 / 3
+    if "confidence_penalty" in options:
+        entropy = -(log_probabilities.exp() * log_probabilities).sum(dim=1)
+        loss = loss + 0.5 * (1 - entropy / math.log(3)).mean()
+    return loss
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"robust_lambda": 0.1},
+        {"confidence_penalty": 0.5},
+        {"class_similarities": _SIMILARITIES, "class_similarities_temperature": 2},
+        {
+            "robust_lambda": 0.1,
+            "confidence_penalty": 0.5,
+            "class_similarities": _SIMILARITIES,
+            "class_similarities_temperature": 2,
+        },
+    ],
+)
+def test_options_of_cross_entropy_losses(options: dict):
+    expected = _get_expected_loss(options)
+    loss = loss_modules.SoftmaxCrossEntropyLoss(SoftmaxCrossEntropyLossConfig(**options))
+    assert loss(_LOGITS, _TARGET) == pytest.approx(expected.item())
+    # Distributions as targets, and images: one class for each pixel.
+    assert loss(_LOGITS, torch.eye(3)[_TARGET]) == pytest.approx(expected.item())
+    assert loss(_LOGITS.T.reshape(1, 3, 1, 2), _TARGET.reshape(1, 1, 2)) == pytest.approx(expected.item())
+
+    # The special tokens of sequences come first. Padding does not count.
+    padded_logits = torch.cat([_LOGITS, torch.tensor([[9.0, 0.0, 0.0]])])[None]
+    masked_target = torch.tensor([[0, 1, -100]])
+    loss = loss_modules.SequenceSoftmaxCrossEntropyLoss(SequenceSoftmaxCrossEntropyLossConfig(**options))
+    assert loss(padded_logits, masked_target) == pytest.approx(expected.item())
+    loss = loss_modules.NextTokenSoftmaxCrossEntropyLoss(NextTokenSoftmaxCrossEntropyLossConfig(**options))
+    assert loss(padded_logits, torch.tensor([[2, 0, 1]])) == pytest.approx(expected.item())
+
+
+def test_unique_tokens_of_sequences():
+    padding = strings_utils.SpecialSymbol.PADDING.value
+    preds = torch.randn(2, 4, 6)
+    target = torch.tensor([[5, 4, 5, padding], [4, 4, 4, 5]])
+    config = SequenceSoftmaxCrossEntropyLossConfig(unique=True)
+    first_occurrences = torch.tensor([[5, 4, -100, -100], [4, -100, -100, 5]])
+    expected = torch.nn.functional.cross_entropy(preds.reshape(-1, 6), first_occurrences.reshape(-1))
+    assert torch.isclose(loss_modules.SequenceSoftmaxCrossEntropyLoss(config)(preds, target), expected)
+    # Batches are weighted by the tokens that count.
+    assert SequenceSoftmaxCrossEntropyMetric(config).get_weight(preds, target) == 4
+
+
+@pytest.mark.parametrize("robust_lambda", [-0.1, 1.1])
+def test_robust_lambda_is_a_share(robust_lambda: float):
+    with pytest.raises(ValueError):
+        SoftmaxCrossEntropyLossConfig(robust_lambda=robust_lambda)

@@ -14,6 +14,7 @@
 # limitations under the License.
 # ==============================================================================
 import re
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -21,6 +22,9 @@ import torch
 from ludwig.constants import NAME, PREPROCESSING, SEQUENCE, TEXT, TIMESERIES, TYPE
 from ludwig.utils.data_utils import hash_dict
 from ludwig.utils.strings_utils import get_tokenizer_from_registry, UNKNOWN_SYMBOL
+
+if TYPE_CHECKING:
+    from ludwig.schema.features.loss.loss import BaseLossConfig
 
 SEQUENCE_TYPES = {SEQUENCE, TEXT, TIMESERIES}
 FEATURE_NAME_SUFFIX = "__ludwig"
@@ -210,3 +214,33 @@ class LudwigFeatureDict(torch.nn.Module):
     def update(self, modules: dict[str, torch.nn.Module]) -> None:
         for feature_name, module in modules.items():
             self.set(feature_name, module)
+
+
+def check_class_similarities(loss_config: "BaseLossConfig", num_classes: int, column: str) -> None:
+    """Checks that the similarities of the classes, if the loss uses them, have a row and a column for each class.
+
+    Args:
+        loss_config: Config of the loss of an output feature.
+        num_classes: The number of classes, or the size of the vocabulary.
+        column: Name of the column of the output feature, for the error messages.
+
+    Raises:
+        ValueError: If the similarities are missing or have another shape.
+
+    Example:
+        >>> check_class_similarities(SoftmaxCrossEntropyLossConfig(), num_classes=3, column="label")
+    """
+    if getattr(loss_config, "class_similarities_temperature", 0) == 0:  # not all losses support them
+        return
+    similarities = loss_config.class_similarities
+    if similarities is None:
+        raise ValueError(
+            f"class_similarities_temperature > 0, but no class_similarities are provided for feature {column}"
+        )
+    row_lengths = [len(row) for row in similarities]
+    if row_lengths != [num_classes] * num_classes:
+        raise ValueError(
+            f"The class_similarities of {column} need {num_classes} rows with {num_classes} values, one for each class, "
+            f"but there are {len(row_lengths)} rows with these numbers of values: {row_lengths}. Check the metadata JSON "
+            "file to see the classes and their order. It can have special ones, such as <UNK> and <PAD>."
+        )

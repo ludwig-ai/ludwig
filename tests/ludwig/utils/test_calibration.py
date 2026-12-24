@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import torch
 
 from ludwig.utils import calibration
 
@@ -65,3 +66,18 @@ def test_matrix_scaling_category(uncalibrated_logits_and_labels):
     # Checks that negative log-likelhood and expected calibration error are the same or lower post-calibration.
     assert calibration_result.after_calibration_nll <= calibration_result.before_calibration_nll
     assert calibration_result.after_calibration_ece <= calibration_result.before_calibration_ece
+
+
+def test_ordinal_temperature_scaling():
+    """Overconfident logits of the CORN loss are scaled back."""
+    generator = torch.Generator().manual_seed(1)
+    logits = torch.randn(4000, 4, generator=generator)
+    probabilities = calibration.get_ordinal_log_probabilities(logits).exp()
+    assert torch.allclose(probabilities.sum(dim=1), torch.ones(4000))
+    labels = torch.multinomial(probabilities, 1, generator=generator).squeeze(1)
+
+    module = calibration.OrdinalTemperatureScaling(num_classes=4)
+    result = module.train_calibration(logits * 3, labels)
+    assert module.temperature.item() == pytest.approx(3, rel=0.1)
+    assert result.after_calibration_nll < result.before_calibration_nll
+    assert torch.allclose(module((logits * 3).to(module.device)).cpu(), probabilities, atol=0.05)

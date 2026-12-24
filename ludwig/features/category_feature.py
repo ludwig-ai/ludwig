@@ -16,7 +16,6 @@
 import logging
 from typing import Any
 
-import numpy as np
 import torch
 
 from ludwig.constants import (
@@ -24,6 +23,7 @@ from ludwig.constants import (
     CATEGORY_DISTRIBUTION,
     COLUMN,
     HIDDEN,
+    HITS_AT_K,
     LOGITS,
     NAME,
     PREDICTIONS,
@@ -42,6 +42,7 @@ from ludwig.features.base_feature import (
     OutputFeature,
     PredictModule,
 )
+from ludwig.features.feature_utils import check_class_similarities
 from ludwig.features.vector_feature import VectorFeatureMixin
 from ludwig.schema.features.category_feature import (
     CategoryDistributionOutputFeatureConfig,
@@ -58,7 +59,7 @@ from ludwig.types import (
 )
 from ludwig.utils import calibration, output_feature_utils
 from ludwig.utils.eval_utils import ConfusionMatrix
-from ludwig.utils.math_utils import int_type, softmax
+from ludwig.utils.math_utils import int_type
 from ludwig.utils.strings_utils import create_vocabulary_single_token, UNKNOWN_SYMBOL
 from ludwig.utils.types import PreprocessingInput
 
@@ -110,6 +111,43 @@ class _CategoryPostprocessing(BasePostprocessingModule):
         }
 
 
+def order_classes(classes: list[str], class_order: str | list[str], column: str) -> list[str]:
+    """Sorts the classes of an output feature. The class for unknown values stays the first one.
+
+    Args:
+        classes: The classes of the dataset, the most frequent one first.
+        class_order: `frequency`, `value`, or a list of all classes. The list can have more than those of the dataset.
+        column: Name of the column, for the messages.
+
+    Raises:
+        InputDataError: If the list lacks classes of the dataset.
+
+    Example:
+        >>> order_classes(["10", "9", "2"], "value", "stars")
+        ['2', '9', '10']
+    """
+    if class_order == "frequency":
+        return classes
+    unknown = [label for label in classes if label == UNKNOWN_SYMBOL]
+    labels = [label for label in classes if label != UNKNOWN_SYMBOL]
+    if class_order != "value":
+        missing = sorted(set(labels) - set(class_order))
+        if missing:
+            raise InputDataError(
+                column, CATEGORY, f"The `class_order` {class_order} lacks these classes of the dataset: {missing}."
+            )
+        return unknown + [label for label in class_order if label != UNKNOWN_SYMBOL]
+    try:
+        return unknown + sorted(labels, key=float)
+    except ValueError:
+        labels = sorted(labels)
+        logger.warning(
+            f"The classes of '{column}' are not numbers, so their order is alphabetical: {labels}. "
+            "If this is not right, list them in `preprocessing.class_order`."
+        )
+        return unknown + labels
+
+
 class _CategoryPredict(PredictModule):
     def __init__(self, calibration_module=None, use_cumulative_probs=False, loss_type: str | None = None):
         super().__init__()
@@ -128,19 +166,10 @@ class _CategoryPredict(PredictModule):
             if self.calibration_module is not None:
                 probabilities = self.calibration_module(logits)
             else:
-                probabilities = torch.sigmoid(logits)
-
-            # Logit k is for "label > k" and there is no label above the last class, so the loss never trains the last
-            # logit. Counting it would predict a class that doesn't exist.
-            cumulative_probs = torch.cumprod(probabilities[:, :-1], dim=1)
-
-            predict_levels = cumulative_probs > 0.5
-            predictions = torch.sum(predict_levels, dim=1)
-
-            # P(label = k) = P(label > k - 1) - P(label > k)
-            lower = torch.cat([torch.ones_like(cumulative_probs[:, :1]), cumulative_probs], dim=1)
-            upper = torch.cat([cumulative_probs, torch.zeros_like(cumulative_probs[:, :1])], dim=1)
-            probabilities = lower - upper
+                probabilities = calibration.get_ordinal_log_probabilities(logits).exp()
+            # The number of levels that the label is above with a probability of more than 0.5: P(label > k) is 1 minus
+            # the probabilities of the classes up to k.
+            predictions = torch.sum(torch.cumsum(probabilities[:, :-1], dim=1) < 0.5, dim=1)
         else:
             if self.calibration_module is not None:
                 probabilities = self.calibration_module(logits)
@@ -186,6 +215,14 @@ class CategoryFeatureMixin(FeaturePreprocessingMixin):
             idx2str = preprocessing_parameters["vocab"]
             str2idx = {s: i for i, s in enumerate(idx2str)}
             str2freq = {k: str2freq.get(k, 0) for k in idx2str}
+
+        class_order = preprocessing_parameters.get("class_order")
+        if class_order is not None:
+            if isinstance(class_order, list) and preprocessing_parameters.get("lowercase", False):
+                class_order = [label.lower() for label in class_order]
+            idx2str = order_classes(idx2str, class_order, column.name)
+            str2idx = {s: i for i, s in enumerate(idx2str)}
+            str2freq = {s: str2freq.get(s, 0) for s in idx2str}
 
         if "fallback_label" in preprocessing_parameters:
             # This is a category output feature for LLMs
@@ -387,11 +424,11 @@ class CategoryOutputFeature(CategoryFeatureMixin, OutputFeature):
     def create_calibration_module(self, feature: CategoryOutputFeatureConfig) -> torch.nn.Module:
         """Creates the appropriate calibration module based on the feature config.
 
-        Today, only one type of calibration ("temperature_scaling") is available, but more options may be supported in
-        the future.
+        The logits of the CORN loss are not those of a softmax, so they need another one.
         """
         if feature.calibration:
-            calibration_cls = calibration.get_calibration_cls(CATEGORY, "temperature_scaling")
+            method = "ordinal_temperature_scaling" if self.use_cumulative_probs else "temperature_scaling"
+            calibration_cls = calibration.get_calibration_cls(CATEGORY, method)
             return calibration_cls(num_classes=self.num_classes)
         return None
 
@@ -416,6 +453,12 @@ class CategoryOutputFeature(CategoryFeatureMixin, OutputFeature):
     @property
     def output_shape(self) -> torch.Size:
         return torch.Size([1])
+
+    def get_metric_input(self, metric_name: str, predictions: dict[str, torch.Tensor]) -> torch.Tensor:
+        if self.use_cumulative_probs and metric_name == HITS_AT_K:
+            # It ranks the classes by their logits, but those of the CORN loss are not scores of the classes.
+            return predictions[PROBABILITIES]
+        return super().get_metric_input(metric_name, predictions)
 
     def metric_kwargs(self):
         return {"top_k": self.top_k, "num_classes": self.num_classes}
@@ -456,59 +499,7 @@ class CategoryOutputFeature(CategoryFeatureMixin, OutputFeature):
                 class_weights_list = [class_weights[s] for s in idx2str]
                 feature_config.loss.class_weights = class_weights_list
 
-        if getattr(feature_config.loss, "class_similarities_temperature", 0) > 0:
-            if feature_config.loss.class_similarities is not None:
-                similarities = feature_config.loss.class_similarities
-                temperature = feature_config.loss.class_similarities_temperature
-
-                curr_row = 0
-                first_row_length = 0
-                is_first_row = True
-                for row in similarities:
-                    if is_first_row:
-                        first_row_length = len(row)
-                        is_first_row = False
-                        curr_row += 1
-                    else:
-                        curr_row_length = len(row)
-                        if curr_row_length != first_row_length:
-                            raise ValueError(
-                                f"The length of row {curr_row} of the class_similarities "
-                                f"of {feature_config.column} is {curr_row_length}, different from the length of "
-                                f"the first row {first_row_length}. All rows must have "
-                                "the same length."
-                            )
-                        else:
-                            curr_row += 1
-                all_rows_length = first_row_length
-
-                if all_rows_length != len(similarities):
-                    raise ValueError(
-                        f"The class_similarities matrix of {feature_config.column} has "
-                        f"{len(similarities)} rows and {all_rows_length} columns, "
-                        "their number must be identical."
-                    )
-
-                if all_rows_length != feature_config.num_classes:
-                    raise ValueError(
-                        f"The size of the class_similarities matrix of {feature_config.column} is "
-                        f"{all_rows_length}, different from the number of classes ({feature_config.num_classes}). "
-                        "Check the metadata JSON file to see the classes "
-                        "and their order and "
-                        "consider <UNK> class too."
-                    )
-
-                similarities = np.array(similarities, dtype=np.float32)
-                for i in range(len(similarities)):
-                    similarities[i, :] = softmax(similarities[i, :], temperature=temperature)
-
-                feature_config.loss.class_similarities = similarities
-            else:
-                raise ValueError(
-                    "class_similarities_temperature > 0, "
-                    "but no class_similarities are provided "
-                    f"for feature {feature_config.column}"
-                )
+        check_class_similarities(feature_config.loss, feature_config.num_classes, feature_config.column)
 
     @staticmethod
     def calculate_overall_stats(predictions, targets, train_set_metadata):

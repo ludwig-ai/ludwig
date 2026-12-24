@@ -1,5 +1,13 @@
 from ludwig.api_annotations import DeveloperAPI
-from ludwig.constants import ACCURACY, CATEGORY, CATEGORY_DISTRIBUTION, MODEL_ECD, MODEL_LLM, SOFTMAX_CROSS_ENTROPY
+from ludwig.constants import (
+    ACCURACY,
+    CATEGORY,
+    CATEGORY_DISTRIBUTION,
+    CORN,
+    MODEL_ECD,
+    MODEL_LLM,
+    SOFTMAX_CROSS_ENTROPY,
+)
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.decoders.base import BaseDecoderConfig
 from ludwig.schema.decoders.utils import DecoderDataclassField
@@ -124,6 +132,12 @@ class ECDCategoryOutputFeatureConfig(CategoryOutputFeatureConfig):
         feature_type=CATEGORY,
         default="classifier",
     )
+
+    def __post_init__(self):
+        super().__post_init__()
+        # It is part of the preprocessing, so that a dataset that was cached for another loss is not used.
+        if self.loss.type == CORN and self.preprocessing.class_order is None:
+            self.preprocessing.class_order = "value"
 
 
 @DeveloperAPI

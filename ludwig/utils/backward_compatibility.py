@@ -977,3 +977,23 @@ def _remove_packing_of_inference_only_trainer(trainer: TrainerConfigDict) -> Tra
         trainer.pop("packing", None)
         trainer.pop("packing_max_sequences_per_pack", None)
     return trainer
+
+
+@register_config_transformation("0.18.4")
+def _remove_options_that_losses_ignored(config: ModelConfigDict) -> ModelConfigDict:
+    """Keeps the losses that a saved model was trained with, if they ignored some of their options."""
+    if not _is_saved_before(config, "0.18.4"):
+        return config
+    ignored_options = ["robust_lambda", "confidence_penalty", "class_similarities", "class_similarities_temperature"]
+    ignored_options_of_losses = {
+        "softmax_cross_entropy": ignored_options,
+        "sequence_softmax_cross_entropy": [*ignored_options, "unique"],
+        "next_token_softmax_cross_entropy": [*ignored_options, "unique", "class_weights"],
+    }
+    for feature in config.get(OUTPUT_FEATURES, []):
+        loss = feature.get(LOSS) or {}
+        for name in ignored_options_of_losses.get(loss.get(TYPE), []):
+            loss.pop(name, None)
+        if loss.get("robust_lambda", 0) > 1:
+            loss["robust_lambda"] = 1  # larger values are no longer valid
+    return config
