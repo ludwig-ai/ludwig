@@ -5,8 +5,13 @@ import pytest
 import torch
 
 from ludwig.backend import LOCAL_BACKEND
-from ludwig.constants import ENCODER, ENCODER_OUTPUT, TYPE
-from ludwig.features.category_feature import _CategoryPreprocessing, CategoryFeatureMixin, CategoryInputFeature
+from ludwig.constants import CORN, ENCODER, ENCODER_OUTPUT, LOGITS, PREDICTIONS, PROBABILITIES, TYPE
+from ludwig.features.category_feature import (
+    _CategoryPredict,
+    _CategoryPreprocessing,
+    CategoryFeatureMixin,
+    CategoryInputFeature,
+)
 from ludwig.schema.features.category_feature import ECDCategoryInputFeatureConfig
 from ludwig.schema.utils import load_config_with_kwargs
 from ludwig.utils.misc_utils import merge_dict
@@ -105,3 +110,22 @@ def test_visualizations_find_lowercase_labels():
     label_indices = _get_label_indices({"str2idx": str2idx, "preprocessing": {"lowercase": True}})
     assert _vectorize_ground_truth(ground_truth, label_indices).tolist() == [0, 1, 0]
     assert _get_label_indices({"str2idx": str2idx, "preprocessing": {"lowercase": False}}) is str2idx
+
+
+@pytest.mark.parametrize("last_logit", [-10.0, 0.0, 10.0])
+def test_corn_predictions_ignore_the_untrained_logit(last_logit: float):
+    # The CORN loss trains num_classes - 1 logits: P(label > 0), P(label > 1 | label > 0), ...
+    thresholds = torch.logit(torch.tensor([[0.2, 0.5, 0.5], [0.9, 0.4, 0.5], [0.9, 0.9, 0.2], [0.9, 0.9, 0.9]]))
+    logits = torch.cat([thresholds, torch.full((4, 1), last_logit)], dim=1)
+
+    predict = _CategoryPredict(use_cumulative_probs=True, loss_type=CORN)
+    outputs = predict({f"category::{LOGITS}": logits}, "category")
+
+    assert outputs[PREDICTIONS].tolist() == [0, 1, 2, 3]
+    expected = [
+        [0.8, 0.1, 0.05, 0.05],
+        [0.1, 0.54, 0.18, 0.18],
+        [0.1, 0.09, 0.648, 0.162],
+        [0.1, 0.09, 0.081, 0.729],
+    ]
+    assert torch.allclose(outputs[PROBABILITIES], torch.tensor(expected))
