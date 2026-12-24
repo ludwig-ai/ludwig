@@ -374,6 +374,10 @@ class CheckpointManager:
         """
         if self.top_k <= 0:
             return
+        if len(self.top_k_entries) >= self.top_k:
+            worst_value = self.top_k_entries[-1][0]
+            if metric_value >= worst_value if is_minimize else metric_value <= worst_value:
+                return
 
         tag = f"topk_{global_step}"
         save_path = os.path.join(self.directory, f"{tag}.ckpt")

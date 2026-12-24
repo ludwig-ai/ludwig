@@ -603,3 +603,143 @@ def test_search_for_a_metric_that_is_not_reported(tmp_path):
     }
     with pytest.raises(ValueError, match="`focal` is a loss function: use `loss`"):
         hyperopt(config, dataset=dataset, output_directory=str(tmp_path))
+
+
+@pytest.fixture(scope="module")
+def noisy_dataset() -> pd.DataFrame:
+    random = np.random.default_rng(0)
+    x, z = random.normal(100, 20, 300), random.normal(size=300)
+    noisy = x + random.normal(0, 20, 300)
+    return pd.DataFrame({"x": x, "z": z, "binary": noisy > 100, "category": np.digitize(noisy, [85, 115]).astype(str)})
+
+
+def train_on_noisy_dataset(dataset, directory, output_feature, encoder=None, **sections) -> LudwigModel:
+    config = {
+        "input_features": [
+            {"name": "x", "type": "number", "encoder": encoder or {"type": "dense"}},
+            {"name": "z", "type": "number", "encoder": {"type": "dense"}},
+        ],
+        "output_features": [output_feature],
+        "trainer": {"epochs": 3, "batch_size": 32, "learning_rate": 0.01},
+    }
+    config["trainer"].update(sections.pop("trainer", {}))
+    model = LudwigModel({**config, **sections}, backend="local", logging_level=logging.ERROR)
+    model.train(dataset, output_directory=str(directory), skip_save_processed_input=True)
+    return model
+
+
+@pytest.mark.parametrize(
+    "output_feature",
+    [
+        {"name": "binary", "type": "binary", "decoder": {"type": "mlp_classifier", "dropout": 0.5}},
+        {
+            "name": "category",
+            "type": "category",
+            "decoder": {"type": "classifier", "num_fc_layers": 1, "fc_dropout": 0.5},
+        },
+        {
+            "name": "category",
+            "type": "category",
+            "decoder": {"type": "mlp_classifier", "dropout": 0.5, "calibration": "temperature_scaling"},
+            "loss": {"type": "corn"},
+        },
+    ],
+    ids=["binary", "category", "calibrated_corn"],
+)
+def test_dropout_uncertainty(tmp_path, noisy_dataset, output_feature):
+    name = output_feature["name"]
+    output_feature = {**output_feature, "decoder": {**output_feature["decoder"], "mc_dropout_samples": 10}}
+    model = train_on_noisy_dataset(noisy_dataset, tmp_path, output_feature)
+    model.save(str(tmp_path / "saved"))
+    predictions, _ = model.predict(noisy_dataset, skip_save_predictions=False, output_directory=str(tmp_path))
+
+    uncertainty = predictions[f"{name}_uncertainty"]
+    assert len(uncertainty) == len(noisy_dataset)
+    assert uncertainty.between(0, 0.25).all() and uncertainty.max() > 1e-4
+    assert np.stack(predictions[f"{name}_probabilities"]).sum(axis=1) == pytest.approx(1, abs=1e-4)
+
+    loaded = LudwigModel.load(str(tmp_path / "saved"), backend="local")
+    loaded_predictions, _ = loaded.predict(noisy_dataset)
+    assert loaded_predictions[f"{name}_uncertainty"].to_numpy() == pytest.approx(uncertainty.to_numpy(), abs=1e-5)
+
+
+def test_calibration_of_decoder(tmp_path, noisy_dataset, caplog):
+    decoder = {"type": "mlp_classifier", "calibration": "temperature_scaling"}
+    with caplog.at_level(logging.INFO, logger="ludwig.utils.calibration"):
+        model = train_on_noisy_dataset(
+            noisy_dataset, tmp_path, {"name": "binary", "type": "binary", "decoder": decoder}
+        )
+    assert any(message.startswith("Optimal temperature") for message in caplog.messages)
+
+    # Other temperatures than the default of 1 have to survive saving the model.
+    model.model.output_features.get("binary").calibration_module.temperature.fill_(3)
+    model.save(str(tmp_path / "saved"))
+    loaded = LudwigModel.load(str(tmp_path / "saved"), backend="local")
+    assert loaded.model.output_features.get("binary").calibration_module.temperature.item() == 3
+
+
+def test_model_whose_calibration_was_not_saved_can_be_loaded(tmp_path, noisy_dataset, caplog):
+    decoder = {"type": "mlp_classifier", "calibration": "temperature_scaling"}
+    model = train_on_noisy_dataset(noisy_dataset, tmp_path, {"name": "binary", "type": "binary", "decoder": decoder})
+    calibration = model.model.output_features.get("binary").calibration_module
+    del calibration.temperature  # Earlier versions did not register it as a parameter if there was a GPU.
+    model.save(str(tmp_path / "saved"))
+    loaded = LudwigModel.load(str(tmp_path / "saved"), backend="local", logging_level=logging.WARNING)
+    assert loaded.model.output_features.get("binary").calibration_module.temperature.item() == 1
+    assert any("not calibrated" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize("encoder_type", ["ple", "bins"])
+@pytest.mark.parametrize("normalization", ["zscore", "log1p", None])
+def test_bins_contain_the_same_number_of_examples(tmp_path, noisy_dataset, encoder_type, normalization):
+    config = {
+        "input_features": [
+            {
+                "name": "x",
+                "type": "number",
+                "encoder": {"type": encoder_type, "num_bins": 10},
+                "preprocessing": {"normalization": normalization},
+            }
+        ],
+        "output_features": [{"name": "binary", "type": "binary"}],
+        "preprocessing": {"split": {"type": "random", "probabilities": [1, 0, 0]}},
+        "trainer": {"train_steps": 1},
+    }
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    training_set = model.train(noisy_dataset, output_directory=str(tmp_path)).preprocessed_data.training_set
+    model.save(str(tmp_path / "saved"))
+    edges = model.model.input_features.get("x").encoder_obj.bin_edges
+    inputs = next(values for column, values in training_set.dataset.items() if column.startswith("x_"))
+    assert np.histogram(inputs, edges.cpu().numpy())[0] == pytest.approx(len(inputs) / 10, abs=2)
+
+    loaded = LudwigModel.load(str(tmp_path / "saved"), backend="local")
+    assert torch.equal(loaded.model.input_features.get("x").encoder_obj.bin_edges, edges)
+
+
+@pytest.mark.parametrize("model_soup", ["uniform", "greedy"])
+def test_model_soup(tmp_path, noisy_dataset, model_soup):
+    trainer = {"model_soup": model_soup, "model_soup_top_k": 3, "epochs": 6}
+    model = train_on_noisy_dataset(noisy_dataset, tmp_path, {"name": "binary", "type": "binary"}, trainer=trainer)
+    metrics, _, _ = model.evaluate(noisy_dataset)
+    assert metrics["binary"]["roc_auc"] > 0.7
+
+
+def test_contrastive_pretraining(tmp_path, noisy_dataset, caplog):
+    """The embeddings of two features become more similar if one of them follows from the other."""
+    dataset = noisy_dataset.assign(z=(noisy_dataset["x"] - 100) ** 2)
+    trainer = {"contrastive_pretrain_epochs": 5}
+    with caplog.at_level(logging.INFO, logger="ludwig.trainers.trainer"):
+        train_on_noisy_dataset(dataset, tmp_path, {"name": "binary", "type": "binary"}, trainer=trainer)
+    losses = [float(m.rsplit(" ", 1)[1]) for m in caplog.messages if m.startswith("Contrastive pre-alignment")]
+    assert len(losses) == 5
+    assert losses[-1] < 0.9 * losses[0]
+
+
+def test_contrastive_pretraining_needs_two_features():
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "binary", "type": "binary"}],
+        "trainer": {"contrastive_pretrain_epochs": 1},
+    }
+    with pytest.raises(ConfigValidationError, match="at least 2"):
+        ModelConfig.from_dict(config)

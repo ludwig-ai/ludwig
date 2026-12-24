@@ -358,3 +358,4 @@ DROCC = "drocc"
 F1_MAX = "f1_max"
 ANOMALY_AUROC = "anomaly_auroc"
 UNCERTAINTY = "uncertainty"  # MC Dropout uncertainty output key
+DROPOUT_SAMPLES = "dropout_samples"  # logits of the passes of MC Dropout, [batch_size, passes, ...]

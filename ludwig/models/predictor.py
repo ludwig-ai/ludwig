@@ -234,9 +234,8 @@ class Predictor(BasePredictor):
 
                 predictions = defaultdict(list)
                 eval_steps = (
-                    self.dist_model.config_obj.trainer.eval_steps
-                    if hasattr(self.dist_model, "config_obj")
-                    and hasattr(self.dist_model.config_obj.trainer, "eval_steps")
+                    self.model.config_obj.trainer.eval_steps
+                    if hasattr(self.model, "config_obj") and hasattr(self.model.config_obj.trainer, "eval_steps")
                     else None
                 )
                 eval_steps_counter = 0
@@ -384,7 +383,7 @@ class Predictor(BasePredictor):
 @register_predictor([MODEL_LLM])
 class LlmPredictor(Predictor):
     def _predict_on_inputs(self, inputs: dict) -> dict:
-        return self.dist_model.generate(inputs)
+        return self.model.generate(inputs)  # the wrapper for several workers only has `forward`
 
     def _update_metrics(self, inputs: dict, targets: dict, predictions: dict) -> None:
         next_token_predictions = None
@@ -430,9 +429,8 @@ class LlmFineTunePredictor(Predictor):
 
                 predictions = defaultdict(list)
                 eval_steps = (
-                    self.dist_model.config_obj.trainer.eval_steps
-                    if hasattr(self.dist_model, "config_obj")
-                    and hasattr(self.dist_model.config_obj.trainer, "eval_steps")
+                    self.model.config_obj.trainer.eval_steps
+                    if hasattr(self.model, "config_obj") and hasattr(self.model.config_obj.trainer, "eval_steps")
                     else None
                 )
                 eval_steps_counter = 0

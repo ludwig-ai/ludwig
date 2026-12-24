@@ -1,7 +1,9 @@
+import contextlib
 import math
 import os
 import warnings
 from abc import abstractmethod
+from collections.abc import Iterator
 from functools import lru_cache
 
 import torch
@@ -419,3 +421,25 @@ def model_size(model: nn.Module):
     size += sum(param.nelement() * param.element_size() for param in model.parameters())
     size += sum(buffer.nelement() * buffer.element_size() for buffer in model.buffers())
     return size
+
+
+@contextlib.contextmanager
+def fixed_random_seed(seed: int, device: torch.device) -> Iterator[None]:
+    """Makes the random numbers of PyTorch reproducible in a block, without changing those that follow it.
+
+    Args:
+        seed: The seed to use in the block.
+        device: The device whose random numbers are used, in addition to those of the CPU.
+
+    Example:
+        >>> with fixed_random_seed(0, torch.device("cpu")):
+        ...     noise = torch.randn(3)  # the same in each run
+    """
+    mps_state = torch.mps.get_rng_state() if device.type == "mps" else None
+    with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+        torch.manual_seed(seed)
+        try:
+            yield
+        finally:
+            if mps_state is not None:
+                torch.mps.set_rng_state(mps_state)

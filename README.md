@@ -46,7 +46,7 @@ output_features:
 ludwig train --config model.yaml --dataset my_data.csv
 ```
 
-**Tech stack:** Python 3.12 · PyTorch 2.7+ · Pydantic 2 · Transformers 5 · Ray 2.54
+**Tech stack:** Python 3.12 · PyTorch 2.11+ · Pydantic 2 · Transformers 5 · Ray 2.10+
 
 Ludwig is hosted by the [Linux Foundation AI & Data](https://lfaidata.foundation/).
 
@@ -54,18 +54,20 @@ ______________________________________________________________________
 
 ## What's New in Ludwig 0.18
 
-| Feature                 | Description                                                                                                            |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| **GRPO training**       | Samples completions, scores them with your own Python reward function, and trains on the group-relative advantage      |
-| **Preference training** | DPO and ORPO train on chosen and rejected responses, KTO on responses labeled good or bad (0.18.1)                     |
-| **Group split**         | `split: {type: group, column: user_id}` keeps rows that share a value in the same split (0.18.1)                       |
-| **Optuna search**       | `executor: {type: optuna}` runs trials without Ray, with a choice of sampler, pruning and storage (0.18.1)             |
-| **Preference metrics**  | `evaluate` reports reward margin and accuracy for DPO, KTO and ORPO models (0.18.2)                                    |
-| **Upload any model**    | `ludwig upload hf_hub` uploads every model type to the Hugging Face Hub, not only LLMs (0.18.2)                        |
-| **Anomaly detection**   | Deep SVDD, Deep SAD and DROCC train with or without labels, and choose the threshold after the training (0.18.3)       |
-| **Audio encoders**      | Wav2Vec2, HuBERT and Whisper read files of any sampling rate, and can be fine-tuned (0.18.3)                           |
-| **LLM reliability**     | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
-| **torchao backend**     | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
+| Feature                    | Description                                                                                                            |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **GRPO training**          | Samples completions, scores them with your own Python reward function, and trains on the group-relative advantage      |
+| **Preference training**    | DPO and ORPO train on chosen and rejected responses, KTO on responses labeled good or bad (0.18.1)                     |
+| **Group split**            | `split: {type: group, column: user_id}` keeps rows that share a value in the same split (0.18.1)                       |
+| **Optuna search**          | `executor: {type: optuna}` runs trials without Ray, with a choice of sampler, pruning and storage (0.18.1)             |
+| **Preference metrics**     | `evaluate` reports reward margin and accuracy for DPO, KTO and ORPO models (0.18.2)                                    |
+| **Upload any model**       | `ludwig upload hf_hub` uploads every model type to the Hugging Face Hub, not only LLMs (0.18.2)                        |
+| **Anomaly detection**      | Deep SVDD, Deep SAD and DROCC train with or without labels, and choose the threshold after the training (0.18.3)       |
+| **Audio encoders**         | Wav2Vec2, HuBERT and Whisper read files of any sampling rate, and can be fine-tuned (0.18.3)                           |
+| **Prediction uncertainty** | `mc_dropout_samples` adds the uncertainty of each prediction, and `calibration` works in the decoder (0.18.4)          |
+| **Ordered classes**        | The `corn` loss learns ratings and levels in their order, which `class_order` can set (0.18.4)                         |
+| **LLM reliability**        | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
+| **torchao backend**        | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
 
 ### Added in 0.16
 

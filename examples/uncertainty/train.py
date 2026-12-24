@@ -260,7 +260,7 @@ def train_and_evaluate(
     )
 
     print(f"  Evaluating {name}...")
-    _, predictions, _ = model.predict(dataset=dataset)
+    predictions, _ = model.predict(dataset=dataset)
     return model, predictions
 
 
@@ -284,9 +284,9 @@ def main():
     mc_model, mc_preds = train_and_evaluate("mc_dropout", MC_DROPOUT_CONFIG, df, output_dir)
 
     # Extract probabilities
-    baseline_probs = baseline_preds["quality_probability_True"].values
-    calibrated_probs = calibrated_preds["quality_probability_True"].values
-    mc_probs = mc_preds["quality_probability_True"].values
+    baseline_probs = baseline_preds["quality_probabilities_True"].values
+    calibrated_probs = calibrated_preds["quality_probabilities_True"].values
+    mc_probs = mc_preds["quality_probabilities_True"].values
 
     # Compute ECE
     baseline_ece = expected_calibration_error(baseline_probs, labels)

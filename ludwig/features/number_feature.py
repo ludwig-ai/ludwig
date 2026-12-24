@@ -23,7 +23,7 @@ import pandas as pd
 import torch
 from torch import nn
 
-from ludwig.constants import COLUMN, HIDDEN, LOGITS, NAME, NUMBER, PREDICTIONS, PROC_COLUMN
+from ludwig.constants import COLUMN, HIDDEN, LOGITS, NAME, NUMBER, PREDICTIONS, PREPROCESSING, PROC_COLUMN
 from ludwig.features.base_feature import (
     BasePostprocessingModule,
     BasePreprocessingModule,
@@ -45,6 +45,9 @@ from ludwig.utils.misc_utils import get_from_registry
 from ludwig.utils.types import PreprocessingInput
 
 logger = logging.getLogger(__name__)
+
+# Of the training examples, including the minimum and maximum. Encoders with more bins interpolate between them.
+NUM_QUANTILES = 129
 
 
 class NumberTransformer(nn.Module, ABC):
@@ -258,6 +261,26 @@ def get_transformer(metadata, preprocessing_parameters) -> NumberTransformer:
     )(**metadata)
 
 
+def get_bin_edges(metadata: FeatureMetadataDict, num_bins: int) -> list[float]:
+    """Returns the edges of bins that contain about the same number of training examples each.
+
+    Args:
+        metadata: The metadata of a number input feature, with the quantiles of its raw values.
+        num_bins: The number of bins.
+
+    Returns:
+        The `num_bins + 1` edges, normalized like the inputs of the encoder.
+
+    Example:
+        >>> get_bin_edges({"quantiles": [0.0, 1.0, 10.0], "preprocessing": {"normalization": None}}, num_bins=2)
+        [0.0, 1.0, 10.0]
+    """
+    quantiles = np.asarray(metadata["quantiles"], dtype=np.float64)
+    edges = np.interp(np.linspace(0, 1, num_bins + 1), np.linspace(0, 1, len(quantiles)), quantiles)
+    # All normalizations are increasing functions, so the normalized edges separate the same examples.
+    return get_transformer(metadata, metadata[PREPROCESSING]).transform(edges).tolist()
+
+
 class _OutlierReplacer(torch.nn.Module):
     def __init__(self, metadata: TrainingSetMetadataDict):
         super().__init__()
@@ -355,19 +378,14 @@ class NumberFeatureMixin(FeaturePreprocessingMixin):
         if outlier_strategy is not None and ("mean" not in params or "std" not in params):
             params.update(ZScoreTransformer.fit_transform_params(column, backend))
 
-        # Compute PLE bin edges if this is an input feature using the PLE encoder
         if is_input_feature:
-            input_features = config.get("input_features", [])
-            for feat in input_features:
-                if isinstance(feat, dict) and feat.get("name") == config.get("_current_feature_name"):
-                    encoder_cfg = feat.get("encoder", {})
-                    if isinstance(encoder_cfg, dict) and encoder_cfg.get("type") == "ple":
-                        num_bins = encoder_cfg.get("num_bins", 64)
-                        quantiles = np.linspace(0, 1, num_bins + 1)
-                        col_values = column.dropna().astype(np.float32) if hasattr(column, "dropna") else column
-                        bin_edges = np.percentile(col_values, quantiles * 100).tolist()
-                        params["ple_bin_edges"] = bin_edges
-                        break
+            # Some encoders need them for their bins. They do not depend on the encoder, because models with different
+            # encoders can share a preprocessed dataset, such as the trials of a hyperparameter optimization.
+            quantiles = backend.df_engine.compute(
+                column.astype(np.float32).quantile(np.linspace(0, 1, NUM_QUANTILES).tolist())
+            )
+            if np.isfinite(quantiles).all():
+                params["quantiles"] = [float(quantile) for quantile in quantiles]
 
         return params
 
@@ -421,13 +439,9 @@ class NumberInputFeature(NumberFeatureMixin, InputFeature):
         else:
             self.encoder_obj = self.initialize_encoder(input_feature_config.encoder)
 
-        # Set PLE bin edges from config metadata if available
-        if (
-            hasattr(input_feature_config.encoder, "ple_bin_edges")
-            and input_feature_config.encoder.ple_bin_edges is not None
-            and hasattr(self.encoder_obj, "set_bin_edges")
-        ):
-            self.encoder_obj.set_bin_edges(input_feature_config.encoder.ple_bin_edges)
+        bin_edges = getattr(input_feature_config.encoder, "bin_edges", None)
+        if bin_edges is not None:
+            self.encoder_obj.set_bin_edges(bin_edges)
 
     def forward(self, inputs):
         if not isinstance(inputs, torch.Tensor):
@@ -455,10 +469,9 @@ class NumberInputFeature(NumberFeatureMixin, InputFeature):
 
     @staticmethod
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
-        # Pass PLE bin edges from metadata to encoder config
-        if hasattr(feature_config, "encoder") and hasattr(feature_config.encoder, "type"):
-            if feature_config.encoder.type == "ple" and "ple_bin_edges" in feature_metadata:
-                feature_config.encoder.ple_bin_edges = feature_metadata["ple_bin_edges"]
+        # Models of versions before 0.18.4 have no quantiles, and keep the edges that are saved with their weights.
+        if hasattr(feature_config.encoder, "bin_edges") and "quantiles" in feature_metadata:
+            feature_config.encoder.bin_edges = get_bin_edges(feature_metadata, feature_config.encoder.num_bins)
 
     @staticmethod
     def get_schema_cls():

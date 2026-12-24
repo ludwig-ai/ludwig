@@ -277,11 +277,11 @@ class ClassifierConfig(BaseDecoderConfig):
     mc_dropout_samples: int = schema_utils.NonNegativeInteger(
         default=0,
         description=(
-            "Number of Monte Carlo forward passes to run at inference time with dropout enabled. "
-            "When > 0, the decoder is run mc_dropout_samples times and the mean of the resulting "
-            "probability distributions is used as the prediction; the variance across runs is reported "
-            "as an 'uncertainty' tensor alongside 'predictions' and 'probabilities'. "
-            "Setting this to 0 (default) disables MC Dropout. "
+            "Number of Monte Carlo passes with dropout to run for predictions. When > 0, the combiner and the "
+            "output feature run this many times with dropout enabled, and the encoders once. The mean of the "
+            "probabilities is used for the predictions, and an additional column `<feature name>_uncertainty` contains "
+            "the variance of the probability of `True` (binary) or of the predicted class (category). It needs `dropout` "
+            "or `fc_dropout` in the decoder, or `dropout` in the combiner. 0 (default) disables it. "
             "See: Gal & Ghahramani, 'Dropout as a Bayesian Approximation', ICML 2016."
         ),
     )
@@ -389,11 +389,11 @@ class MLPClassifierConfig(BaseDecoderConfig):
     mc_dropout_samples: int = schema_utils.NonNegativeInteger(
         default=0,
         description=(
-            "Number of Monte Carlo forward passes to run at inference time with dropout enabled. "
-            "When > 0, the decoder is run mc_dropout_samples times and the mean of the resulting "
-            "probability distributions is used as the prediction; the variance across runs is reported "
-            "as an 'uncertainty' tensor alongside 'predictions' and 'probabilities'. "
-            "Setting this to 0 (default) disables MC Dropout. "
+            "Number of Monte Carlo passes with dropout to run for predictions. When > 0, the combiner and the "
+            "output feature run this many times with dropout enabled, and the encoders once. The mean of the "
+            "probabilities is used for the predictions, and an additional column `<feature name>_uncertainty` contains "
+            "the variance of the probability of `True` (binary) or of the predicted class (category). It needs `dropout` "
+            "or `fc_dropout` in the decoder, or `dropout` in the combiner. 0 (default) disables it. "
             "See: Gal & Ghahramani, 'Dropout as a Bayesian Approximation', ICML 2016."
         ),
     )

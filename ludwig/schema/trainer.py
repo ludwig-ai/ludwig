@@ -521,13 +521,16 @@ class ECDTrainerConfig(BaseTrainerConfig):
             "run before the main training loop. 0 disables pre-alignment (default). A brief "
             "warmup (1-3 epochs) is usually enough to pull encoder output spaces into "
             "alignment so the downstream combiner sees already-comparable representations. "
+            "It uses the Adam optimizer with `learning_rate`, and needs at least two input features. "
             "Inspired by CLIP-style alignment (Radford et al., ICML 2021) adapted to Ludwig's "
             "multi-encoder ECD architecture."
         ),
     )
 
-    contrastive_pretrain_temperature: float = schema_utils.NonNegativeFloat(
+    contrastive_pretrain_temperature: float = schema_utils.FloatRange(
         default=0.07,
+        min=0.0,
+        min_inclusive=False,
         description=(
             "Initial InfoNCE temperature for contrastive pre-alignment. Lower values sharpen "
             "the softmax. 0.07 matches CLIP's initial value."

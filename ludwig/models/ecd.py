@@ -1,12 +1,14 @@
 import logging
 import os
+from collections.abc import Iterable
 
 import numpy as np
 import torch
+from torch.nn.modules.dropout import _DropoutNd
 
 from ludwig.accounting.used_tokens import get_used_tokens_for_ecd
 from ludwig.combiners.combiners import create_combiner
-from ludwig.constants import MODEL_ECD, MODEL_LLM, USED_TOKENS
+from ludwig.constants import DROPOUT_SAMPLES, ENCODER_OUTPUT, LOGITS, MODEL_ECD, MODEL_LLM, USED_TOKENS
 from ludwig.globals import MODEL_WEIGHTS_FILE_NAME, MODEL_WEIGHTS_SAFETENSORS_FILE_NAME
 from ludwig.models.base import BaseModel
 from ludwig.schema.model_types.ecd import ECDModelConfig
@@ -15,7 +17,7 @@ from ludwig.utils.augmentation_utils import AugmentationPipelines
 from ludwig.utils.data_utils import clear_data_cache
 from ludwig.utils.fs_utils import open_file
 from ludwig.utils.state_dict_backward_compatibility import update_state_dict
-from ludwig.utils.torch_utils import get_torch_device
+from ludwig.utils.torch_utils import fixed_random_seed, get_torch_device
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +85,19 @@ class ECD(BaseModel):
             self.modality_dropout = ModalityDropout(feature_shapes, modality_dropout_prob)
         else:
             self.modality_dropout = None
+
+        # ================ Monte Carlo Dropout ================
+        self._mc_dropout_samples = {
+            name: feature.mc_dropout_samples
+            for name, feature in self.output_features.items()
+            if feature.mc_dropout_samples > 0
+        }
+        if self._mc_dropout_samples and not any(layer.p > 0 for layer in self._get_dropout_layers()):
+            logger.warning(
+                f"`mc_dropout_samples` is set for {sorted(self._mc_dropout_samples)}, but neither the combiner nor the "
+                "output features have dropout, so the uncertainty of all predictions will be 0. Set `dropout` or "
+                "`fc_dropout` in the decoder, or `dropout` in the combiner."
+            )
 
         # After constructing all layers, clear the cache to free up memory
         clear_data_cache()
@@ -186,9 +201,44 @@ class ECD(BaseModel):
         combiner_outputs = self.combine(encoder_outputs)
         decoder_outputs = self.decode(combiner_outputs, targets, mask)
 
+        # The samples are only for predictions. With gradients, the model is being explained or exported.
+        if self._mc_dropout_samples and targets is None and not self.training and not torch.is_grad_enabled():
+            self._add_dropout_samples(decoder_outputs, encoder_outputs, mask)
+
         # Compute the number of used tokens.
         decoder_outputs[USED_TOKENS] = get_used_tokens_for_ecd(inputs, targets)
         return decoder_outputs
+
+    def _get_dropout_layers(self) -> list[_DropoutNd]:
+        """Returns the dropout layers after the encoders, which are those that Monte Carlo dropout samples."""
+        modules = [*self.combiner.modules(), *self.output_features.modules()]
+        return [module for module in modules if isinstance(module, _DropoutNd)]
+
+    def _add_dropout_samples(self, decoder_outputs: dict[str, torch.Tensor], encoder_outputs, mask) -> None:
+        """Adds the logits of several passes with random dropout to the outputs, to estimate their uncertainty.
+
+        The encoders run only once, because they can be large pretrained models. The random numbers are always the same,
+        so that predictions are reproducible, and evaluating a model does not change how its training continues.
+        """
+        dropout_layers = self._get_dropout_layers()
+        samples = {name: [] for name in self._mc_dropout_samples}
+        device = next(iter(encoder_outputs.values()))[ENCODER_OUTPUT].device
+        try:
+            for layer in dropout_layers:
+                layer.train()
+            with fixed_random_seed(self._random_seed or 0, device):
+                for index in range(max(self._mc_dropout_samples.values())):
+                    outputs = self.decode(self.combine(encoder_outputs), None, mask)
+                    for name, num_samples in self._mc_dropout_samples.items():
+                        if index < num_samples:
+                            samples[name].append(output_feature_utils.get_output_feature_tensor(outputs, name, LOGITS))
+        finally:
+            for layer in dropout_layers:
+                layer.eval()
+        for name, logits in samples.items():
+            output_feature_utils.set_output_feature_tensor(
+                decoder_outputs, name, DROPOUT_SAMPLES, torch.stack(logits, dim=1)
+            )
 
     def unskip(self):
         for k in self.input_features:
@@ -236,12 +286,12 @@ class ECD(BaseModel):
         if os.path.exists(safetensors_path):
             from safetensors.torch import load_model
 
-            load_model(self, safetensors_path, device=device)
+            self._check_loaded_keys(*load_model(self, safetensors_path, strict=False, device=device))
         elif os.path.exists(legacy_path):
             logger.info("Loading legacy pickle checkpoint (no SafeTensors file found)")
             with open_file(legacy_path, "rb") as f:
                 state_dict = torch.load(f, map_location=device, weights_only=True)
-                self.load_state_dict(update_state_dict(state_dict))
+                self._check_loaded_keys(*self.load_state_dict(update_state_dict(state_dict), strict=False))
         else:
             # Try open_file for remote paths (fsspec)
             try:
@@ -250,11 +300,27 @@ class ECD(BaseModel):
 
                     # Remote path: load bytes, then load_state_dict (ties may not be restored)
                     state_dict = safetensors_load(f.read())
-                    self.load_state_dict(update_state_dict(state_dict))
+                    self._check_loaded_keys(*self.load_state_dict(update_state_dict(state_dict), strict=False))
             except FileNotFoundError:
                 with open_file(legacy_path, "rb") as f:
                     state_dict = torch.load(f, map_location=device, weights_only=True)
-                    self.load_state_dict(update_state_dict(state_dict))
+                    self._check_loaded_keys(*self.load_state_dict(update_state_dict(state_dict), strict=False))
+
+    @staticmethod
+    def _check_loaded_keys(missing_keys: Iterable[str], unexpected_keys: Iterable[str]) -> None:
+        """Raises an error if the saved weights do not fit the model, except for a calibration that was not saved."""
+        missing_keys, unexpected_keys = set(missing_keys), set(unexpected_keys)
+        calibration_keys = {key for key in missing_keys if "._calibration_module." in key}
+        if calibration_keys:
+            logger.warning(
+                "The probabilities of this model are not calibrated, because versions of Ludwig before 0.18.4 did not "
+                "save the calibration of models that were trained on a GPU. Train the model again to calibrate it."
+            )
+        if missing_keys - calibration_keys or unexpected_keys:
+            raise RuntimeError(
+                "The saved weights do not fit the model. "
+                f"Missing: {sorted(missing_keys - calibration_keys)}. Unexpected: {sorted(unexpected_keys)}."
+            )
 
     def get_args(self):
         """Returns init arguments for constructing this model."""

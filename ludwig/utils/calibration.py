@@ -151,7 +151,8 @@ class TemperatureScaling(CalibrationModule):
         self.num_classes = 2 if binary else num_classes
         self.binary = binary
         self.device = "cuda" if torch.cuda.is_available() and torch.cuda.device_count() > 0 else "cpu"
-        self.temperature = nn.Parameter(torch.ones(1), requires_grad=False).to(self.device)
+        # A parameter that is moved with `to` becomes a normal tensor, which is not saved with the model.
+        self.temperature = nn.Parameter(torch.ones(1, device=self.device), requires_grad=False)
 
     def train_calibration(
         self, logits: torch.Tensor | np.ndarray, labels: torch.Tensor | np.ndarray
@@ -280,8 +281,8 @@ class MatrixScaling(CalibrationModule):
         super().__init__()
         self.num_classes = num_classes
         self.device = "cuda" if torch.cuda.is_available() and torch.cuda.device_count() > 0 else "cpu"
-        self.w = nn.Parameter(torch.eye(self.num_classes), requires_grad=False).to(self.device)
-        self.b = nn.Parameter(torch.zeros(self.num_classes), requires_grad=False).to(self.device)
+        self.w = nn.Parameter(torch.eye(self.num_classes, device=self.device), requires_grad=False)
+        self.b = nn.Parameter(torch.zeros(self.num_classes, device=self.device), requires_grad=False)
         self.off_diagonal_l2 = off_diagonal_l2
         self.mu = off_diagonal_l2 if mu is None else mu
 

@@ -23,7 +23,7 @@ class NumberMetadata:
     q1: float | None = None
     q2: float | None = None
     q3: float | None = None
-    ple_bin_edges: list[float] | None = None
+    quantiles: list[float] | None = None
     normalization: str | None = None
 
     def to_dict(self) -> dict:

@@ -132,7 +132,7 @@ class PeriodicEncoder(Encoder):
 @DeveloperAPI
 @register_encoder("bins", [NUMBER])
 class BinsEncoder(Encoder):
-    """Binning encoder: discretize numbers into equal-width or equal-frequency bins.
+    """Binning encoder: discretize numbers into bins with about the same number of training examples each.
 
     Simpler alternative to PLE. Good for small/medium datasets where PLE may overfit.
     Each bin gets a learned embedding.

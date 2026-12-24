@@ -38,7 +38,7 @@ class PLEEncoderConfig(BaseEncoderConfig):
     )
 
     # Internal field: set from training data metadata, not user-configurable
-    ple_bin_edges: list[float] | None = schema_utils.List(
+    bin_edges: list[float] | None = schema_utils.List(
         default=None,
         description="[Internal] Quantile bin edges computed from training data. Set automatically.",
     )
@@ -80,7 +80,7 @@ class PeriodicEncoderConfig(BaseEncoderConfig):
 @DeveloperAPI
 @register_encoder_config("bins", [NUMBER])
 class BinsEncoderConfig(BaseEncoderConfig):
-    """Binning encoder: discretize numbers into equal-width or equal-frequency bins.
+    """Binning encoder: discretize numbers into bins with about the same number of training examples each.
 
     Simpler alternative to PLE. Good for small/medium datasets where PLE may overfit.
     Each bin gets a learned embedding.
@@ -106,7 +106,7 @@ class BinsEncoderConfig(BaseEncoderConfig):
     )
 
     # Internal field: set from training data metadata, not user-configurable
-    bins_bin_edges: list[float] | None = schema_utils.List(
+    bin_edges: list[float] | None = schema_utils.List(
         default=None,
-        description="[Internal] Bin edges computed from training data. Set automatically.",
+        description="[Internal] Quantile bin edges computed from training data. Set automatically.",
     )

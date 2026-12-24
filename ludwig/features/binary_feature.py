@@ -18,7 +18,18 @@ import logging
 import numpy as np
 import torch
 
-from ludwig.constants import BINARY, COLUMN, HIDDEN, LOGITS, NAME, PREDICTIONS, PROBABILITIES, PROBABILITY, PROC_COLUMN
+from ludwig.constants import (
+    BINARY,
+    COLUMN,
+    HIDDEN,
+    LOGITS,
+    NAME,
+    PREDICTIONS,
+    PROBABILITIES,
+    PROBABILITY,
+    PROC_COLUMN,
+    UNCERTAINTY,
+)
 from ludwig.error import InputDataError
 from ludwig.features.base_feature import (
     BasePostprocessingModule,
@@ -107,17 +118,17 @@ class _BinaryPredict(PredictModule):
     def forward(self, inputs: dict[str, torch.Tensor], feature_name: str) -> dict[str, torch.Tensor]:
         logits = output_feature_utils.get_output_feature_tensor(inputs, feature_name, self.logits_key)
 
-        if self.calibration_module is not None:
-            probabilities = self.calibration_module(logits)
+        get_probabilities = self.calibration_module if self.calibration_module is not None else torch.sigmoid
+        outputs = {self.logits_key: logits}
+        sampled = self.average_dropout_samples(inputs, feature_name, get_probabilities)
+        if sampled is None:
+            probabilities = get_probabilities(logits)
         else:
-            probabilities = torch.sigmoid(logits)
+            probabilities, outputs[UNCERTAINTY] = sampled
 
-        predictions = probabilities >= self.threshold
-        return {
-            self.probabilities_key: probabilities,
-            self.predictions_key: predictions,
-            self.logits_key: logits,
-        }
+        outputs[self.probabilities_key] = probabilities
+        outputs[self.predictions_key] = probabilities >= self.threshold
+        return outputs
 
 
 class BinaryFeatureMixin(FeaturePreprocessingMixin):
@@ -296,7 +307,7 @@ class BinaryOutputFeature(BinaryFeatureMixin, OutputFeature):
         Today, only one type of calibration ("temperature_scaling") is available, but more options may be supported in
         the future.
         """
-        if feature.calibration:
+        if self.is_calibration_enabled(feature):
             calibration_cls = calibration.get_calibration_cls(BINARY, "temperature_scaling")
             return calibration_cls(binary=True)
         return None
@@ -308,7 +319,7 @@ class BinaryOutputFeature(BinaryFeatureMixin, OutputFeature):
         return _BinaryPredict(threshold, calibration_module=self.calibration_module)
 
     def get_prediction_set(self):
-        return {PREDICTIONS, PROBABILITIES, LOGITS}
+        return {PREDICTIONS, PROBABILITIES, LOGITS} | ({UNCERTAINTY} if self.mc_dropout_samples else set())
 
     @classmethod
     def get_output_dtype(cls):

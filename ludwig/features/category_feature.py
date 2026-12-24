@@ -32,6 +32,7 @@ from ludwig.constants import (
     PROBABILITY,
     PROC_COLUMN,
     PROJECTION_INPUT,
+    UNCERTAINTY,
 )
 from ludwig.error import InputDataError
 from ludwig.features.base_feature import (
@@ -162,19 +163,14 @@ class _CategoryPredict(PredictModule):
     def forward(self, inputs: dict[str, torch.Tensor], feature_name: str) -> dict[str, torch.Tensor]:
         logits = output_feature_utils.get_output_feature_tensor(inputs, feature_name, self.logits_key)
 
+        sampled = self.average_dropout_samples(inputs, feature_name, self._logits_to_probabilities)
+        probabilities = self._logits_to_probabilities(logits) if sampled is None else sampled[0]
+
         if self.use_cumulative_probs:
-            if self.calibration_module is not None:
-                probabilities = self.calibration_module(logits)
-            else:
-                probabilities = calibration.get_ordinal_log_probabilities(logits).exp()
             # The number of levels that the label is above with a probability of more than 0.5: P(label > k) is 1 minus
             # the probabilities of the classes up to k.
             predictions = torch.sum(torch.cumsum(probabilities[:, :-1], dim=1) < 0.5, dim=1)
         else:
-            if self.calibration_module is not None:
-                probabilities = self.calibration_module(logits)
-            else:
-                probabilities = self.get_probabilities(logits, -1)
             predictions = torch.argmax(probabilities, -1)
 
         predictions = predictions.long()
@@ -183,7 +179,19 @@ class _CategoryPredict(PredictModule):
         # predictions: [batch_size]
         # probabilities: [batch_size, num_classes]
         # logits: [batch_size, num_classes]
-        return {self.predictions_key: predictions, self.probabilities_key: probabilities, self.logits_key: logits}
+        # uncertainty: [batch_size], only with Monte Carlo dropout
+        outputs = {self.predictions_key: predictions, self.probabilities_key: probabilities, self.logits_key: logits}
+        if sampled is not None:
+            outputs[UNCERTAINTY] = sampled[1].gather(-1, predictions.unsqueeze(-1)).squeeze(-1)
+        return outputs
+
+    def _logits_to_probabilities(self, logits: torch.Tensor) -> torch.Tensor:
+        """Returns the probabilities of the classes, calibrated if there is a calibration module."""
+        if self.calibration_module is not None:
+            return self.calibration_module(logits)
+        if self.use_cumulative_probs:
+            return calibration.get_ordinal_log_probabilities(logits).exp()
+        return self.get_probabilities(logits, -1)
 
 
 class CategoryFeatureMixin(FeaturePreprocessingMixin):
@@ -426,7 +434,7 @@ class CategoryOutputFeature(CategoryFeatureMixin, OutputFeature):
 
         The logits of the CORN loss are not those of a softmax, so they need another one.
         """
-        if feature.calibration:
+        if self.is_calibration_enabled(feature):
             method = "ordinal_temperature_scaling" if self.use_cumulative_probs else "temperature_scaling"
             calibration_cls = calibration.get_calibration_cls(CATEGORY, method)
             return calibration_cls(num_classes=self.num_classes)
@@ -440,7 +448,7 @@ class CategoryOutputFeature(CategoryFeatureMixin, OutputFeature):
         )
 
     def get_prediction_set(self):
-        return {PREDICTIONS, PROBABILITIES, LOGITS}
+        return {PREDICTIONS, PROBABILITIES, LOGITS} | ({UNCERTAINTY} if self.mc_dropout_samples else set())
 
     @property
     def input_shape(self) -> torch.Size:

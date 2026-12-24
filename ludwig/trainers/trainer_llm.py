@@ -487,7 +487,7 @@ class FineTuneTrainer(Trainer):
         # Setting collect_predictions=True currently causes an error when doing batch evaluation because the outputs
         # can be of variable sizes but we try to concatenate them into a single tensor.
 
-        tokenizer = self.dist_model.tokenizer
+        tokenizer = self.model.tokenizer
 
         # There should only be one key in the dict for LLMs
         input_key = list(input_target_output_dict["inputs"].keys())[0]
