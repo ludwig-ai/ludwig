@@ -300,11 +300,11 @@ ______________________________________________________________________
 
 ### LLM & Alignment
 
-| Use Case                              | Link                                                                                |
-| ------------------------------------- | ----------------------------------------------------------------------------------- |
-| LLM instruction tuning (LoRA + QLoRA) | [examples/llm](https://ludwig.ai/latest/examples/llm/llm_finetuning)                |
-| DPO / GRPO alignment                  | [examples/llm/alignment](https://ludwig.ai/latest/examples/llm/alignment)           |
-| Advanced PEFT (PiSSA, OFT, VBLoRA, …) | [examples/llms/peft_advanced](https://ludwig.ai/latest/examples/llms/peft_advanced) |
+| Use Case                              | Link                                                                                             |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| LLM instruction tuning (LoRA + QLoRA) | [examples/llm](https://ludwig.ai/latest/examples/llm/llm_finetuning)                             |
+| DPO / GRPO alignment                  | [examples/llm/alignment](https://ludwig.ai/latest/examples/llm/alignment)                        |
+| Advanced PEFT (PiSSA, OFT, VBLoRA, …) | [examples/llms/peft_advanced](https://ludwig.ai/latest/examples/llms/peft_advanced)              |
 | VLM fine-tuning (LLaVA, Qwen2-VL)     | [examples/vlm_finetuning](https://github.com/ludwig-ai/ludwig/tree/main/examples/vlm_finetuning) |
 
 ### Tabular & Multimodal
