@@ -129,10 +129,18 @@ class _CategoryPredict(PredictModule):
                 probabilities = self.calibration_module(logits)
             else:
                 probabilities = torch.sigmoid(logits)
-            probabilities = torch.cumprod(probabilities, dim=1)
 
-            predict_levels = probabilities > 0.5
+            # Logit k is for "label > k" and there is no label above the last class, so the loss never trains the last
+            # logit. Counting it would predict a class that doesn't exist.
+            cumulative_probs = torch.cumprod(probabilities[:, :-1], dim=1)
+
+            predict_levels = cumulative_probs > 0.5
             predictions = torch.sum(predict_levels, dim=1)
+
+            # P(label = k) = P(label > k - 1) - P(label > k)
+            lower = torch.cat([torch.ones_like(cumulative_probs[:, :1]), cumulative_probs], dim=1)
+            upper = torch.cat([cumulative_probs, torch.zeros_like(cumulative_probs[:, :1])], dim=1)
+            probabilities = lower - upper
         else:
             if self.calibration_module is not None:
                 probabilities = self.calibration_module(logits)
