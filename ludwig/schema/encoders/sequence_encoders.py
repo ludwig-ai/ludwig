@@ -8,6 +8,7 @@ from ludwig.schema import utils as schema_utils
 from ludwig.schema.encoders.base import BaseEncoderConfig
 from ludwig.schema.encoders.utils import register_encoder_config
 from ludwig.schema.metadata import ENCODER_METADATA
+from ludwig.schema.metadata.parameter_metadata import INTERNAL_ONLY
 
 if TYPE_CHECKING:
     from ludwig.schema.features.preprocessing.sequence import SequencePreprocessingConfig
@@ -83,6 +84,16 @@ UNUSED_RNN_PARAMETERS = dict.fromkeys(
 @DeveloperAPI
 class SequenceEncoderConfig(BaseEncoderConfig):
     """Base class for sequence encoders."""
+
+    pad_idx: int | None = schema_utils.NonNegativeInteger(
+        default=None,
+        allow_none=True,
+        description=(
+            "The id of the padding token of a text feature. It is set from the tokenizer and saved with trained models. "
+            "Models saved without it were trained with the padding id of Ludwig's own vocabularies."
+        ),
+        parameter_metadata=INTERNAL_ONLY,
+    )
 
     def set_fixed_preprocessing_params(self, model_type: str, preprocessing: "SequencePreprocessingConfig"):
         if isinstance(preprocessing, dict):

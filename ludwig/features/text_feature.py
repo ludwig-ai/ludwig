@@ -257,6 +257,9 @@ class TextFeatureMixin(FeaturePreprocessingMixin):
 class TextInputFeature(TextFeatureMixin, SequenceInputFeature):
     def __init__(self, input_feature_config: TextInputFeatureConfig, encoder_obj=None, **kwargs):
         super().__init__(input_feature_config, encoder_obj=encoder_obj, **kwargs)
+        # Pretrained tokenizers have their own padding id.
+        pad_idx = input_feature_config.encoder.pad_idx
+        self.pad_idx = SpecialSymbol.PADDING.value if pad_idx is None else pad_idx
 
     def forward(self, inputs, mask=None):
         if not isinstance(inputs, torch.Tensor):
@@ -264,7 +267,9 @@ class TextInputFeature(TextFeatureMixin, SequenceInputFeature):
         if len(inputs.shape) != 2:
             raise ValueError(f"Text feature inputs must be 2D (batch x seq_len), got shape {tuple(inputs.shape)}.")
 
-        inputs_mask = torch.not_equal(inputs, SpecialSymbol.PADDING.value)
+        inputs_mask = torch.not_equal(inputs, self.pad_idx)
+        # Attention needs at least one token, also for an empty text.
+        inputs_mask = inputs_mask | ~inputs_mask.any(dim=1, keepdim=True)
 
         inputs_exp = inputs.type(torch.int32)
         lengths = torch.sum(inputs_mask.type(torch.int32), dim=1)

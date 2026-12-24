@@ -4,8 +4,19 @@ import torch
 from transformers import AutoTokenizer
 
 from ludwig.backend import LocalBackend
-from ludwig.constants import IGNORE_INDEX_TOKEN_ID, LOGITS, PREDICTIONS, PROBABILITIES
+from ludwig.constants import (
+    ENCODER_OUTPUT,
+    IGNORE_INDEX_TOKEN_ID,
+    LENGTHS,
+    LOGITS,
+    MODEL_ECD,
+    PREDICTIONS,
+    PREPROCESSING,
+    PROBABILITIES,
+    TEXT,
+)
 from ludwig.features import text_feature
+from ludwig.schema.features.utils import get_input_feature_cls
 
 TEST_MODEL_NAME = "hf-internal-testing/tiny-random-OPTForCausalLM"
 
@@ -139,3 +150,58 @@ def test_get_decoded_targets_and_predictions(vocab_size, targets, predictions):
     assert all(isinstance(x, str) for x in decoded_targets)
     assert all(isinstance(x, str) for x in decoded_predictions)
     assert decoded_targets == decoded_predictions == decoded_texts_gt
+
+
+def _create_text_input_feature(pad_idx: int | None, encoder_type: str = "bert"):
+    """Creates a feature with a small encoder from a config that was saved and loaded."""
+    encoder = {
+        "type": encoder_type,
+        "use_pretrained": False,
+        "reduce_output": "cls_pooled",
+        "hidden_size": 16,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 2,
+        "intermediate_size": 16,
+        "max_position_embeddings": 32,
+    }
+    feature_cls = get_input_feature_cls(MODEL_ECD, TEXT)
+    config = feature_cls.from_dict({"name": "text", "type": TEXT, "encoder": encoder})
+    metadata = {
+        "idx2str": [str(i) for i in range(20)],
+        "max_sequence_length": 8,
+        "pad_idx": pad_idx,
+        "str2freq": {},
+        "str2idf": None,
+        PREPROCESSING: {},
+    }
+    text_feature.TextInputFeature.update_config_with_metadata(config, metadata)
+    return text_feature.TextInputFeature(feature_cls.from_dict(config.to_dict())).eval()
+
+
+@pytest.mark.parametrize("encoder_type, pad_idx", [("bert", 0), ("roberta", 1), ("bert", 2)])
+def test_padding_does_not_change_the_encoding(encoder_type, pad_idx):
+    """The mask has to use the padding id of the tokenizer, also after the config was saved and loaded."""
+    feature = _create_text_input_feature(pad_idx, encoder_type)
+    text = [5, 6, 7, 8]
+    with torch.no_grad():
+        padded = feature(torch.tensor([text + [pad_idx] * 4, [9] * 8]))
+        alone = feature(torch.tensor([text]))
+    assert padded[LENGTHS].tolist() == [4, 8]
+    torch.testing.assert_close(padded[ENCODER_OUTPUT][0], alone[ENCODER_OUTPUT][0])
+
+
+def test_mask_of_text_input_feature():
+    masks = []
+
+    def forward(inputs, mask):
+        masks.append(mask.tolist())
+        return {}
+
+    inputs = torch.tensor([[1, 2, 3, 0], [0, 0, 0, 0]])
+    # Models that were saved without a padding id keep the mask that they were trained with.
+    for pad_idx in (0, None):
+        feature = _create_text_input_feature(pad_idx)
+        feature.encoder_obj.forward = forward
+        feature(inputs)
+    assert masks[0] == [[True, True, True, False], [True] * 4]  # an empty text is not masked
+    assert masks[1] == [[True, False, True, True], [True] * 4]
