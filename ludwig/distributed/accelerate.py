@@ -73,7 +73,17 @@ class AccelerateStrategy(DistributedStrategy):
             else:
                 accelerator_kwargs["deepspeed_plugin"] = DeepSpeedPlugin(**deepspeed_config)
 
+        num_workers = dist.get_world_size() if dist.is_available() and dist.is_initialized() else 1
+        if num_workers > 1 and dist.get_backend() == "gloo":
+            # Accelerate only joins a group of CPU processes if it is told to use the CPU.
+            accelerator_kwargs["cpu"] = True
+
         self.accelerator = Accelerator(**accelerator_kwargs)
+        if self.accelerator.num_processes < num_workers:
+            raise RuntimeError(
+                f"Accelerate found {self.accelerator.num_processes} process(es) on {self.accelerator.device}, but the "
+                f"process group has {num_workers} workers. Each of them would train a model of its own."
+            )
         self._prepared_model = None
         self._prepared_optimizer = None
 
