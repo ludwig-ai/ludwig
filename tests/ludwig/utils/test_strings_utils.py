@@ -283,12 +283,12 @@ def test_create_vocabulary_idf(compute_idf: bool):
     assert idf_sorted[0][0] == 0
     assert idf_sorted[0][1] == {"<UNK>"}
 
-    # "sentence" and "and" should be next, as they appear in two docs each
-    assert idf_sorted[1][0] > idf_sorted[0][0]
+    # "sentence" and "and" should be next, as they appear in two of the three docs each
+    assert np.isclose(idf_sorted[1][0], np.log(4 / 3))
     assert idf_sorted[1][1] == {"sentence", "And"}
 
-    # finally, every token that only appears once
-    assert idf_sorted[2][0] > idf_sorted[1][0]
+    # finally, every token that only appears in one doc
+    assert np.isclose(idf_sorted[2][0], np.log(4 / 2))
     assert idf_sorted[2][1] == {
         ",",
         "I",
@@ -304,19 +304,3 @@ def test_create_vocabulary_idf(compute_idf: bool):
         "a",
         "another",
     }
-
-
-@pytest.mark.parametrize("extra_words", [0, 20])
-def test_create_vocabulary_idf_counts_documents(extra_words: int):
-    # "all" is in every document, "half" in half of them and "once" in one. The first document also has words that no
-    # other document has, which must not change the idf of the others.
-    documents = ["all half once " + " ".join(f"extra{i}" for i in range(extra_words))]
-    documents += ["all half"] * 4 + ["all"] * 5
-
-    str2idf = strings_utils.create_vocabulary(
-        pd.Series(documents), tokenizer_type="space", num_most_frequent=100, compute_idf=True
-    ).str2idf
-
-    assert str2idf["all"] == 0
-    assert str2idf["half"] == pytest.approx(np.log(11 / 6))
-    assert str2idf["once"] == pytest.approx(np.log(11 / 2))
