@@ -98,12 +98,12 @@ def load_pretrained_from_config(
     is_multimodal = getattr(config_obj, "is_multimodal", False)
     if is_multimodal:
         # VLMs — Qwen2-VL, LLaVA, InternVL, Idefics etc. — register their own vision-to-sequence
-        # head. AutoModelForVision2Seq picks the right class automatically so the vision tower,
+        # head. AutoModelForImageTextToText picks the right class automatically so the vision tower,
         # projector, and LM head all come along together.
-        from transformers import AutoModelForVision2Seq
+        from transformers import AutoModelForImageTextToText
 
-        logger.info("Loading multimodal (VLM) base model via AutoModelForVision2Seq")
-        model: PreTrainedModel = AutoModelForVision2Seq.from_pretrained(
+        logger.info("Loading multimodal (VLM) base model via AutoModelForImageTextToText")
+        model: PreTrainedModel = AutoModelForImageTextToText.from_pretrained(
             pretrained_model_name_or_path, trust_remote_code=trust_remote_code, **load_kwargs
         )
     else:

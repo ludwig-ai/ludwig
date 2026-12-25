@@ -70,7 +70,7 @@ class LLMModelConfig(ModelConfig):
         description=(
             "When true, treat ``base_model`` as a vision-language model (VLM) — Qwen2-VL, "
             "LLaVA, InternVL, and similar. Ludwig then loads the base via "
-            "``AutoModelForVision2Seq`` instead of ``AutoModelForCausalLM`` and uses the "
+            "``AutoModelForImageTextToText`` instead of ``AutoModelForCausalLM`` and uses the "
             "multimodal ``AutoProcessor`` for tokenisation / image preprocessing. Fine-tuning "
             "input features can then include images alongside text."
         ),

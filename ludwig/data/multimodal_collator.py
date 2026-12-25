@@ -2,7 +2,7 @@
 
 Bridges Ludwig's tabular-style dataset (one row = one example) with HuggingFace's multimodal
 ``AutoProcessor`` interface used by Qwen2-VL / LLaVA / InternVL.  Each processor accepts
-text + images and emits a single ``BatchFeature`` suitable for ``AutoModelForVision2Seq``.
+text + images and emits a single ``BatchFeature`` suitable for ``AutoModelForImageTextToText``.
 
 The collator is intentionally thin — Ludwig already does tokenization and image preprocessing
 through feature-level encoders, so at collate time we only need to stack tensors into the
