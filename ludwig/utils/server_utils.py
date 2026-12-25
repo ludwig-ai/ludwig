@@ -9,12 +9,50 @@ import pandas as pd
 from starlette.datastructures import UploadFile
 from starlette.responses import JSONResponse
 
-from ludwig.constants import AUDIO, COLUMN, IMAGE, NAME, TYPE
+from ludwig.constants import AUDIO, COLUMN, IMAGE, NAME, TIMESERIES, TYPE, VECTOR
+from ludwig.utils import serving_limits
 from ludwig.utils.data_utils import get_sanitized_feature_name, NumpyEncoder
 from ludwig.utils.serving_limits import check_batch_rows, RequestTooLarge
 
 # Columns that a JSON request may have besides those of the input features.
 MAX_OTHER_COLUMNS = 1000
+
+
+def check_text_size(cells: Iterable[tuple[str, Any]], config: dict) -> None:
+    """Checks how long the values of a request are as text, which is how tokenizers read them.
+
+    Lists of numbers, for vectors and time series, only have to be within the limit of the whole request.
+
+    Args:
+        cells: The column and the value of each cell of the rows.
+        config: Config of the served model.
+
+    Raises:
+        RequestTooLarge: If a value, or all of them together, have too many characters.
+
+    Example:
+        >>> check_text_size([("review", "A great film")], {"input_features": []})
+    """
+    num_request_chars = 0
+    for column, value in cells:
+        num_chars = len(value if isinstance(value, str) else str(value))
+        if num_chars > serving_limits.MAX_VALUE_CHARS and not _holds_numbers(str(column), config):
+            raise RequestTooLarge(
+                f"A value of the column '{str(column)[:100]}' exceeds {serving_limits.MAX_VALUE_CHARS} characters."
+            )
+        num_request_chars += num_chars
+        if num_request_chars > serving_limits.MAX_REQUEST_CHARS:
+            raise RequestTooLarge(f"The values of the request exceed {serving_limits.MAX_REQUEST_CHARS} characters.")
+
+
+def _holds_numbers(column: str, config: dict) -> bool:
+    """Whether a column is only read by features that are lists of numbers."""
+    types = {
+        feature.get(TYPE)
+        for feature in config.get("input_features", [])
+        if get_sanitized_feature_name(feature.get(COLUMN) or feature.get(NAME)) == get_sanitized_feature_name(column)
+    }
+    return bool(types) and types <= {TIMESERIES, VECTOR}
 
 
 def json_media_error(config: dict, columns: Iterable[str]) -> str | None:
@@ -73,6 +111,7 @@ def check_records(records: list, config: dict) -> set[str]:
     # the features, so some are allowed.
     if len(columns) > len(config.get("input_features", [])) + MAX_OTHER_COLUMNS:
         raise RequestTooLarge(f"The rows have more than {MAX_OTHER_COLUMNS} columns that are not input features.")
+    check_text_size((cell for record in records for cell in record.items()), config)
     return columns
 
 

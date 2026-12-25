@@ -26,7 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ludwig.constants import COLUMN
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.utils.data_utils import numpy_to_python
-from ludwig.utils.server_utils import InvalidRecords, json_media_error, read_records
+from ludwig.utils.server_utils import check_text_size, InvalidRecords, json_media_error, read_records
 from ludwig.utils.serving_limits import (
     LimitRequestSize,
     MAX_CONCURRENT_PREDICTIONS,
@@ -317,7 +317,11 @@ def create_app(
 
         _log_request("predict", sorted(entry.keys()), batch_size=1)
 
-        resp_df = await run_prediction("predict", lambda: model.predict(dataset=[entry], data_format=dict))
+        def predict_row():
+            check_text_size(entry.items(), model.config)
+            return model.predict(dataset=[entry], data_format=dict)
+
+        resp_df = await run_prediction("predict", predict_row)
 
         result = numpy_to_python(resp_df.to_dict("records")[0])
         latency = time.monotonic() - start

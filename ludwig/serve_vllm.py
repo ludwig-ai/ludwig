@@ -30,6 +30,10 @@ logger = logging.getLogger(__name__)
 # Requests that wait for the engine, or run on it. Further ones get status 503.
 MAX_PENDING_GENERATIONS = 32
 GENERATION_TIMEOUT = 600.0
+# The engine works on one request at a time, so a long generation keeps the other clients waiting. The first limit is for
+# each prompt, the second for all prompts of a request.
+MAX_GENERATED_TOKENS = 16_384
+MAX_REQUEST_GENERATED_TOKENS = 65_536
 
 
 def create_vllm_app(
@@ -104,7 +108,7 @@ def create_vllm_app(
         messages: list[ChatMessage] = Field(min_length=1)
         temperature: float = 1.0
         top_p: float = 1.0
-        max_tokens: int = Field(default=256, ge=1)
+        max_tokens: int = Field(default=256, ge=1, le=MAX_GENERATED_TOKENS)
         stop: StopStrings | None = None
 
     class CompletionRequest(PydanticBaseModel):
@@ -112,7 +116,7 @@ def create_vllm_app(
         prompt: str | Annotated[list[str], Field(min_length=1, max_length=MAX_BATCH_ROWS)]
         temperature: float = 1.0
         top_p: float = 1.0
-        max_tokens: int = Field(default=256, ge=1)
+        max_tokens: int = Field(default=256, ge=1, le=MAX_GENERATED_TOKENS)
         stop: StopStrings | None = None
 
     app = FastAPI(title="Ludwig LLM Server (vLLM)", version=LUDWIG_VERSION)
@@ -124,6 +128,12 @@ def create_vllm_app(
 
     async def generate(prompts: list[str], request: ChatCompletionRequest | CompletionRequest) -> list:
         """Generates one output for each prompt, and translates failures to HTTP errors."""
+        if len(prompts) * request.max_tokens > MAX_REQUEST_GENERATED_TOKENS:
+            raise HTTPException(
+                status_code=413,
+                detail=f"The prompts can generate more than {MAX_REQUEST_GENERATED_TOKENS} tokens together. "
+                "Send fewer prompts, or lower 'max_tokens'.",
+            )
         sampling_params = SamplingParams(
             temperature=request.temperature,
             top_p=request.top_p,

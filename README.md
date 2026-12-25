@@ -208,7 +208,8 @@ ludwig serve --model_path results/experiment_run/model
 
 Send image and audio inputs as multipart file uploads. For `/batch_predict`, reference each uploaded file by name in
 the `dataset` form field. Prediction requests are limited to 64 MiB total and 16 MiB per media file. Images must have
-a single frame and are limited to 16 million pixels each and 32 million pixels per request.
+a single frame and are limited to 16 million pixels each and 32 million pixels per request. Each value can have 100,000
+characters, and all values of a request 2 million; only the second limit applies to vectors and time series.
 
 ______________________________________________________________________
 

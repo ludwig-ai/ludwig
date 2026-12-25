@@ -5,6 +5,9 @@ from collections.abc import AsyncIterable, Awaitable, Callable
 
 MAX_BATCH_ROWS = 256
 MAX_CONCURRENT_PREDICTIONS = 2
+# Tokenizers need far more memory than the text that they read. The first limit is for each value, the second for all.
+MAX_VALUE_CHARS = 100_000
+MAX_REQUEST_CHARS = 2_000_000
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
 PREDICTION_TIMEOUT = 30.0
 # Bodies up to the first size are always received. The others share what is received at the same time.

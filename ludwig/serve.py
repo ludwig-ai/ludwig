@@ -35,6 +35,7 @@ from ludwig.contrib import add_contrib_callback_args
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.utils.data_utils import get_sanitized_feature_name, numpy_to_python
 from ludwig.utils.print_utils import get_logging_level_registry, print_ludwig
+from ludwig.utils.server_utils import check_text_size
 from ludwig.utils.serving_limits import (
     check_batch_rows,
     LimitRequestSize,
@@ -232,12 +233,14 @@ def server(
         with ExitStack() as files:
             if endpoint == "batch_predict":
                 data = convert_batch_input(form, inputs, files, max_batch_rows)
+                check_text_size((cell for row in data["data"] for cell in zip(data["columns"], row)), config)
                 dataset = pd.DataFrame.from_records(data["data"], index=data.get("index"), columns=data["columns"])
                 feature_names = set(dataset.columns)
                 options = {}
                 batch_size = len(dataset)
             else:
                 entry = convert_input(form, inputs, files)
+                check_text_size(entry.items(), config)
                 dataset = [entry]
                 feature_names = set(entry)
                 options = {"data_format": dict}
