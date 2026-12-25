@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.model_selection import train_test_split
 
 from ludwig.backend import initialize_backend
 from ludwig.data.dataframe.pandas import PandasEngine
@@ -279,6 +280,71 @@ def test_single_occurrence_stratified_split(df_engine, atol, ray_cluster_2cpu):
             actual = np.sum(split["category"] == idx)
             expected = int(r * p)
             assert np.isclose(actual, expected, atol=atol)
+
+
+def _split_by_category(categories, probabilities=(0.7, 0.1, 0.2), df_engine=None):
+    """Returns the categories of the rows in each split of a stratified split."""
+    df = pd.DataFrame({"category": categories})
+    backend = Mock()
+    backend.df_engine = df_engine or PandasEngine()
+    if isinstance(df_engine, DaskEngine):
+        df = df_engine.df_lib.from_pandas(df, npartitions=10)
+
+    splitter = get_splitter(type="stratify", column="category", probabilities=list(probabilities))
+    return [backend.df_engine.compute(split)["category"] for split in splitter.split(df, backend, random_seed=42)]
+
+
+@pytest.mark.parametrize(
+    ("df_engine",),
+    [
+        pytest.param(PandasEngine(), id="pandas"),
+        pytest.param(DaskEngine(_use_ray=False), id="dask", marks=[pytest.mark.distributed, pytest.mark.distributed_d]),
+    ],
+)
+@pytest.mark.parametrize("probabilities", [(0.8, 0.2, 0.0), (0.8, 0.0, 0.2), (1.0, 0.0, 0.0)])
+def test_stratify_split_zero_probability_split_is_empty(probabilities, df_engine, ray_cluster_2cpu):
+    splits = _split_by_category(["a"] * 60 + ["b"] * 40, probabilities, df_engine)
+
+    assert [np.sum(split == "a") for split in splits] == pytest.approx([60 * p for p in probabilities])
+    assert [np.sum(split == "b") for split in splits] == pytest.approx([40 * p for p in probabilities])
+
+
+@pytest.mark.parametrize(
+    ("df_engine", "n_categories", "n_rows", "atol"),
+    [
+        pytest.param(PandasEngine(), 2, 5, 1, id="pandas-2-categories-with-5-rows"),
+        pytest.param(PandasEngine(), 2, 8, 1, id="pandas-2-categories-with-8-rows"),
+        pytest.param(PandasEngine(), 12, 5, 1, id="pandas-12-categories-with-5-rows"),
+        # Every partition is split on its own, and a category with one row in a partition is only for training there.
+        pytest.param(
+            DaskEngine(_use_ray=False),
+            40,
+            25,
+            30,
+            id="dask-40-categories-with-25-rows",
+            marks=[pytest.mark.distributed, pytest.mark.distributed_d],
+        ),
+    ],
+)
+def test_stratify_split_few_rows_per_category(df_engine, n_categories, n_rows, atol, ray_cluster_2cpu):
+    """scikit-learn refuses to split these data sets, because a split would have fewer rows than categories."""
+    categories = np.random.RandomState(0).permutation(np.repeat(np.arange(n_categories), n_rows))
+
+    splits = _split_by_category(categories, (0.7, 0.1, 0.2), df_engine)
+
+    assert [len(split) for split in splits] == pytest.approx(len(categories) * np.array([0.7, 0.1, 0.2]), abs=atol)
+    assert sorted(np.concatenate(splits)) == sorted(categories)
+    assert set(splits[0]) == set(categories)
+
+
+def test_stratify_split_keeps_the_splits_of_scikit_learn():
+    """Models that are already trained have to be evaluated on the same rows after an update."""
+    categories = pd.Series(["a"] * 60 + ["b"] * 40)
+    train, rest = train_test_split(categories, stratify=categories, test_size=1.0 - 0.7, random_state=42)
+    validation, test = train_test_split(rest, stratify=rest, test_size=0.2 / (0.1 + 0.2), random_state=42)
+
+    for split, expected in zip(_split_by_category(categories), (train, validation, test)):
+        pd.testing.assert_series_equal(split, expected, check_names=False)
 
 
 @pytest.mark.parametrize(
