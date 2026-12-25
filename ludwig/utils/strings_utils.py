@@ -438,8 +438,9 @@ def create_vocabulary(
 
     str2idx = {unit: i for i, unit in enumerate(vocab)}
     str2freq = {unit: unit_counts.get(unit) if unit in unit_counts else 0 for unit in vocab}
+    num_documents = len(data) if compute_idf else 0
     str2idf = (
-        {unit: np.log(len(vocab) / (1 + doc_unit_counts.get(unit))) if unit in doc_unit_counts else 0 for unit in vocab}
+        {unit: np.log((1 + num_documents) / (1 + doc_unit_counts.get(unit, num_documents))) for unit in vocab}
         if compute_idf
         else None
     )

@@ -283,12 +283,12 @@ def test_create_vocabulary_idf(compute_idf: bool):
     assert idf_sorted[0][0] == 0
     assert idf_sorted[0][1] == {"<UNK>"}
 
-    # "sentence" and "and" should be next, as they appear in two docs each
-    assert idf_sorted[1][0] > idf_sorted[0][0]
+    # "sentence" and "and" should be next, as they appear in two of the three docs each
+    assert np.isclose(idf_sorted[1][0], np.log(4 / 3))
     assert idf_sorted[1][1] == {"sentence", "And"}
 
-    # finally, every token that only appears once
-    assert idf_sorted[2][0] > idf_sorted[1][0]
+    # finally, every token that only appears in one doc
+    assert np.isclose(idf_sorted[2][0], np.log(4 / 2))
     assert idf_sorted[2][1] == {
         ",",
         "I",
