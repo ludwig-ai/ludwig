@@ -55,6 +55,12 @@ class AccelerateStrategy(DistributedStrategy):
     ):
         from accelerate import Accelerator
 
+        if kwargs:
+            logger.warning(
+                f"Ignoring unknown options of the distributed strategy: {', '.join(sorted(kwargs))}. Every worker keeps a "
+                "whole copy of the model. DeepSpeed and FSDP are configured with `deepspeed_config` and `fsdp_config`."
+            )
+
         accelerator_kwargs = {}
         if mixed_precision:
             accelerator_kwargs["mixed_precision"] = mixed_precision

@@ -49,6 +49,15 @@ class TestAccelerateStrategy:
         strategy = init_dist_strategy("accelerate")
         assert strategy.size() >= 1
 
+    def test_unknown_options_are_reported(self, caplog):
+        """They were ignored silently, so that users believed that DeepSpeed was active."""
+        from ludwig.distributed import init_dist_strategy
+
+        options = {"type": "deepspeed", "zero_optimization": {"stage": 3}}
+        init_dist_strategy(options)
+        assert "zero_optimization" in caplog.text
+        assert options["type"] == "deepspeed"
+
     def test_context_managers(self):
         from ludwig.distributed.accelerate import AccelerateStrategy
 

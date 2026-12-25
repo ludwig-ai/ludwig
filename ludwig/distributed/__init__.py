@@ -29,8 +29,8 @@ _current_strategy: DistributedStrategy = None
 def init_dist_strategy(strategy: str | dict[str, Any], **kwargs) -> DistributedStrategy:
     global _current_strategy
     if isinstance(strategy, dict):
-        dtype = strategy.pop("type", None)
-        obj = get_dist_strategy(dtype)(**strategy)
+        options = {name: value for name, value in strategy.items() if name != "type"}
+        obj = get_dist_strategy(strategy)(**options)
     else:
         obj = get_dist_strategy(strategy)(**kwargs)
     _current_strategy = obj
