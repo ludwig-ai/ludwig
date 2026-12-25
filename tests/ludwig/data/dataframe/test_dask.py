@@ -79,3 +79,29 @@ def test_from_ray_dataset_empty(tmpdir, ray_cluster_2cpu):
 
     predict_input_df = dd.from_pandas(pd.DataFrame([], columns=["cat1", "num1", "bin1"]), npartitions=1)
     model.predict(predict_input_df)
+
+
+@pytest.mark.distributed
+@pytest.mark.parametrize("target_exists", [True, False])
+def test_dask_writes_replace_links_and_old_files(tmp_path, target_exists):
+    """Following a link would write to a directory that someone else chose."""
+    dd = pytest.importorskip("dask.dataframe")
+    from ludwig.data.dataframe.dask import DaskEngine
+
+    engine = DaskEngine(_use_ray=False)
+    df = pd.DataFrame({"x": range(8)})
+    path, target = tmp_path / "loans.parquet", tmp_path / "target"
+    if target_exists:
+        target.mkdir()
+        (target / "precious").touch()
+    path.symlink_to(target)
+
+    engine.to_parquet(dd.from_pandas(df, npartitions=4), str(path))
+    assert not path.is_symlink()
+    assert target.exists() == target_exists
+    assert not target_exists or [file.name for file in target.iterdir()] == ["precious"]
+
+    # Fewer partitions than before: the others must not stay.
+    engine.to_parquet(dd.from_pandas(df + 1, npartitions=2), str(path))
+    assert sorted(pd.read_parquet(path)["x"]) == list(range(1, 9))
+    assert sorted(file.name for file in tmp_path.iterdir()) == ["loans.parquet"] + ["target"] * target_exists

@@ -25,6 +25,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import ray
 from pyarrow.fs import FSSpecHandler, PyFileSystem
 from ray.data import Dataset as RayNativeDataset
 from ray.data import read_parquet
@@ -256,6 +257,9 @@ class RayDatasetManager(DatasetManager):
 
     def can_cache(self, skip_save_processed_input):
         return not skip_save_processed_input
+
+    def has_remote_workers(self) -> bool:
+        return ray.is_initialized() and sum(node["Alive"] for node in ray.nodes()) > 1
 
     @property
     def data_format(self):

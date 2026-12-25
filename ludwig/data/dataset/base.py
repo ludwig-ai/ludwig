@@ -70,6 +70,10 @@ class DatasetManager(ABC):
     def can_cache(self, skip_save_processed_input) -> bool:
         raise NotImplementedError()
 
+    def has_remote_workers(self) -> bool:
+        """Whether some workers run on other machines, which do not have the same local files."""
+        return False
+
     @property
     @abstractmethod
     def data_format(self) -> str:

@@ -1449,7 +1449,7 @@ def preprocess_for_training(
 
     backend.cache.create_directory()
     try:
-        lock_path = backend.cache.get_cache_directory(dataset)
+        lock_path = backend.cache.get_cache_directory(training_set if dataset is None else dataset)
     except (TypeError, ValueError):
         lock_path = None
     with file_lock(lock_path, lock_file=".lock_preprocessing"):
@@ -1554,7 +1554,7 @@ def preprocess_for_training(
             processed = (training_set, test_set, validation_set, training_set_metadata)
 
             # cache the dataset
-            if backend.cache.can_cache(skip_save_processed_input):
+            if cache.is_usable and backend.cache.can_cache(skip_save_processed_input):
                 with backend.storage.cache.use_credentials():
                     logger.debug("cache processed data")
                     processed = cache.put(*processed)

@@ -38,7 +38,7 @@ from ludwig.features.base_feature import BaseFeature
 from ludwig.utils.arrow_utils import refuse_pickled_columns
 from ludwig.utils.dataframe_utils import from_numpy_dataset, to_numpy_dataset, to_scalar_df
 from ludwig.utils.defaults import default_random_seed
-from ludwig.utils.fs_utils import has_remote_protocol
+from ludwig.utils.fs_utils import has_remote_protocol, open_and_replace
 from ludwig.utils.misc_utils import get_proc_features
 
 if TYPE_CHECKING:
@@ -66,8 +66,6 @@ def _save_parquet(data_fp, data):
     The original shapes are persisted in a sidecar JSON file so that ``_load_parquet``
     can restore them.
     """
-    from ludwig.utils.data_utils import save_json
-
     dataset = data if isinstance(data, dict) else to_numpy_dataset(data)
 
     column_shapes: dict[str, list[int]] = {}
@@ -83,10 +81,12 @@ def _save_parquet(data_fp, data):
             flat_dataset[col] = arr
 
     df = from_numpy_dataset(flat_dataset)
-    df.to_parquet(data_fp, engine="pyarrow", index=False)
+    with open_and_replace(data_fp) as file:
+        df.to_parquet(file, engine="pyarrow", index=False)
 
     # Persist shapes sidecar (even if empty, so _load_parquet can always read it)
-    save_json(_shapes_path(data_fp), column_shapes)
+    with open_and_replace(_shapes_path(data_fp), "w") as file:
+        json.dump(column_shapes, file)
 
 
 def _load_parquet(data_fp):

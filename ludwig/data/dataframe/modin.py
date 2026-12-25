@@ -24,6 +24,7 @@ from ludwig.globals import PREDICTIONS_SHAPES_FILE_NAME
 from ludwig.utils.arrow_utils import refuse_pickled_columns
 from ludwig.utils.data_utils import get_pa_schema, load_json, save_json, split_by_slices
 from ludwig.utils.dataframe_utils import flatten_df, unflatten_df
+from ludwig.utils.fs_utils import open_and_replace
 from ludwig.utils.ray_data_utils import keep_order
 
 
@@ -73,12 +74,8 @@ class ModinEngine(DataFrameEngine):
 
     def to_parquet(self, df, path, index=False):
         schema = get_pa_schema(df)
-        df.to_parquet(
-            path,
-            engine="pyarrow",
-            index=index,
-            schema=schema,
-        )
+        with open_and_replace(path) as file:
+            df.to_parquet(file, engine="pyarrow", index=index, schema=schema)
 
     def write_predictions(self, df: pd.DataFrame, path: str):
         df, column_shapes = flatten_df(df, self)

@@ -20,11 +20,14 @@ import hashlib
 import os
 import threading
 import uuid
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
 import numpy as np
+
+from ludwig.utils.fs_utils import open_and_replace
 
 # Cap at 16 workers; beyond this point thread-switching overhead dominates
 # for typical audio/image decode workloads.
@@ -216,18 +219,26 @@ class CachedLazyColumn:
             with self._lock:
                 if self._memmap is None:
                     os.makedirs(os.path.dirname(self._cache_path) or ".", exist_ok=True)
-                    self._memmap = np.memmap(
-                        self._cache_path, dtype=self._dtype, mode="w+", shape=(self._n, *self._sample_shape)
-                    )
+                    # Another run can use the cache path at the same time, and it can be a link to another file.
+                    partial_path = f"{self._cache_path}.{uuid.uuid4().hex}.tmp"
+                    with open(partial_path, "xb+") as file:
+                        self._memmap = np.memmap(
+                            file, dtype=self._dtype, mode="w+", shape=(self._n, *self._sample_shape)
+                        )
+                    self._partial_path = partial_path
+                    self._remove_partial_file = weakref.finalize(self, Path(partial_path).unlink, missing_ok=True)
                 for i, arr in zip(need_decode, decoded):
                     if not self._written[i]:
                         self._memmap[i] = arr
                         self._written[i] = True
 
                 if self._written.all() and not self._fully_cached:
-                    self._fully_cached = True
                     self._memmap.flush()
-                    Path(self._done_path).touch()
+                    os.replace(self._partial_path, self._cache_path)
+                    self._remove_partial_file.detach()
+                    with open_and_replace(self._done_path):
+                        pass
+                    self._fully_cached = True
 
         result = np.array(self._memmap[int_indices])
         return result[0] if scalar else result
