@@ -1,10 +1,10 @@
 model_type: llm
 
-# Qwen2-VL-7B-Instruct — swap to any HuggingFace Vision2Seq model
+# Qwen2-VL-7B-Instruct — swap to any HuggingFace image-text-to-text model
 base_model: Qwen/Qwen2-VL-7B-Instruct
 
 # Enable multimodal (VLM) mode.
-# Ludwig loads the model with AutoModelForVision2Seq and uses AutoProcessor
+# Ludwig loads the model with AutoModelForImageTextToText and uses AutoProcessor
 # for joint tokenisation of text + image patches.
 is_multimodal: true
 

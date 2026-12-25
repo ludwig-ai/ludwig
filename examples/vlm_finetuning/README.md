@@ -3,7 +3,7 @@
 Fine-tune a vision-language model (VLM) on a visual-question-answering dataset using
 Ludwig's `is_multimodal: true` flag. The example uses **Qwen2-VL-7B-Instruct** with
 LoRA + 4-bit quantisation to fit on a single 24 GB GPU, but the same config works with
-any HuggingFace `AutoModelForVision2Seq`-compatible model (LLaVA, InternVL, etc.).
+any HuggingFace `AutoModelForImageTextToText`-compatible model (LLaVA, InternVL, etc.).
 
 ## Dataset format
 
@@ -40,7 +40,7 @@ python run.py \
 ## Config highlights
 
 ```yaml
-is_multimodal: true        # use AutoModelForVision2Seq + AutoProcessor
+is_multimodal: true        # use AutoModelForImageTextToText + AutoProcessor
 trust_remote_code: true    # required for Qwen2-VL custom architecture
 
 adapter:
@@ -56,7 +56,7 @@ quantization:
 
 ## Supported VLM architectures
 
-Any model loadable via `AutoModelForVision2Seq` works out of the box:
+Any model loadable via `AutoModelForImageTextToText` works out of the box:
 
 - `Qwen/Qwen2-VL-*`
 - `llava-hf/llava-1.5-*`
