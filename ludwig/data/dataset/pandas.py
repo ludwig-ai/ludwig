@@ -35,6 +35,7 @@ from ludwig.data.dataset.base import Dataset, DatasetManager
 from ludwig.data.sampler import DistributedSampler
 from ludwig.distributed import DistributedStrategy
 from ludwig.features.base_feature import BaseFeature
+from ludwig.utils.arrow_utils import refuse_pickled_columns
 from ludwig.utils.dataframe_utils import from_numpy_dataset, to_numpy_dataset, to_scalar_df
 from ludwig.utils.defaults import default_random_seed
 from ludwig.utils.fs_utils import has_remote_protocol
@@ -96,6 +97,7 @@ def _load_parquet(data_fp):
     """
     from ludwig.utils.data_utils import load_json
 
+    refuse_pickled_columns(data_fp)
     df = pd.read_parquet(data_fp, engine="pyarrow")
     dataset = to_numpy_dataset(df)
 

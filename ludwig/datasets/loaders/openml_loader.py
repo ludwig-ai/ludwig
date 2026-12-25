@@ -23,6 +23,7 @@ import pandas as pd
 from ludwig.constants import SPLIT
 from ludwig.datasets.dataset_config import DatasetConfig
 from ludwig.datasets.loaders.dataset_loader import DatasetLoader
+from ludwig.utils.arrow_utils import refuse_pickled_columns
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ class OpenMLLoader(DatasetLoader):
             # Validate that the cached file was written for this task ID.
             import pyarrow.parquet as pq
 
+            refuse_pickled_columns(self.processed_dataset_path)
             cached_meta = pq.read_metadata(self.processed_dataset_path).metadata or {}
             cached_task_id = cached_meta.get(b"openml_task_id", b"").decode()
             if cached_task_id and int(cached_task_id) != int(task_id):

@@ -32,6 +32,7 @@ from ludwig.datasets.archives import extract_archive, is_archive, list_archive
 from ludwig.datasets.dataset_config import DatasetConfig, DatasetFallbackMirror
 from ludwig.datasets.kaggle import download_kaggle_dataset
 from ludwig.datasets.utils import model_configs_for_dataset
+from ludwig.utils.arrow_utils import refuse_pickled_columns
 from ludwig.utils.fs_utils import get_default_cache_location, get_fs_and_path
 from ludwig.utils.strings_utils import make_safe_filename
 
@@ -418,6 +419,7 @@ class DatasetLoader:
         elif file_extension in {".csv", ".data"}:
             return pd.read_csv(file_path)
         elif file_extension in {".parquet", ".pq", ".pqt"}:
+            refuse_pickled_columns(file_path)
             return pd.read_parquet(file_path)
         else:
             raise ValueError(f"Unsupported dataset file type: {file_extension}")
@@ -535,6 +537,7 @@ class DatasetLoader:
 
     def load_transformed_dataset(self) -> pd.DataFrame:
         """Load processed dataset into a dataframe."""
+        refuse_pickled_columns(self.processed_dataset_path)
         return pd.read_parquet(self.processed_dataset_path)
 
     def get_mtime(self) -> float:
