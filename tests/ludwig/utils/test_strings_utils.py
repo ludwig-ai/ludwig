@@ -304,3 +304,19 @@ def test_create_vocabulary_idf(compute_idf: bool):
         "a",
         "another",
     }
+
+
+@pytest.mark.parametrize("extra_words", [0, 20])
+def test_create_vocabulary_idf_counts_documents(extra_words: int):
+    # "all" is in every document, "half" in half of them and "once" in one. The first document also has words that no
+    # other document has, which must not change the idf of the others.
+    documents = ["all half once " + " ".join(f"extra{i}" for i in range(extra_words))]
+    documents += ["all half"] * 4 + ["all"] * 5
+
+    str2idf = strings_utils.create_vocabulary(
+        pd.Series(documents), tokenizer_type="space", num_most_frequent=100, compute_idf=True
+    ).str2idf
+
+    assert str2idf["all"] == 0
+    assert str2idf["half"] == pytest.approx(np.log(11 / 6))
+    assert str2idf["once"] == pytest.approx(np.log(11 / 2))
