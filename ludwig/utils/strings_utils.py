@@ -422,7 +422,9 @@ def create_vocabulary(
     vocab_set = set(vocab)
 
     doc_unit_counts = None
+    num_documents = None
     if compute_idf:
+        num_documents = processor.compute(lengths.count())
         # The document frequency used for TF-IDF. Similar to unit_counts, but de-duped by document.
         document_counts = processor.map_objects(processed_lines, set).explode().value_counts(sort=False)
         document_counts = processor.compute(document_counts)
@@ -439,7 +441,10 @@ def create_vocabulary(
     str2idx = {unit: i for i, unit in enumerate(vocab)}
     str2freq = {unit: unit_counts.get(unit) if unit in unit_counts else 0 for unit in vocab}
     str2idf = (
-        {unit: np.log(len(vocab) / (1 + doc_unit_counts.get(unit))) if unit in doc_unit_counts else 0 for unit in vocab}
+        {
+            unit: np.log((1 + num_documents) / (1 + doc_unit_counts.get(unit))) if unit in doc_unit_counts else 0
+            for unit in vocab
+        }
         if compute_idf
         else None
     )
