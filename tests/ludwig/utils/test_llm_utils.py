@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import torch
@@ -16,6 +17,7 @@ from ludwig.utils.llm_utils import (
     get_remote_code_arguments,
     get_response_ids,
     has_padding_token,
+    load_pretrained_from_config,
     locate_targets,
     remove_left_padding,
 )
@@ -66,6 +68,17 @@ class TestSetContextLen:
         config = AutoConfig.from_pretrained("hf-internal-testing/tiny-random-GPTJForCausalLM")
         del config.n_positions
         assert get_context_len(config) == FALLBACK_CONTEXT_LEN
+
+
+def test_load_pretrained_from_config_multimodal():
+    config_obj = SimpleNamespace(
+        base_model="some/vlm", is_multimodal=True, model_parameters=None, quantization=None, trust_remote_code=False
+    )
+    with mock.patch("transformers.AutoModelForImageTextToText.from_pretrained") as from_pretrained:
+        model = load_pretrained_from_config(config_obj)
+
+    assert model is from_pretrained.return_value
+    from_pretrained.assert_called_once_with("some/vlm", trust_remote_code=False, dtype=torch.float32)
 
 
 def test_has_padding_token_with_padding_tokens(tokenizer):
