@@ -1,6 +1,6 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, UTC
 from itertools import combinations
-from random import randrange
+from random import Random, randrange
 from unittest.mock import Mock
 
 import numpy as np
@@ -339,29 +339,96 @@ def test_datetime_split(format, df_engine, ray_cluster_2cpu):
         min_datestr = split["date_col"].max()
 
 
+# Dates without a time are a day apart. Dates with a time are 7 hours apart, so most days have several of them.
+DAILY = timedelta(days=1)
+HOURLY = timedelta(hours=7)
+
+
+def _utc_timestamp(moment):
+    return moment.replace(tzinfo=UTC).timestamp()
+
+
 @pytest.mark.parametrize(
-    "to_raw_date",
+    ("to_raw_date", "step"),
     [
-        pytest.param(lambda date: f"{date.month}/{date.day}/{date.year}", id="6/25/2023"),
-        pytest.param(lambda date: f"{date.month}-{date.day}-{date.year}", id="6-25-2023"),
-        pytest.param(lambda date: date.strftime("%d-%b-%y"), id="25-Jun-23"),
-        pytest.param(create_vector_from_datetime_obj, id="preprocessed"),
+        pytest.param(lambda moment: f"{moment.month}/{moment.day}/{moment.year}", DAILY, id="6/25/2023"),
+        pytest.param(lambda moment: f"{moment.month}-{moment.day}-{moment.year}", DAILY, id="6-25-2023"),
+        pytest.param(lambda moment: moment.strftime("%d-%b-%y"), DAILY, id="25-Jun-23"),
+        pytest.param(lambda moment: moment.strftime("%Y-%m-%d %H:%M:%S"), HOURLY, id="iso"),
+        pytest.param(
+            lambda moment: moment.strftime("%Y-%m-%d %H:%M") if moment.day % 2 else moment.strftime("%B %d, %Y %H:%M"),
+            HOURLY,
+            id="mixed-formats",
+        ),
+        pytest.param(
+            lambda moment: (
+                moment.replace(tzinfo=UTC).astimezone(timezone(timedelta(hours=moment.day % 5 - 2))).isoformat()
+            ),
+            HOURLY,
+            id="mixed-time-zones",
+        ),
+        pytest.param(lambda moment: int(_utc_timestamp(moment)), HOURLY, id="epoch-seconds"),
+        pytest.param(lambda moment: int(_utc_timestamp(moment) * 1000), HOURLY, id="epoch-milliseconds"),
+        pytest.param(lambda moment: str(int(_utc_timestamp(moment))), HOURLY, id="epoch-seconds-text"),
+        pytest.param(_utc_timestamp, HOURLY, id="epoch-seconds-float"),
+        pytest.param(lambda moment: moment, HOURLY, id="datetime"),
+        pytest.param(lambda moment: pd.Timestamp(moment, tz="UTC"), HOURLY, id="timestamp"),
+        pytest.param(lambda moment: np.datetime64(moment), HOURLY, id="datetime64"),
+        pytest.param(create_vector_from_datetime_obj, HOURLY, id="preprocessed-list"),
+        pytest.param(
+            lambda moment: np.array(create_vector_from_datetime_obj(moment), dtype=np.int32),
+            HOURLY,
+            id="preprocessed-array",
+        ),
     ],
 )
-def test_datetime_split_reads_dates_of_nine_characters(to_raw_date):
-    """A text of nine characters used to be read as a preprocessed date, which is a list of nine numbers."""
-    days = range(99, -1, -1)
-    dates = [datetime(2023, 1, 15) + timedelta(days=day) for day in days]
-    df = pd.DataFrame({"date_col": [to_raw_date(date) for date in dates], "day": days})
+def test_datetime_split_sorts_every_kind_of_date(to_raw_date, step):
+    """The split reads dates as the date feature does, so it sorts every date that a date feature accepts."""
+    # From September 20 on, dates like 9/30/2023 have 9 characters and dates like 10/1/2023 have 10.
+    moments = [datetime(2023, 9, 20, 8, 30) + step * rank for rank in range(100)]
+    ranks = list(range(100))
+    Random(0).shuffle(ranks)
+    df = pd.DataFrame(
+        {"date_col": pd.Series([to_raw_date(moments[rank]) for rank in ranks], dtype=object), "rank": ranks}
+    )
 
     backend = Mock()
     backend.df_engine = PandasEngine()
     splitter = get_splitter(type="datetime", column="date_col", probabilities=[0.7, 0.1, 0.2])
     train, validation, test = splitter.split(df, backend)
 
-    assert train["day"].tolist() == list(range(70))
-    assert validation["day"].tolist() == list(range(70, 80))
-    assert test["day"].tolist() == list(range(80, 100))
+    assert train["rank"].tolist() == list(range(70))
+    assert validation["rank"].tolist() == list(range(70, 80))
+    assert test["rank"].tolist() == list(range(80, 100))
+
+
+def test_datetime_sort_keys_of_iso_texts_match_those_of_other_dates():
+    """ISO 8601 texts take a faster path, and Dask partitions can take either, so both have to give the same keys."""
+    from ludwig.data.split import datetime_sort_key, datetime_sort_keys
+
+    iso_texts = pd.Series(["2023-06-25", "2023-06-25 13:45:10.5", "2023-06-25T13:45:10+02:00", "1999-12-31T23:59:59Z"])
+    same_dates = [datetime(2023, 6, 25), "6/25/2023 1:45:10.5 PM", 1687693510, datetime(1999, 12, 31, 23, 59, 59)]
+
+    assert datetime_sort_keys(iso_texts).tolist() == [datetime_sort_key(text) for text in iso_texts]
+    assert datetime_sort_keys(iso_texts).tolist() == datetime_sort_keys(pd.Series(same_dates, dtype=object)).tolist()
+
+
+@pytest.mark.parametrize(
+    ("raw_date", "message"),
+    [
+        pytest.param(None, "needs a date in every row", id="none"),
+        pytest.param(float("nan"), "needs a date in every row", id="nan"),
+        pytest.param("not a date", "could not read 'not a date'", id="text"),
+        pytest.param([2023, 6, 25], "has 9 numbers, found 3", id="short-list"),
+    ],
+)
+def test_datetime_split_names_the_value_it_cannot_read(raw_date, message):
+    df = pd.DataFrame({"date_col": pd.Series(["2023-06-24", raw_date, "2023-06-26"], dtype=object)})
+    backend = Mock()
+    backend.df_engine = PandasEngine()
+
+    with pytest.raises(ValueError, match=message):
+        get_splitter(type="datetime", column="date_col").split(df, backend)
 
 
 @pytest.mark.parametrize(
