@@ -66,6 +66,7 @@ ______________________________________________________________________
 | **Audio encoders**         | Wav2Vec2, HuBERT and Whisper read files of any sampling rate, and can be fine-tuned (0.18.3)                           |
 | **Prediction uncertainty** | `mc_dropout_samples` adds the uncertainty of each prediction, and `calibration` works in the decoder (0.18.4)          |
 | **Ordered classes**        | The `corn` loss learns ratings and levels in their order, which `class_order` can set (0.18.4)                         |
+| **Distributed training**   | Several Ray workers train one model together, by default with one worker for each GPU (0.18.5)                         |
 | **LLM reliability**        | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
 | **torchao backend**        | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
 
