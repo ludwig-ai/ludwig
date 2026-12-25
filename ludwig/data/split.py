@@ -281,13 +281,8 @@ class DatetimeSplitter(Splitter):
         # datetime string for the sort and split
         def list_to_date_str(x):
             if not isinstance(x, list):
-                if not isinstance(x, str):
-                    # Convert timestamps, etc. to strings and return so it can direct cast to epoch time
-                    return str(x)
-
-                if len(x) != 9:
-                    # Strings not in the expected format, so assume it's a formatted datetime and return
-                    return x
+                # Convert timestamps, etc. to strings so that they can be cast to epoch time. Strings are not changed.
+                return str(x)
 
             return f"{x[0]}-{x[1]}-{x[2]} {x[5]}:{x[6]}:{x[7]}"
 

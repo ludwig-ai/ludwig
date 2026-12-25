@@ -13,6 +13,7 @@ from ludwig.data.preprocessing import preprocess_for_training
 from ludwig.data.split import get_splitter
 from ludwig.error import ConfigValidationError
 from ludwig.schema.model_config import ModelConfig
+from ludwig.utils.date_utils import create_vector_from_datetime_obj
 
 try:
     from ludwig.data.dataframe.dask import DaskEngine
@@ -336,6 +337,31 @@ def test_datetime_split(format, df_engine, ray_cluster_2cpu):
 
         assert np.all(split["date_col"] > min_datestr)
         min_datestr = split["date_col"].max()
+
+
+@pytest.mark.parametrize(
+    "to_raw_date",
+    [
+        pytest.param(lambda date: f"{date.month}/{date.day}/{date.year}", id="6/25/2023"),
+        pytest.param(lambda date: f"{date.month}-{date.day}-{date.year}", id="6-25-2023"),
+        pytest.param(lambda date: date.strftime("%d-%b-%y"), id="25-Jun-23"),
+        pytest.param(create_vector_from_datetime_obj, id="preprocessed"),
+    ],
+)
+def test_datetime_split_reads_dates_of_nine_characters(to_raw_date):
+    """A text of nine characters used to be read as a preprocessed date, which is a list of nine numbers."""
+    days = range(99, -1, -1)
+    dates = [datetime(2023, 1, 15) + timedelta(days=day) for day in days]
+    df = pd.DataFrame({"date_col": [to_raw_date(date) for date in dates], "day": days})
+
+    backend = Mock()
+    backend.df_engine = PandasEngine()
+    splitter = get_splitter(type="datetime", column="date_col", probabilities=[0.7, 0.1, 0.2])
+    train, validation, test = splitter.split(df, backend)
+
+    assert train["day"].tolist() == list(range(70))
+    assert validation["day"].tolist() == list(range(70, 80))
+    assert test["day"].tolist() == list(range(80, 100))
 
 
 @pytest.mark.parametrize(
