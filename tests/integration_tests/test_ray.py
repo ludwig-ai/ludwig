@@ -23,6 +23,7 @@ import torch
 
 from ludwig.api import LudwigModel
 from ludwig.backend import create_ray_backend, initialize_backend, LOCAL_BACKEND
+from ludwig.callbacks import Callback
 from ludwig.constants import (
     AUDIO,
     BAG,
@@ -1230,3 +1231,46 @@ def test_optuna_search_with_ray_backend(tmpdir, ray_cluster_2cpu):
     scores = [trial.metric_score for trial in results.ordered_trials]
     assert scores == sorted(scores)
     assert len({trial.parameters["trainer.learning_rate"] for trial in results.ordered_trials}) == 2
+
+
+class _WorkerWeightsCallback(Callback):
+    """Writes the rank and the weights of each worker at the end of the training."""
+
+    def __init__(self, directory: str):
+        self.directory = directory
+
+    def on_trainer_train_teardown(self, trainer, progress_tracker, save_path, is_coordinator: bool):
+        weights = torch.cat([parameter.detach().cpu().flatten() for parameter in trainer.model.parameters()])
+        np.save(os.path.join(self.directory, f"{os.getpid()}_{trainer.distributed.rank()}.npy"), weights.numpy())
+
+
+@pytest.mark.distributed
+def test_ray_workers_train_one_model(tmpdir, ray_cluster_4cpu):
+    """Workers that do not synchronize their gradients each train a model of their own on a part of the data."""
+    weights_dir = os.path.join(tmpdir, "weights")
+    os.makedirs(weights_dir)
+    input_features, output_features = [number_feature()], [binary_feature()]
+    dataset_path = generate_data(input_features, output_features, os.path.join(tmpdir, "dataset.csv"), num_examples=200)
+    config = {
+        "input_features": input_features,
+        "output_features": output_features,
+        "combiner": {"type": "concat", "output_size": 8},
+        TRAINER: {"epochs": 2, "batch_size": 16},
+        "backend": {
+            "type": "ray",
+            "trainer": {
+                "strategy": "accelerate",
+                "num_workers": 2,
+                "use_gpu": False,
+                "resources_per_worker": {"CPU": 1, "GPU": 0},
+            },
+        },
+    }
+
+    model = LudwigModel(config, callbacks=[_WorkerWeightsCallback(weights_dir)])
+    model.train(dataset=dataset_path, output_directory=os.path.join(tmpdir, "results"))
+
+    files = sorted(os.listdir(weights_dir), key=lambda name: name.split("_")[1])
+    assert [name.split("_")[1] for name in files] == ["0.npy", "1.npy"]
+    first, second = (np.load(os.path.join(weights_dir, name)) for name in files)
+    np.testing.assert_allclose(first, second, rtol=1e-5)

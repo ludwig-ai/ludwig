@@ -53,13 +53,14 @@ def test_train_fn_passes_device_to_remote_trainer():
     See https://github.com/ludwig-ai/ludwig/issues/4142
     """
     import inspect
+    import re
 
     from ludwig.backend.ray import train_fn
 
     src = inspect.getsource(train_fn)
     # The RemoteTrainer() call must forward device= so Trainer.__init__ doesn't
     # silently override it with get_torch_device().
-    assert "RemoteTrainer(model=model, device=" in src, (
+    assert re.search(r"RemoteTrainer\(\s*model=model, device=", src), (
         "train_fn must pass device= to RemoteTrainer to avoid device mismatch. "
         "See https://github.com/ludwig-ai/ludwig/issues/4142"
     )

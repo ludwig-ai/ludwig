@@ -20,7 +20,6 @@ import os
 import queue
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -272,6 +271,7 @@ class RayDatasetShard(Dataset):
         self.dataset_shard = dataset_shard
         self.features = features
         self.training_set_metadata = training_set_metadata
+        self._num_rows: int | None = None
 
     @contextlib.contextmanager
     def initialize_batcher(self, batch_size=128, should_shuffle=True, random_seed=0, ignore_last=False, **kwargs):
@@ -283,14 +283,13 @@ class RayDatasetShard(Dataset):
             self.size,
         )
 
-    @lru_cache(1)
     def __len__(self):
-        # TODO(travis): find way to avoid calling this, as it's expensive
-        # DataIterator doesn't have a direct count method; use iter to count
-        count = 0
-        for batch in self.dataset_shard.iter_batches(batch_size=4096, batch_format="pandas"):
-            count += len(batch)
-        return count
+        # DataIterator doesn't have a direct count method, and reading the shard is expensive. All workers have to read
+        # theirs at the same time, so the number is kept for the times when only one of them asks for it.
+        if self._num_rows is None:
+            batches = self.dataset_shard.iter_batches(batch_size=4096, batch_format="pandas")
+            self._num_rows = sum(len(batch) for batch in batches)
+        return self._num_rows
 
     @property
     def size(self):

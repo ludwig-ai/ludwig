@@ -280,20 +280,30 @@ def train_fn(
     model_ref: ObjectRef = None,
     training_set_metadata: dict[str, Any] | None = None,
     features: dict[str, dict] | None = None,
+    strategy: str | dict[str, Any] | None = None,
     **kwargs,
 ):
     """Ray Train worker function for distributed training.
 
     Runs inside each Ray worker process. Loads the model from an object ref, wraps dataset shards, trains, and saves
     results to a Ray checkpoint so the driver can retrieve them (Ray Train 2.x requires a checkpoint for metrics).
+
+    Args:
+        executable_kwargs: Arguments of the trainer.
+        model_ref: Reference to the model to train.
+        training_set_metadata: Metadata of the preprocessed dataset.
+        features: Configs of the features by the name of their processed column.
+        strategy: The `strategy` of the backend's trainer, which synchronizes several workers.
+        **kwargs: Arguments of `Trainer.train`.
     """
     # Pin GPU before loading the model to prevent memory leaking onto other devices
     initialize_pytorch()
 
-    # Initialize a local distributed strategy so metric modules can sync.
-    from ludwig.distributed import init_dist_strategy
+    from ludwig.distributed import get_default_strategy_name, init_dist_strategy
 
-    init_dist_strategy("local")
+    # Without a strategy that connects them, each worker would train a model of its own on its part of the data.
+    is_distributed = rt.get_context().get_world_size() > 1
+    distributed = init_dist_strategy((strategy or get_default_strategy_name()) if is_distributed else "local")
 
     train_shard = RayDatasetShard(
         rt.get_dataset_shard("train"),
@@ -325,6 +335,12 @@ def train_fn(
             training_set_metadata,
         )
 
+    for shard in (train_shard, val_shard, test_shard):
+        if shard is not None:
+            # Counts the rows, and remembers their number. Ray only continues when all workers read their shards, but
+            # the trainer asks for the size on the coordinator alone.
+            len(shard)
+
     model = ray.get(model_ref)
 
     # Use Ray Train's device assignment which respects use_gpu setting,
@@ -334,19 +350,22 @@ def train_fn(
     device = ray_get_device()
     model = model.to(device)
 
-    trainer = RemoteTrainer(model=model, device=str(device), report_tqdm_to_ray=True, **executable_kwargs)
+    trainer = RemoteTrainer(
+        model=model, device=str(device), report_tqdm_to_ray=True, distributed=distributed, **executable_kwargs
+    )
     results = trainer.train(train_shard, val_shard, test_shard, **kwargs)
-
-    if results is not None:
-        # only return the model state dict back to the head node.
-        trained_model, *args = results
-        results = (trained_model.cpu().state_dict(), *args)
 
     torch.cuda.empty_cache()
 
-    # Save results to a checkpoint so the driver can retrieve them.
+    # Ray waits until every worker reports, but only the coordinator has results.
+    if results is None:
+        rt.report(metrics={})
+        return
+
+    # Save results to a checkpoint so the driver can retrieve them, with the state dict instead of the model.
     # In Ray Train 2.x, result.metrics is only populated when a checkpoint is provided.
-    state_dict, *other_results = results
+    trained_model, *other_results = results
+    state_dict = trained_model.cpu().state_dict()
     with tempfile.TemporaryDirectory() as tmpdir:
         _write_train_checkpoint(tmpdir, state_dict, other_results, trainer.validation_field, trainer.validation_metric)
         rt.report(metrics={}, checkpoint=Checkpoint.from_directory(tmpdir))
@@ -508,6 +527,7 @@ class RayTrainerV2(BaseTrainer):
         kwargs = {
             "training_set_metadata": training_set.training_set_metadata,
             "features": training_set.features,
+            "strategy": self.trainer_kwargs.get("strategy"),
             **kwargs,
         }
 
