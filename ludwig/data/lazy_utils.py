@@ -220,7 +220,7 @@ class CachedLazyColumn:
                 if self._memmap is None:
                     os.makedirs(os.path.dirname(self._cache_path) or ".", exist_ok=True)
                     # Another run can use the cache path at the same time, and it can be a link to another file.
-                    partial_path = f"{self._cache_path}.{uuid.uuid4().hex}.tmp"
+                    partial_path = os.path.join(os.path.dirname(self._cache_path), f".{uuid.uuid4().hex}.tmp")
                     with open(partial_path, "xb+") as file:
                         self._memmap = np.memmap(
                             file, dtype=self._dtype, mode="w+", shape=(self._n, *self._sample_shape)

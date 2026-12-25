@@ -125,7 +125,7 @@ def open_and_replace(path: str, mode: str = "wb"):
         return
 
     path = fsspec.filesystem("file")._strip_protocol(path)
-    temporary_path = f"{path}.{uuid.uuid4().hex}.tmp"
+    temporary_path = os.path.join(os.path.dirname(path), f".{uuid.uuid4().hex}.tmp")
     try:
         # "x" fails if there is anything at the path, even a link.
         with open(temporary_path, mode.replace("w", "x")) as file:

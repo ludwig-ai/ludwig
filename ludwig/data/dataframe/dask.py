@@ -82,7 +82,7 @@ def _write_directory(path: str):
 
     _, path = get_fs_and_path(path)
     path = os.path.abspath(path)
-    new_directory = f"{path}.{uuid.uuid4().hex}.tmp"
+    new_directory = os.path.join(os.path.dirname(path), f".{uuid.uuid4().hex}.tmp")
     try:
         yield new_directory
         if os.path.isdir(path) and not os.path.islink(path):
