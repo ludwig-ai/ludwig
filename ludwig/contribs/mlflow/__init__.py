@@ -9,6 +9,7 @@ from ludwig.constants import TRAINER
 from ludwig.globals import MODEL_FILE_NAME, MODEL_HYPERPARAMETERS_FILE_NAME, TRAIN_SET_METADATA_FILE_NAME
 from ludwig.types import TrainingSetMetadataDict
 from ludwig.utils.data_utils import chunk_dict, flatten_dict, save_json, to_json_dict
+from ludwig.utils.misc_utils import scrub_creds
 from ludwig.utils.package_utils import LazyLoader
 
 mlflow = LazyLoader("mlflow", globals(), "mlflow")
@@ -117,7 +118,7 @@ class MlflowCallback(Callback):
 
     def log_config(self, config):
         if self.log_artifacts:
-            mlflow.log_dict(to_json_dict(config), "config.yaml")
+            mlflow.log_dict(to_json_dict(scrub_creds(config)), "config.yaml")
 
     def on_train_start(self, config, **kwargs):
         self.config = config

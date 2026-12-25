@@ -111,6 +111,7 @@ from ludwig.utils.misc_utils import (
     get_file_names,
     get_from_registry,
     get_output_directory,
+    scrub_creds,
     set_saved_weights_in_checkpoint_flag,
 )
 from ludwig.utils.preference_data import get_preference_features
@@ -444,7 +445,7 @@ class LudwigModel:
 
                         print_boxed("LUDWIG CONFIG")
                         logger.info("User-specified config (with upgrades):\n")
-                        logger.info(pformat(self._user_config, indent=4))
+                        logger.info(pformat(scrub_creds(self._user_config), indent=4))
                         logger.info(
                             "\nFull config saved to:\n"
                             f"{output_directory}/{experiment_name}/model/model_hyperparameters.json"
@@ -491,7 +492,8 @@ class LudwigModel:
 
             for callback in train_callbacks:
                 callback.on_train_init(
-                    base_config=self._user_config,
+                    # Callbacks send the config to experiment trackers, which other people can read.
+                    base_config=scrub_creds(self._user_config),
                     experiment_directory=output_directory,
                     experiment_name=experiment_name,
                     model_name=model_name,

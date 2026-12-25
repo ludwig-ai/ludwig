@@ -30,7 +30,7 @@ from ludwig.backend import Backend
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.types import ModelConfigDict, TrainingSetMetadataDict
 from ludwig.utils.data_utils import figure_data_format
-from ludwig.utils.misc_utils import get_commit_hash
+from ludwig.utils.misc_utils import get_commit_hash, scrub_command_line, scrub_creds
 
 
 def _get_compute_description(backend: Backend) -> dict:
@@ -71,7 +71,7 @@ def get_experiment_description(
 ) -> dict:
     description = OrderedDict()
     description["ludwig_version"] = LUDWIG_VERSION
-    description["command"] = " ".join(sys.argv)
+    description["command"] = " ".join(scrub_command_line(sys.argv))
 
     commit_hash = get_commit_hash()
     if commit_hash is not None:
@@ -98,7 +98,7 @@ def get_experiment_description(
     if data_format:
         description["data_format"] = str(data_format)
 
-    description["config"] = config
+    description["config"] = scrub_creds(config)
     description["torch_version"] = torch.__version__
     description["compute"] = _get_compute_description(backend)
 

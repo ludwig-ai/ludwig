@@ -15,16 +15,18 @@
 # ==============================================================================
 import copy
 import functools
+import json
 import os
 import random
 import subprocess
 import weakref
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, TYPE_CHECKING
 
 import numpy
 import torch
+import yaml
 
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import PROC_COLUMN
@@ -34,6 +36,9 @@ from ludwig.utils.fs_utils import find_non_existing_dir_by_adding_suffix
 
 if TYPE_CHECKING:
     from ludwig.schema.model_types.base import ModelConfig
+
+# Settings of the backend that hold secrets. The second one is the name that older versions use.
+CREDENTIALS_KEYS = ("credentials", "cache_credentials")
 
 
 @DeveloperAPI
@@ -216,7 +221,45 @@ def get_commit_hash():
 
 @DeveloperAPI
 def scrub_creds(config_dict: dict[str, Any]) -> dict[str, Any]:
-    """Returns a copy of a config dict with all sensitive fields scrubbed."""
-    if config_dict.get("backend", {}) and "credentials" in config_dict.get("backend", {}):
-        config_dict["backend"]["credentials"] = {}
-    return config_dict
+    """Returns a copy of a config without the credentials of its backend. The original keeps them.
+
+    Args:
+        config_dict: A config, which can have a `backend` section.
+
+    Example:
+        >>> scrub_creds({"backend": {"type": "local", "credentials": {"cache": {"key": "secret"}}}})
+        {'backend': {'type': 'local', 'credentials': {}}}
+    """
+    backend = config_dict.get("backend")
+    if not isinstance(backend, dict):
+        return dict(config_dict)
+    return {**config_dict, "backend": {key: {} if key in CREDENTIALS_KEYS else backend[key] for key in backend}}
+
+
+@DeveloperAPI
+def scrub_command_line(arguments: Iterable[str]) -> list[str]:
+    """Returns the arguments of a command without the credentials of configs that are written in them.
+
+    Args:
+        arguments: The arguments, such as `sys.argv`.
+
+    Returns:
+        The same arguments, except for configs with credentials, which are written as JSON without them.
+
+    Example:
+        >>> scrub_command_line(["train", "--config_str", "{backend: {credentials: {cache: {key: secret}}}}"])
+        ['train', '--config_str', '{"backend": {"credentials": {}}}']
+    """
+    return [_scrub_argument(argument) if "credentials" in argument else argument for argument in arguments]
+
+
+def _scrub_argument(argument: str) -> str:
+    # The value can be a part of the argument, as in `--config_str={...}`.
+    option, separator, value = argument.partition("=") if argument.startswith("-") else ("", "", argument)
+    try:
+        config = yaml.safe_load(value)
+    except yaml.YAMLError:
+        return f"{option}{separator}[config that could not be read]"
+    if not isinstance(config, dict):  # such as a path
+        return argument
+    return f"{option}{separator}{json.dumps(scrub_creds(config), default=str)}"
