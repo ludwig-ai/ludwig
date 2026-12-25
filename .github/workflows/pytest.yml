@@ -54,6 +54,17 @@ jobs:
           uv pip install '.[test]'
           uv pip list
 
+      # The English tokenizers need this spaCy model. Without it, spaCy downloads the model in the middle of a test, and
+      # a network hiccup fails that test. Here a failed download is retried and then fails the setup, not a test.
+      - name: Install spaCy model
+        run: |
+          for attempt in 1 2 3; do
+            python -m spacy download en_core_web_sm && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 15
+          done
+          python -c "import spacy; spacy.load('en_core_web_sm')"
+
       - name: Unit Tests
         run: |
           RUN_PRIVATE=$IS_NOT_FORK LUDWIG_TEST_SUITE_TIMEOUT_S=5400 pytest -v --timeout 300 --durations 100 -m "not distributed and not slow and not combinatorial and not llm" --junitxml pytest.xml tests/ludwig
