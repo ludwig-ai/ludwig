@@ -15,6 +15,7 @@
 
 import logging
 from abc import ABC, abstractmethod
+from datetime import date, datetime, time, timedelta, UTC
 from typing import TYPE_CHECKING
 from zlib import crc32
 
@@ -36,6 +37,7 @@ from ludwig.schema.split import (
 )
 from ludwig.types import ModelConfigDict, PreprocessingConfigDict
 from ludwig.utils.data_utils import hash_dict, split_dataset_ttv
+from ludwig.utils.date_utils import parse_datetime
 from ludwig.utils.defaults import default_random_seed
 from ludwig.utils.registry import Registry
 from ludwig.utils.types import DataFrame
@@ -259,6 +261,101 @@ class StratifySplitter(Splitter):
         return StratifySplitConfig
 
 
+@DeveloperAPI
+def datetime_sort_key(value) -> int:
+    """Return a key that sorts dates in time order, whatever way they are written.
+
+    Dates are read as the date feature reads them, so the datetime split accepts every date that a date feature
+    accepts: texts in any format, numeric timestamps in seconds, milliseconds, microseconds or nanoseconds (also
+    written as text), `datetime`, `date`, `pandas.Timestamp` and `numpy.datetime64` values, and dates that Ludwig
+    preprocessed into nine numbers (a list, a tuple or a numpy array). Dates with a time zone are compared in UTC, and
+    dates without one are taken to be in UTC.
+
+    Args:
+        value: One date of the split column.
+
+    Returns:
+        The number of microseconds from 0001-01-01 00:00 UTC to the date.
+
+    Raises:
+        ValueError: If `value` is missing or is not a date.
+
+    Example:
+        >>> datetime_sort_key("6/25/2023") < datetime_sort_key("2023-06-26") < datetime_sort_key(1687824000)
+        True
+    """
+    if isinstance(value, (list, tuple, np.ndarray)):
+        # Preprocessed dates are year, month, day, weekday, day of the year, hour, minute, second, second of the day.
+        if len(value) != 9:
+            raise ValueError(f"A preprocessed date has 9 numbers, found {len(value)}: {list(value)}.")
+        year, month, day, _, _, hour, minute, second, _ = (int(number) for number in value)
+        moment = datetime(year, month, day, hour, minute, second)
+    elif pd.isna(value):
+        raise ValueError(f"The datetime split needs a date in every row, found {value!r}.")
+    elif isinstance(value, pd.Timestamp):
+        # A pandas.Timestamp is a datetime, but subtracting datetime.min from it overflows its nanosecond range.
+        moment = value.to_pydatetime(warn=False)
+    elif isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, date):
+        moment = datetime.combine(value, time.min)
+    elif isinstance(value, np.datetime64):
+        moment = pd.Timestamp(value).to_pydatetime(warn=False)
+    else:
+        try:
+            moment = parse_datetime(value)
+        except ValueError as error:
+            raise ValueError(f"The datetime split could not read {value!r} as a date: {error}") from error
+
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(UTC).replace(tzinfo=None)
+    return (moment - datetime.min) // timedelta(microseconds=1)
+
+
+# Microseconds from 0001-01-01, where the keys of datetime_sort_key start, to 1970-01-01, where pandas timestamps do.
+_UNIX_EPOCH_SORT_KEY = (datetime(1970, 1, 1) - datetime.min) // timedelta(microseconds=1)
+
+
+@DeveloperAPI
+def datetime_sort_keys(dates: pd.Series) -> pd.Series:
+    """Return the `datetime_sort_key` of every date in `dates`.
+
+    ISO 8601 texts, the most common way to write dates, are read by pandas all at once, which is much faster than
+    reading each one. Every other column is read date by date, and a text that is read once is not read again.
+
+    Args:
+        dates: One partition of the split column.
+
+    Returns:
+        A series of int64 keys with the index of `dates`.
+
+    Example:
+        >>> datetime_sort_keys(pd.Series(["2023-06-25", "2023-06-25T02:00:00+02:00"])).tolist()
+        [63823248000000000, 63823248000000000]
+    """
+    if pd.api.types.infer_dtype(dates, skipna=False) == "string":
+        try:
+            timestamps = pd.to_datetime(dates, format="ISO8601", utc=True)
+        except ValueError:
+            # Not every text is in ISO 8601, or a date is out of the range of pandas timestamps (years 1677 to 2262).
+            pass
+        else:
+            # The unit of the timestamps depends on the pandas version and on the texts, so it is set here.
+            return timestamps.dt.as_unit("us").astype("int64") + _UNIX_EPOCH_SORT_KEY
+
+    keys_of_texts = {}
+
+    def sort_key(value):
+        # Daily data repeats the same few texts many times, and reading a text is the slow part.
+        if not isinstance(value, str):
+            return datetime_sort_key(value)
+        if value not in keys_of_texts:
+            keys_of_texts[value] = datetime_sort_key(value)
+        return keys_of_texts[value]
+
+    return dates.map(sort_key).astype("int64")
+
+
 @split_registry.register("datetime")
 class DatetimeSplitter(Splitter):
     def __init__(
@@ -277,25 +374,9 @@ class DatetimeSplitter(Splitter):
     def split(
         self, df: DataFrame, backend: Backend, random_seed: float = default_random_seed
     ) -> tuple[DataFrame, DataFrame, DataFrame]:
-        # In case the split column was preprocessed by Ludwig into a list, convert it back to a
-        # datetime string for the sort and split
-        def list_to_date_str(x):
-            if not isinstance(x, list):
-                if not isinstance(x, str):
-                    # Convert timestamps, etc. to strings and return so it can direct cast to epoch time
-                    return str(x)
-
-                if len(x) != 9:
-                    # Strings not in the expected format, so assume it's a formatted datetime and return
-                    return x
-
-            return f"{x[0]}-{x[1]}-{x[2]} {x[5]}:{x[6]}:{x[7]}"
-
-        df[TMP_SPLIT_COL] = backend.df_engine.map_objects(df[self.column], list_to_date_str)
-
-        # Convert datetime to int64 to workaround Dask limitation
-        # https://github.com/dask/dask/issues/9003
-        df[TMP_SPLIT_COL] = backend.df_engine.df_lib.to_datetime(df[TMP_SPLIT_COL]).values.astype("int64")
+        df[TMP_SPLIT_COL] = backend.df_engine.map_partitions(
+            df[self.column], datetime_sort_keys, meta=(TMP_SPLIT_COL, "int64")
+        )
 
         # Sort by ascending datetime and drop the temporary column
         df = df.sort_values(TMP_SPLIT_COL).drop(columns=TMP_SPLIT_COL)
