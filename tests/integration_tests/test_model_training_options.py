@@ -23,6 +23,7 @@ from ludwig.constants import (
     TRAINING,
 )
 from ludwig.contribs.mlflow import MlflowCallback
+from ludwig.data.cache.types import wrap
 from ludwig.experiment import experiment_cli
 from ludwig.features.number_feature import numeric_transformation_registry
 from ludwig.globals import DESCRIPTION_FILE_NAME, MODEL_FILE_NAME, MODEL_WEIGHTS_FILE_NAME, TRAINING_PREPROC_FILE_NAME
@@ -370,7 +371,10 @@ def test_cache_checksum(csv_filename, tmp_path):
     }
 
     backend = LocalTestBackend()
-    cache_fname = replace_file_extension(source_dataset, TRAINING_PREPROC_FILE_NAME)
+    cache_directory = backend.cache.get_cache_directory(wrap(source_dataset))
+    cache_fname = os.path.join(
+        cache_directory, replace_file_extension(os.path.basename(source_dataset), TRAINING_PREPROC_FILE_NAME)
+    )
 
     # conduct initial training
     output_directory = os.path.join(tmp_path, "results")

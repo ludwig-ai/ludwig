@@ -61,6 +61,17 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker("integration_tests_j")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def private_cache_location(tmp_path_factory):
+    """Keeps the preprocessed data of the tests out of the home directory. Subprocesses of the tests use it as well."""
+    if os.environ.get("LUDWIG_CACHE"):
+        yield
+        return
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("LUDWIG_CACHE", str(tmp_path_factory.mktemp("ludwig_cache")))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def check_session_time(request):
     elapsed = time.time() - request.session.start_time

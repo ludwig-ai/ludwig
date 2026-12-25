@@ -148,8 +148,7 @@ def test_visualization_confusion_matrix_output_saved(csv_filename):
     exp_dir_name = run_experiment_with_visualization(input_features, output_features, dataset=rel_path)
     vis_output_pattern_pdf = os.path.join(exp_dir_name, "*.pdf")
     vis_output_pattern_png = os.path.join(exp_dir_name, "*.png")
-    experiment_source_data_name = csv_filename.split(".")[0]
-    ground_truth_metadata = experiment_source_data_name + ".meta.json"
+    ground_truth_metadata = os.path.join(exp_dir_name, "model", "training_set_metadata.json")
     test_stats = os.path.join(exp_dir_name, TEST_STATISTICS_FILE_NAME)
     test_cmd_pdf = [
         sys.executable,
@@ -357,7 +356,7 @@ def test_visualization_compare_classifiers_from_pred_npy_output_saved(csv_filena
     experiment_source_data_name = csv_filename.split(".")[0]
     ground_truth = experiment_source_data_name + ".csv"
     split_file = experiment_source_data_name + ".split.parquet"
-    ground_truth_metadata = experiment_source_data_name + ".meta.json"
+    ground_truth_metadata = os.path.join(exp_dir_name, "model", "training_set_metadata.json")
     test_cmd_pdf = [
         sys.executable,
         "-m",
@@ -414,7 +413,7 @@ def test_visualization_compare_classifiers_from_pred_csv_output_saved(csv_filena
     experiment_source_data_name = csv_filename.split(".")[0]
     ground_truth = experiment_source_data_name + ".csv"
     split_file = experiment_source_data_name + ".split.parquet"
-    ground_truth_metadata = experiment_source_data_name + ".meta.json"
+    ground_truth_metadata = os.path.join(exp_dir_name, "model", "training_set_metadata.json")
     test_cmd_pdf = [
         sys.executable,
         "-m",
@@ -577,8 +576,7 @@ def test_visualization_compare_classifiers_multiclass_multimetric_output_saved(c
     vis_output_pattern_png = os.path.join(exp_dir_name, "*.png")
     output_feature_name = get_output_feature_name(exp_dir_name)
     test_stats = os.path.join(exp_dir_name, TEST_STATISTICS_FILE_NAME)
-    experiment_source_data_name = csv_filename.split(".")[0]
-    ground_truth_metadata = experiment_source_data_name + ".meta.json"
+    ground_truth_metadata = os.path.join(exp_dir_name, "model", "training_set_metadata.json")
     test_cmd_pdf = [
         sys.executable,
         "-m",
@@ -1543,8 +1541,7 @@ def test_visualization_frequency_vs_f1_output_saved(csv_filename):
     vis_output_pattern_png = os.path.join(exp_dir_name, "*.png")
     output_feature_name = get_output_feature_name(exp_dir_name)
     test_stats = os.path.join(exp_dir_name, TEST_STATISTICS_FILE_NAME)
-    experiment_source_data_name = csv_filename.split(".")[0]
-    ground_truth_metadata = experiment_source_data_name + ".meta.json"
+    ground_truth_metadata = os.path.join(exp_dir_name, "model", "training_set_metadata.json")
     test_cmd_pdf = [
         sys.executable,
         "-m",

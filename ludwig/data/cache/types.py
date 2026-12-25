@@ -14,9 +14,7 @@
 # limitations under the License.
 # ==============================================================================
 
-import os
 import re
-import tempfile
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -42,10 +40,6 @@ class CacheableDataset(ABC):
         raise NotImplementedError()
 
     @abstractmethod
-    def get_cache_directory(self) -> str:
-        raise NotImplementedError()
-
-    @abstractmethod
     def unwrap(self) -> str | DataFrame:
         raise NotImplementedError()
 
@@ -59,9 +53,6 @@ class CacheableDataframe(CacheableDataset):
 
     def get_cache_path(self) -> str:
         return alphanum(self.name)
-
-    def get_cache_directory(self) -> str:
-        return tempfile.gettempdir()
 
     def unwrap(self) -> str | DataFrame:
         return self.df
@@ -82,9 +73,6 @@ class CacheablePath(CacheableDataset):
 
     def get_cache_path(self) -> str:
         return self.name
-
-    def get_cache_directory(self) -> str:
-        return os.path.dirname(self.path)
 
     def unwrap(self) -> str | DataFrame:
         return self.path

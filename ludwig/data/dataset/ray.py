@@ -24,6 +24,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import ray
 from pyarrow.fs import FSSpecHandler, PyFileSystem
 from ray.data import Dataset as RayNativeDataset
 from ray.data import read_parquet
@@ -33,6 +34,7 @@ from ludwig.backend.base import Backend
 from ludwig.constants import BINARY, CATEGORY, NAME, NUMBER, TYPE
 from ludwig.data.batcher.base import Batcher
 from ludwig.data.dataset.base import Dataset, DatasetManager
+from ludwig.utils.arrow_utils import refuse_pickled_columns
 from ludwig.utils.data_utils import DATA_TRAIN_HDF5_FP, DATA_TRAIN_PARQUET_FP
 from ludwig.utils.defaults import default_random_seed
 from ludwig.utils.fs_utils import get_fs_and_path, has_remote_protocol
@@ -75,6 +77,7 @@ def _make_lazy_decode_batch_fn(col: str, decode_fn):
 
 
 def read_remote_parquet(path: str):
+    refuse_pickled_columns(path)
     fs, resolved = get_fs_and_path(path)
     # Ray Data 2.56+ resolves paths on remote workers whose CWD may differ from
     # the caller's.  Convert relative local paths to absolute so the path is
@@ -253,6 +256,9 @@ class RayDatasetManager(DatasetManager):
 
     def can_cache(self, skip_save_processed_input):
         return not skip_save_processed_input
+
+    def has_remote_workers(self) -> bool:
+        return ray.is_initialized() and sum(node["Alive"] for node in ray.nodes()) > 1
 
     @property
     def data_format(self):

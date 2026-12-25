@@ -29,6 +29,7 @@ from ludwig.api_annotations import DeveloperAPI
 from ludwig.backend import LOCAL_BACKEND
 from ludwig.constants import SPLIT
 from ludwig.utils import visualization_utils  # noqa: F401  (re-exported for submodules)
+from ludwig.utils.arrow_utils import refuse_pickled_columns
 from ludwig.utils.data_utils import (
     CACHEABLE_FORMATS,
     data_reader_registry,
@@ -186,6 +187,7 @@ def _extract_ground_truth_values(
             split = load_array(split_file)
             mask = split == ground_truth_split
         else:
+            refuse_pickled_columns(split_file)
             split = pd.read_parquet(split_file)
 
             # Realign index from the split file with the ground truth to account for
@@ -205,6 +207,7 @@ def _extract_ground_truth_values(
 def _get_cols_from_predictions(predictions_paths, cols, metadata):
     results_per_model = []
     for predictions_path in predictions_paths:
+        refuse_pickled_columns(predictions_path)
         pred_df = pd.read_parquet(predictions_path)
 
         shapes_fname = replace_file_extension(predictions_path, "shapes.json")

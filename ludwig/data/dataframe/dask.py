@@ -16,6 +16,9 @@
 
 import collections
 import logging
+import os
+import shutil
+import uuid
 from contextlib import contextmanager
 
 import dask
@@ -29,9 +32,10 @@ from ray.data import Dataset, read_parquet
 
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.data.dataframe.base import DataFrameEngine
+from ludwig.utils.arrow_utils import refuse_pickled_columns
 from ludwig.utils.data_utils import get_pa_schema, get_parquet_filename, split_by_slices
 from ludwig.utils.dataframe_utils import set_index_name
-from ludwig.utils.fs_utils import get_fs_and_path
+from ludwig.utils.fs_utils import get_fs_and_path, has_remote_protocol
 from ludwig.utils.ray_data_utils import keep_order
 
 TMP_COLUMN = "__TMP_COLUMN__"
@@ -67,6 +71,27 @@ def reset_index_across_all_partitions(df):
     df = df.drop(columns=TMP_COLUMN)
     df = df.map_partitions(lambda pd_df: set_index_name(pd_df, None))
     return df
+
+
+@contextmanager
+def _write_directory(path: str):
+    """Yields a new directory that replaces what is at a local path, so that links there are not followed."""
+    if has_remote_protocol(path):
+        yield path
+        return
+
+    _, path = get_fs_and_path(path)
+    path = os.path.abspath(path)
+    new_directory = os.path.join(os.path.dirname(path), f".{uuid.uuid4().hex}.tmp")
+    try:
+        yield new_directory
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        elif os.path.lexists(path):
+            os.unlink(path)
+        os.rename(new_directory, path)
+    finally:
+        shutil.rmtree(new_directory, ignore_errors=True)
 
 
 @DeveloperAPI
@@ -231,9 +256,9 @@ class DaskEngine(DataFrameEngine):
 
     def to_parquet(self, df, path, index=False):
         schema = get_pa_schema(df)
-        with ProgressBar():
+        with _write_directory(path) as directory, ProgressBar():
             df.to_parquet(
-                path,
+                directory,
                 engine="pyarrow",
                 write_index=index,
                 schema=schema,
@@ -250,6 +275,7 @@ class DaskEngine(DataFrameEngine):
             ds.write_parquet(path, filesystem=PyFileSystem(FSSpecHandler(fs)))
 
     def read_predictions(self, path: str) -> dd.DataFrame:
+        refuse_pickled_columns(path)
         fs, path = get_fs_and_path(path)
         ds = read_parquet(path, filesystem=PyFileSystem(FSSpecHandler(fs)))
         return self.from_ray_dataset(ds)

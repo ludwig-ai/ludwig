@@ -21,6 +21,7 @@ import logging
 import os
 import pathlib
 import shutil
+import stat
 import tempfile
 import uuid
 from urllib.parse import unquote, urlparse
@@ -55,6 +56,85 @@ def get_default_cache_location() -> str:
     if not os.path.exists(cache_path):
         os.makedirs(cache_path)
     return cache_path
+
+
+@DeveloperAPI
+def get_private_cache_location() -> str:
+    """Returns a directory for files that Ludwig trusts when it reads them again, which only the user can write to.
+
+    It is in the default cache location, or in a new temporary directory if that cannot be used.
+
+    Raises:
+        PermissionError: If the directory belongs to someone else.
+
+    Example:
+        >>> get_private_cache_location()  # doctest: +SKIP
+        '/home/ada/.ludwig_cache/private-1000'
+    """
+    # `LUDWIG_CACHE` can be a directory that several users share.
+    user_id = os.getuid() if hasattr(os, "getuid") else "user"
+    try:
+        directory = os.path.join(get_default_cache_location(), f"private-{user_id}")
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+    except OSError as error:
+        directory = get_private_temporary_location()
+        logger.warning(f"Cannot use the default cache location, caching in {directory} instead: {error}")
+        return directory
+
+    status = os.lstat(directory)
+    if not stat.S_ISDIR(status.st_mode) or (hasattr(os, "getuid") and status.st_uid != user_id):
+        raise PermissionError(
+            f"Expected '{directory}' to be a directory of the current user, but someone else created it. Remove it, or "
+            "set LUDWIG_CACHE to a directory that others cannot write to."
+        )
+    if status.st_mode & 0o077:
+        os.chmod(directory, 0o700)
+    return directory
+
+
+@DeveloperAPI
+@functools.lru_cache(maxsize=1)
+def get_private_temporary_location() -> str:
+    """Returns a temporary directory of this process, which only the user can write to.
+
+    Example:
+        >>> get_private_temporary_location()  # doctest: +SKIP
+        '/tmp/ludwig-x1y2z3'
+    """
+    return tempfile.mkdtemp(prefix="ludwig-")
+
+
+@DeveloperAPI
+@contextlib.contextmanager
+def open_and_replace(path: str, mode: str = "wb"):
+    """Opens a new file for writing, which replaces the one at the path when it is complete.
+
+    If there is a symbolic link at a local path, the link is replaced. Opening the path would write to its target.
+
+    Args:
+        path: Path or URL of the file.
+        mode: "w" for text or "wb" for bytes.
+
+    Example:
+        >>> with open_and_replace("/tmp/example.json", "w") as file:  # doctest: +SKIP
+        ...     file.write("{}")
+    """
+    if has_remote_protocol(path):
+        with open_file(path, mode) as file:
+            yield file
+        return
+
+    path = fsspec.filesystem("file")._strip_protocol(path)
+    temporary_path = os.path.join(os.path.dirname(path), f".{uuid.uuid4().hex}.tmp")
+    try:
+        # "x" fails if there is anything at the path, even a link.
+        with open(temporary_path, mode.replace("w", "x")) as file:
+            yield file
+        os.replace(temporary_path, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary_path)
+        raise
 
 
 @DeveloperAPI

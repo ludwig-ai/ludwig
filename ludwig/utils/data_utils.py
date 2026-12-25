@@ -44,6 +44,7 @@ from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import PREPROCESSING, SPLIT
 from ludwig.data.cache.types import CacheableDataset
 from ludwig.globals import MODEL_HYPERPARAMETERS_FILE_NAME, MODEL_WEIGHTS_FILE_NAME, TRAIN_SET_METADATA_FILE_NAME
+from ludwig.utils.arrow_utils import refuse_pickled_columns
 from ludwig.utils.dataframe_utils import from_numpy_dataset, is_dask_lib, to_numpy_dataset
 from ludwig.utils.fs_utils import download_h5, has_remote_protocol, open_file, upload_h5
 from ludwig.utils.math_utils import cumsum
@@ -253,6 +254,7 @@ def read_excel(data_fp, df_lib, **kwargs):
 @DeveloperAPI
 @spread
 def read_parquet(data_fp, df_lib, nrows=None, **kwargs):
+    refuse_pickled_columns(data_fp)
     if nrows is not None:
         import pyarrow.parquet as pq
 
@@ -300,6 +302,8 @@ def read_fwf(data_fp, df_lib, **kwargs):
 @DeveloperAPI
 @spread
 def read_feather(data_fp, df_lib, **kwargs):
+    refuse_pickled_columns(data_fp)
+
     # Chunking is not supported for feather files:
     kwargs.pop("nrows", None)
 

@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ludwig.data.lazy_utils import resolve_lazy_cache_dir
+from ludwig.data.lazy_utils import CachedLazyColumn, resolve_lazy_cache_dir
 
 # ---------------------------------------------------------------------------
 # Conditional skip markers
@@ -182,6 +182,36 @@ def test_other_datasets_do_not_get_the_files_of_the_first_one(media: str, tmp_pa
     first, second = (cache([make(value) for value in values], tmp_path, "x") for values in ((0, 1), (1, 0.5)))
     assert first[1] == second[0]
     assert len({*first, *second}) == len(list(tmp_path.iterdir())) == (3 if media == "audio" else 2)
+
+
+def test_decoded_media_replace_links(tmp_path: Path) -> None:
+    """Links in a shared directory must not make a run overwrite other files, and an unfinished file must not stay."""
+    cache_path = tmp_path / "decoded.npy"
+    targets = [tmp_path / "target", tmp_path / "target.done"]
+    for target, link in zip(targets, (cache_path, Path(f"{cache_path}.done"))):
+        target.write_text("precious")
+        link.symlink_to(target)
+    Path(f"{cache_path}.done").unlink()
+
+    def create():
+        return CachedLazyColumn(["1", "2"], lambda path: np.full(3, float(path)), str(cache_path), (3,))
+
+    unfinished = create()
+    unfinished[[0]]
+    assert len(list(tmp_path.glob("*.tmp"))) == 1
+    del unfinished
+    assert not list(tmp_path.glob("*.tmp"))
+
+    column = create()
+    Path(f"{cache_path}.done").symlink_to(targets[1])
+    column[[0, 1]]
+    assert column.is_fully_cached()
+    assert [target.read_text() for target in targets] == ["precious"] * 2
+    assert not cache_path.is_symlink()
+
+    saved = create()
+    assert saved.is_fully_cached()
+    np.testing.assert_array_equal(saved[[1, 0]], [[2.0] * 3, [1.0] * 3])
 
 
 def test_cached_media_can_be_shared(tmp_path: Path) -> None:

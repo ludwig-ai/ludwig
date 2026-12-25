@@ -1,26 +1,40 @@
+import hashlib
+import json
 import logging
 import os
-import tempfile
 
 from ludwig.constants import CHECKSUM, META, TEST, TRAINING, VALIDATION
-from ludwig.data.cache.types import alphanum, CacheableDataset
+from ludwig.data.cache.types import alphanum, CacheableDataset, CacheablePath
 from ludwig.data.cache.util import calculate_checksum
 from ludwig.data.dataset.base import DatasetManager
 from ludwig.utils import data_utils
 from ludwig.utils.defaults import default_random_seed
-from ludwig.utils.fs_utils import delete, has_remote_protocol, makedirs, path_exists
+from ludwig.utils.fs_utils import (
+    delete,
+    get_private_cache_location,
+    get_private_temporary_location,
+    has_remote_protocol,
+    makedirs,
+    open_and_replace,
+    path_exists,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class DatasetCache:
-    def __init__(self, config, checksum, cache_map, dataset_manager):
+    def __init__(self, config, checksum, cache_map, dataset_manager, is_usable=True):
         self.config = config
         self.checksum = checksum
         self.cache_map = cache_map
         self.dataset_manager = dataset_manager
+        # Whether all workers can read and write the files.
+        self.is_usable = is_usable
 
     def get(self):
+        if not self.is_usable:
+            return None
+
         training_set_metadata_fp = self.cache_map[META]
         if not path_exists(training_set_metadata_fp):
             return None
@@ -78,7 +92,8 @@ class DatasetCache:
             )
 
         logger.info(f"Writing train set metadata to {self.cache_map[META]}")
-        data_utils.save_json(self.cache_map[META], training_set_metadata)
+        with open_and_replace(self.cache_map[META], "w") as file:
+            json.dump(training_set_metadata, file, cls=data_utils.NumpyEncoder, sort_keys=True, indent=4)
 
         return training_set, test_set, validation_set, training_set_metadata
 
@@ -125,7 +140,7 @@ class PreprocessedDataCache:
                 TEST: self.get_cache_path(dataset, key, TEST),
                 VALIDATION: self.get_cache_path(dataset, key, VALIDATION),
             }
-            return DatasetCache(config, key, cache_map, self._dataset_manager)
+            return DatasetCache(config, key, cache_map, self._dataset_manager, self.is_usable(cache_map[META]))
         else:
             key = self.get_cache_key(training_set, config, validation_set, test_set, random_seed)
             cache_map = {
@@ -134,7 +149,7 @@ class PreprocessedDataCache:
                 TEST: self.get_cache_path(test_set, key, TEST),
                 VALIDATION: self.get_cache_path(validation_set, key, VALIDATION),
             }
-            return DatasetCache(config, key, cache_map, self._dataset_manager)
+            return DatasetCache(config, key, cache_map, self._dataset_manager, self.is_usable(cache_map[META]))
 
     def get_cache_key(
         self,
@@ -160,11 +175,55 @@ class PreprocessedDataCache:
         return os.path.join(self.get_cache_directory(dataset), cache_fname)
 
     def get_cache_directory(self, dataset: CacheableDataset | None) -> str:
-        if self._cache_dir is None:
-            if dataset is None:
-                return tempfile.gettempdir()
-            return dataset.get_cache_directory()
-        return self._cache_dir
+        """Returns where the preprocessed splits of a dataset are cached.
+
+        Cached files are trusted, so others must not be able to write them. Without a configured directory, those of a
+        local dataset are in a directory of the user, because the one of the dataset can be shared.
+
+        Args:
+            dataset: The dataset, or `None` for a split that is missing.
+
+        Example:
+            >>> LocalBackend().cache.get_cache_directory(wrap("/shared/loans.csv"))  # doctest: +SKIP
+            '/home/ada/.ludwig_cache/private-1000/preprocessed/shared-3f1c9a...'
+        """
+        if self._cache_dir is not None:
+            return self._cache_dir
+        if isinstance(dataset, CacheablePath):
+            return self._get_default_directory(dataset.path)
+        # Dataframes are preprocessed again every time.
+        return get_private_temporary_location()
+
+    @staticmethod
+    def _get_default_directory(dataset_path: str) -> str:
+        dataset_directory = os.path.dirname(dataset_path)
+        if has_remote_protocol(dataset_path):
+            return dataset_directory
+        # Datasets with the same name in other directories need other files.
+        dataset_directory = os.path.realpath(dataset_directory)
+        digest = hashlib.sha256(dataset_directory.encode()).hexdigest()[:16]
+        name = f"{alphanum(os.path.basename(dataset_directory))[:64]}-{digest}"
+        directory = os.path.join(get_private_cache_location(), "preprocessed", name)
+        os.makedirs(directory, exist_ok=True)
+        return directory
+
+    def is_usable(self, path: str) -> bool:
+        """Whether all workers can read and write a file of the cache.
+
+        Args:
+            path: Path of the file.
+
+        Example:
+            >>> LocalBackend().cache.is_usable("/home/ada/.ludwig_cache/loans.meta.json")  # doctest: +SKIP
+            True
+        """
+        if self._cache_dir is not None or has_remote_protocol(path) or not self._dataset_manager.has_remote_workers():
+            return True
+        logger.warning(
+            "Not caching the preprocessed data, because other nodes of the cluster cannot read it. Set `cache_dir` in "
+            "the backend config to a directory that all nodes can read, and that only trusted users can write to."
+        )
+        return False
 
     def create_directory(self) -> None:
         """Create the configured cache directory if it is missing.
@@ -179,6 +238,8 @@ class PreprocessedDataCache:
 
     def get_split_path(self, dataset_path: str) -> str:
         """Return where the splits of a dataset file are written: the cache directory, or next to the dataset.
+
+        This file is for the user, for example for `ludwig visualize --split_file`. Ludwig does not read it by itself.
 
         Args:
             dataset_path: Path of the dataset.
