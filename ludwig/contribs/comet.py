@@ -18,6 +18,7 @@ from datetime import datetime
 
 from ludwig.api_annotations import PublicAPI
 from ludwig.callbacks import Callback
+from ludwig.utils.misc_utils import scrub_command_line
 from ludwig.utils.package_utils import LazyLoader
 
 comet_ml = LazyLoader("comet_ml", globals(), "comet_ml")
@@ -135,6 +136,7 @@ class CometCallback(Callback):
         self.cometml_experiment.log_html(f"<p><b>{timestamp}</b>: {text}</p>")
 
     def _make_command_line(self, cmd, args):
+        args = scrub_command_line(args)
         # put the commet flag back in:
         arg_str = " ".join(list(args[:2]) + ["--comet"] + list(args[2:]))
         return f"ludwig {cmd} {arg_str}"

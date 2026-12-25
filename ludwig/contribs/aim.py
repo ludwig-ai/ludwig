@@ -4,6 +4,7 @@ import logging
 from ludwig.api_annotations import PublicAPI
 from ludwig.callbacks import Callback
 from ludwig.utils.data_utils import NumpyEncoder
+from ludwig.utils.misc_utils import scrub_creds
 from ludwig.utils.package_utils import LazyLoader
 
 aim = LazyLoader("aim", globals(), "aim")
@@ -43,7 +44,7 @@ class AimCallback(Callback):
             self.aim_run = aim.Run(repo=self.repo, experiment=experiment_name)
             self.aim_run.name = model_name
 
-        self.aim_run["base_config"] = self.normalize_config(base_config)
+        self.aim_run["base_config"] = self.normalize_config(scrub_creds(base_config))
 
         params = {"name": model_name, "dir": experiment_directory}
         self.aim_run["params"] = params
