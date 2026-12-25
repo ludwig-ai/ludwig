@@ -1,5 +1,7 @@
 """Tests for AccelerateStrategy."""
 
+import logging
+
 import torch
 
 
@@ -54,7 +56,9 @@ class TestAccelerateStrategy:
         from ludwig.distributed import init_dist_strategy
 
         options = {"type": "deepspeed", "zero_optimization": {"stage": 3}}
-        init_dist_strategy(options)
+        # Other tests can leave a higher level behind.
+        with caplog.at_level(logging.WARNING, logger="ludwig.distributed.accelerate"):
+            init_dist_strategy(options)
         assert "zero_optimization" in caplog.text
         assert options["type"] == "deepspeed"
 
