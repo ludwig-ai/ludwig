@@ -162,7 +162,7 @@ def test_experiment_multi_input_intent_classification(csv_filename, encoder):
         text_feature(encoder={"vocab_size": 10, "min_len": 1, "representation": "sparse"}),
         category_feature(encoder={"vocab_size": 10}),
     ]
-    output_features = [category_feature(decoder={"reduce_input": "sum", "vocab_size": 2})]
+    output_features = [category_feature(decoder={"vocab_size": 2}, reduce_input="sum")]
 
     # Generate test data
     rel_path = generate_data(input_features, output_features, csv_filename)
@@ -204,19 +204,19 @@ def test_experiment_multilabel_with_class_weights(csv_filename):
     [
         # baseline test case
         [
-            category_feature(decoder={"reduce_input": "sum", "vocab_size": 2}),
+            category_feature(decoder={"vocab_size": 2}, reduce_input="sum"),
             sequence_feature(decoder={"vocab_size": 10, "max_len": 5}),
             number_feature(),
         ],
         # use generator as decoder
         [
-            category_feature(decoder={"vocab_size": 2, "reduce_input": "sum"}),
+            category_feature(decoder={"vocab_size": 2}, reduce_input="sum"),
             sequence_feature(decoder={"vocab_size": 10, "max_len": 5, "type": "generator"}),
             number_feature(),
         ],
         # Generator decoder and reduce_input = None
         [
-            category_feature(decoder={"vocab_size": 2, "reduce_input": "sum"}),
+            category_feature(decoder={"vocab_size": 2}, reduce_input="sum"),
             sequence_feature(decoder={"max_len": 5, "type": "generator"}, reduce_input=None),
             number_feature(normalization="minmax"),
         ],
@@ -271,11 +271,11 @@ def test_basic_image_feature(num_channels, image_source, in_memory, skip_save_pr
             encoder={
                 "type": "stacked_cnn",
                 "output_size": 16,
-                "num_filters": 8,
+                "out_channels": 8,
             },
         )
     ]
-    output_features = [category_feature(decoder={"reduce_input": "sum", "vocab_size": 2})]
+    output_features = [category_feature(decoder={"vocab_size": 2}, reduce_input="sum")]
 
     rel_path = generate_data(input_features, output_features, os.path.join(tmpdir, "dataset.csv"))
 
@@ -299,11 +299,11 @@ def test_experiment_infer_image_metadata(tmpdir):
 
     # Resnet encoder
     input_features = [
-        image_feature(folder=image_dest_folder, encoder={"type": "stacked_cnn", "output_size": 16, "num_filters": 8}),
+        image_feature(folder=image_dest_folder, encoder={"type": "stacked_cnn", "output_size": 16, "out_channels": 8}),
         text_feature(encoder={"type": "embed", "min_len": 1}),
         number_feature(normalization="zscore"),
     ]
-    output_features = [category_feature(decoder={"reduce_input": "sum", "vocab_size": 2}), number_feature()]
+    output_features = [category_feature(decoder={"vocab_size": 2}, reduce_input="sum"), number_feature()]
 
     rel_path = generate_data(input_features, output_features, os.path.join(tmpdir, "dataset.csv"))
 
@@ -332,12 +332,12 @@ def test_experiment_image_inputs(image_params: ImageParams, tmpdir):
         image_feature(
             folder=image_dest_folder,
             preprocessing={"in_memory": True, "height": 12, "width": 12, "num_channels": 3, "num_processes": 5},
-            encoder={"type": "resnet", "output_size": 16, "num_filters": 8},
+            encoder={"type": "stacked_cnn", "output_size": 16, "out_channels": 8},
         ),
         text_feature(encoder={"type": "embed", "min_len": 1}),
         number_feature(normalization="zscore"),
     ]
-    output_features = [category_feature(decoder={"reduce_input": "sum", "vocab_size": 2}), number_feature()]
+    output_features = [category_feature(decoder={"vocab_size": 2}, reduce_input="sum"), number_feature()]
 
     input_features[0]["encoder"]["type"] = image_params.image_encoder
     input_features[0]["preprocessing"]["in_memory"] = image_params.in_memory_flag
@@ -372,11 +372,11 @@ def test_experiment_image_dataset(train_format, train_in_memory, test_format, te
         image_feature(
             folder=image_dest_folder,
             preprocessing={"in_memory": True, "height": 12, "width": 12, "num_channels": 3, "num_processes": 5},
-            encoder={"type": "stacked_cnn", "output_size": 16, "num_filters": 8},
+            encoder={"type": "stacked_cnn", "output_size": 16, "out_channels": 8},
         ),
     ]
     output_features = [
-        category_feature(decoder={"reduce_input": "sum", "vocab_size": 2}),
+        category_feature(decoder={"vocab_size": 2}, reduce_input="sum"),
     ]
 
     config = {
@@ -489,13 +489,20 @@ def test_experiment_tied_weights(csv_filename):
             name="text_feature2", encoder={"min_len": 1, "type": "cnnrnn", "reduce_output": "sum"}, tied="text_feature1"
         ),
     ]
-    output_features = [category_feature(decoder={"reduce_input": "sum", "vocab_size": 2})]
+    output_features = [category_feature(decoder={"vocab_size": 2}, reduce_input="sum")]
 
     # Generate test data
     rel_path = generate_data(input_features, output_features, csv_filename)
     for encoder in ENCODERS:
-        input_features[0][ENCODER][TYPE] = encoder
-        input_features[1][ENCODER][TYPE] = encoder
+        # Build new features, so that no parameter of the previous encoder is left for one that does not accept it.
+        input_features = [
+            text_feature(name="text_feature1", encoder={"min_len": 1, "type": encoder, "reduce_output": "sum"}),
+            text_feature(
+                name="text_feature2",
+                encoder={"min_len": 1, "type": encoder, "reduce_output": "sum"},
+                tied="text_feature1",
+            ),
+        ]
         run_experiment(input_features, output_features, dataset=rel_path)
 
 
@@ -523,7 +530,7 @@ def test_experiment_tied_weights_sequence_combiner(csv_filename):
             tied="feature1",
         ),
     ]
-    output_features = [category_feature(decoder={"reduce_input": "sum", "vocab_size": 2})]
+    output_features = [category_feature(decoder={"vocab_size": 2}, reduce_input="sum")]
     config = {
         "input_features": input_features,
         "output_features": output_features,
@@ -547,7 +554,7 @@ def test_sequence_tagger(enc_cell_type, attention, csv_filename):
         sequence_feature(encoder={"max_len": 10, "type": "rnn", "cell_type": enc_cell_type, "reduce_output": None})
     ]
     output_features = [
-        sequence_feature(decoder={"max_len": 10, "type": "tagger", "attention": attention}, reduce_input=None)
+        sequence_feature(decoder={"max_len": 10, "type": "tagger", "use_attention": attention}, reduce_input=None)
     ]
 
     # Generate test data
@@ -620,7 +627,7 @@ def test_experiment_sequence_combiner_with_reduction_fails(csv_filename):
             ),
             category_feature(encoder={"vocab_size": 5}),
         ],
-        "output_features": [category_feature(decoder={"reduce_input": "sum", "vocab_size": 5})],
+        "output_features": [category_feature(decoder={"vocab_size": 5}, reduce_input="sum")],
         TRAINER: {"epochs": 2, BATCH_SIZE: 128},
         "combiner": {
             "type": "sequence",
@@ -665,7 +672,7 @@ def test_experiment_sequence_combiner(sequence_encoder, csv_filename):
             ),
             category_feature(vocab_size=5),
         ],
-        "output_features": [category_feature(decoder={"reduce_input": "sum", "vocab_size": 5})],
+        "output_features": [category_feature(decoder={"vocab_size": 5}, reduce_input="sum")],
         TRAINER: {"epochs": 2, BATCH_SIZE: 128},
         "combiner": {
             "type": "sequence",
@@ -685,7 +692,7 @@ def test_experiment_model_resume(tmpdir):
     # Single sequence input, single category output
     # Tests saving a model file, loading it to rerun training and predict
     input_features = [sequence_feature(encoder={"type": "rnn", "reduce_output": "sum"})]
-    output_features = [category_feature(decoder={"reduce_input": "sum", "vocab_size": 2})]
+    output_features = [category_feature(decoder={"vocab_size": 2}, reduce_input="sum")]
     # Generate test data
     rel_path = generate_data(input_features, output_features, os.path.join(tmpdir, "dataset.csv"))
 
@@ -751,7 +758,7 @@ def test_experiment_model_resume_missing_file(tmpdir, missing_file):
     # Single sequence input, single category output
     # Tests saving a model file, loading it to rerun training and predict
     input_features = [sequence_feature(encoder={"type": "rnn", "reduce_output": "sum"})]
-    output_features = [category_feature(decoder={"reduce_input": "sum", "vocab_size": 2})]
+    output_features = [category_feature(decoder={"vocab_size": 2}, reduce_input="sum")]
 
     # Generate test data
     rel_path = generate_data(input_features, output_features, os.path.join(tmpdir, "dataset.csv"))
@@ -1020,13 +1027,9 @@ def test_forecasting_column_major(csv_filename):
 
     input_df = pd.read_csv(csv_filename)
 
-    model, eval_stats, train_stats, preprocessed_data, output_directory = run_experiment(
-        input_features, output_features, dataset=csv_filename
-    )
-    train_set, val_set, test_set, _ = preprocessed_data
+    model, _, _, _, _ = run_experiment(input_features, output_features, dataset=csv_filename)
 
     print(input_df)
-    # print(train_set.to_df())
 
     horizon_df = model.forecast(input_df, horizon=5)
     print(horizon_df)
@@ -1036,7 +1039,7 @@ def test_forecasting_column_major(csv_filename):
 def test_experiment_text_output_feature_with_tagger_decoder(csv_filename, reduce_output):
     """Test that the tagger decoder works with text output features when reduce_output is set to None."""
     input_features = [text_feature(encoder={"type": "parallel_cnn", "reduce_output": reduce_output})]
-    output_features = [text_feature(output_feature=True, decoder={"type": "tagger"})]
+    output_features = [text_feature(output_feature=True, decoder={"type": "tagger"}, reduce_input=None)]
 
     # Generate test data
     rel_path = generate_data(input_features, output_features, csv_filename)
@@ -1049,7 +1052,7 @@ def test_experiment_text_output_feature_with_tagger_decoder(csv_filename, reduce
 def test_experiment_sequence_output_feature_with_tagger_decoder(csv_filename, reduce_output):
     """Test that the tagger decoder works with sequence output features when reduce_output is set to None."""
     input_features = [text_feature(encoder={"type": "parallel_cnn", "reduce_output": reduce_output})]
-    output_features = [sequence_feature(output_feature=True, decoder={"type": "tagger"})]
+    output_features = [sequence_feature(output_feature=True, decoder={"type": "tagger"}, reduce_input=None)]
 
     # Generate test data
     rel_path = generate_data(input_features, output_features, csv_filename)
@@ -1061,12 +1064,12 @@ def test_experiment_sequence_output_feature_with_tagger_decoder(csv_filename, re
 def test_experiment_category_input_feature_with_tagger_decoder(csv_filename):
     """Test that the tagger decoder doesn't work with category input features."""
     input_features = [category_feature()]
-    output_features = [sequence_feature(output_feature=True, decoder={"type": "tagger"})]
+    output_features = [sequence_feature(output_feature=True, decoder={"type": "tagger"}, reduce_input=None)]
 
     config = {
         "input_features": input_features,
         "output_features": output_features,
-        "combiner": {"type": "concat", "output_size": 14, "reduce_output": None},
+        "combiner": {"type": "concat", "output_size": 14},
     }
 
     # Generate test data

@@ -103,9 +103,9 @@ def _dataset(trainer_type: str, prefer_first: bool) -> pd.DataFrame:
 
 def _train(config: dict, dataset: pd.DataFrame, output_directory) -> tuple[LudwigModel, object]:
     model = LudwigModel(config, logging_level=logging.WARN)
-    train_stats, _, _ = model.train(
+    train_stats = model.train(
         dataset=dataset, output_directory=str(output_directory), skip_save_processed_input=True
-    )
+    ).train_stats
     return model, train_stats
 
 
@@ -227,9 +227,9 @@ def test_resumed_run_keeps_the_original_reference(tmp_path, base_model_path, mon
     """Without an adapter the reference is copied, which must happen before the checkpoint is restored."""
     config = _config(base_model_path, "dpo", adapter=None)
     model = LudwigModel(config, logging_level=logging.WARN)
-    _, _, output_directory = model.train(
+    output_directory = model.train(
         dataset=_pairs(True), output_directory=str(tmp_path), skip_save_processed_input=True
-    )
+    ).output_directory
     references = []
     prepare_reference_model = DPOTrainer._prepare_reference_model
 
@@ -320,7 +320,7 @@ def test_cached_dataset_keeps_the_preference_column(tmp_path, base_model_path):
     for rejected_column in ("rejected", "rejected", "worse"):
         config = _config(base_model_path, "dpo", train_steps=4, rejected_column=rejected_column)
         model = LudwigModel(config, logging_level=logging.WARN)
-        train_stats, _, _ = model.train(dataset=dataset_path, output_directory=str(tmp_path / "results"))
+        train_stats = model.train(dataset=dataset_path, output_directory=str(tmp_path / "results")).train_stats
         losses.append(train_stats.validation["chosen"]["loss"][-1])
 
     assert math.isclose(losses[0], losses[1], rel_tol=1e-6)
@@ -378,9 +378,9 @@ def test_evaluate_reports_the_metrics_of_training(tmp_path, base_model_path, tra
 
 def _continue_training(path: str, dataset: pd.DataFrame, output_directory) -> tuple[LudwigModel, object, str]:
     model = LudwigModel.load(path, backend={"type": "local"})
-    train_stats, _, run_directory = model.train(
-        dataset=dataset, output_directory=str(output_directory), skip_save_processed_input=True
-    )
+    train_results = model.train(dataset=dataset, output_directory=str(output_directory), skip_save_processed_input=True)
+    train_stats = train_results.train_stats
+    run_directory = train_results.output_directory
     return model, train_stats, run_directory
 
 

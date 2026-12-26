@@ -67,7 +67,7 @@ def test_trainable_torchvision_layers(setup_data, trainable):
 
     model = LudwigModel(config, logging_level=logging.INFO)
 
-    _, _, output_dir = model.train(dataset=train_fp, skip_save_processed_input=True)
+    model.train(dataset=train_fp, skip_save_processed_input=True)
 
     # instantiate native torchvision to get original parameter values
     os.environ["TORCH_HOME"] = tv_cache

@@ -96,7 +96,7 @@ except ImportError:
 @ray.remote(num_cpus=1, num_gpus=1)
 def train_gpu(config, dataset, output_directory):
     model = LudwigModel(config, backend="local")
-    _, _, output_dir = model.train(dataset, output_directory=output_directory)
+    output_dir = model.train(dataset, output_directory=output_directory).output_directory
     return os.path.join(output_dir, MODEL_FILE_NAME)
 
 
@@ -216,7 +216,7 @@ def run_preprocessing(
 
     # Run preprocessing with ray backend
     ray_model = LudwigModel(config, backend=backend_config)
-    *ray_datasets, ray_training_set_metadata = ray_model.preprocess(
+    ray_preprocessed = ray_model.preprocess(
         skip_save_processed_input=False,  # Save the processed input to test pyarrow write/read
         dataset=dataset,
     )
@@ -224,11 +224,13 @@ def run_preprocessing(
     # Run preprocessing with local backend using the ray_training_set_metadata to ensure parity of
     # token assignments, etc.
     local_model = LudwigModel(config, backend=LOCAL_BACKEND)
-    *local_datasets, _ = local_model.preprocess(
-        training_set_metadata=ray_training_set_metadata,
+    local_preprocessed = local_model.preprocess(
+        training_set_metadata=ray_preprocessed.training_set_metadata,
         dataset=dataset,
     )
 
+    ray_datasets = (ray_preprocessed.training_set, ray_preprocessed.validation_set, ray_preprocessed.test_set)
+    local_datasets = (local_preprocessed.training_set, local_preprocessed.validation_set, local_preprocessed.test_set)
     for ray_dataset, local_dataset in zip(ray_datasets, local_datasets):
         ray_df = ray_model.backend.df_engine.compute(ray_dataset.to_df())
         local_df = local_model.backend.df_engine.compute(local_dataset.to_df())
@@ -672,7 +674,7 @@ def test_ray_image(tmpdir, dataset_type, ray_cluster_2cpu):
         image_feature(
             folder=image_dest_folder,
             preprocessing={"in_memory": True, "height": 12, "width": 12, "num_channels": 3, "num_processes": 5},
-            encoder={"output_size": 16, "num_filters": 8},
+            encoder={"output_size": 16, "out_channels": 8},
         ),
     ]
     output_features = [
@@ -710,7 +712,7 @@ def test_ray_image_with_fill_strategy_edge_cases(tmpdir, settings, ray_cluster_2
                 "num_processes": 5,
                 "missing_value_strategy": missing_value_strategy,
             },
-            encoder={"output_size": 16, "num_filters": 8},
+            encoder={"output_size": 16, "out_channels": 8},
         ),
     ]
     output_features = [
@@ -769,12 +771,12 @@ def test_ray_image_multiple_features(tmpdir, ray_cluster_2cpu):
         image_feature(
             folder=os.path.join(tmpdir, "generated_images_1"),
             preprocessing={"in_memory": True, "height": 12, "width": 12, "num_channels": 3, "num_processes": 5},
-            encoder={"output_size": 16, "num_filters": 8},
+            encoder={"output_size": 16, "out_channels": 8},
         ),
         image_feature(
             folder=os.path.join(tmpdir, "generated_images_2"),
             preprocessing={"in_memory": True, "height": 12, "width": 12, "num_channels": 3, "num_processes": 5},
-            encoder={"output_size": 16, "num_filters": 8},
+            encoder={"output_size": 16, "out_channels": 8},
         ),
     ]
     output_features = [
@@ -877,7 +879,7 @@ def test_ray_image_lazy_modes(tmpdir, mode, ray_cluster_2cpu):
         image_feature(
             folder=image_dest_folder,
             preprocessing={"in_memory": True, "height": 12, "width": 12, "num_channels": 3, "mode": mode},
-            encoder={"type": "stacked_cnn", "output_size": 16, "num_filters": 8},
+            encoder={"type": "stacked_cnn", "output_size": 16, "out_channels": 8},
         )
     ]
     output_features = [binary_feature()]
@@ -1141,7 +1143,7 @@ def test_ray_distributed_predict(use_placement_group, ray_cluster_2cpu):
         dataset = create_data_set_to_use("csv", dataset_csv, nan_percent=0.0)
         model = LudwigModel(config, backend=backend_config)
 
-        _, _, _ = model.train(
+        model.train(
             dataset=dataset,
             training_set=dataset,
             skip_save_processed_input=True,

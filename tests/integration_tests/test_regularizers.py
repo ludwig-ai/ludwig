@@ -77,7 +77,7 @@ def test_regularizers(
         with processed_data_df.initialize_batcher(batch_size=BATCH_SIZE) as batcher:
             batch = batcher.next_batch()
 
-        _, _, _ = model.train(
+        model.train(
             training_set=data_df,
             skip_save_processed_input=True,
             skip_save_progress=True,

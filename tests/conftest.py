@@ -33,6 +33,7 @@ from ludwig.constants import (
     TYPE,
 )
 from ludwig.hyperopt.run import hyperopt
+from ludwig.utils.torch_utils import _get_torch_init_params, _set_torch_init_params
 from tests.integration_tests.utils import category_feature, generate_data, text_feature
 
 TEST_SUITE_TIMEOUT_S = int(os.environ.get("LUDWIG_TEST_SUITE_TIMEOUT_S", 3600))
@@ -77,6 +78,21 @@ def check_session_time(request):
     elapsed = time.time() - request.session.start_time
     if elapsed > TEST_SUITE_TIMEOUT_S:
         request.session.shouldstop = "time limit reached: %0.2f seconds" % elapsed
+
+
+@pytest.fixture(autouse=True)
+def reset_pytorch_initialization():
+    """Lets each test initialize PyTorch with its own settings.
+
+    `initialize_pytorch` applies its settings once per process and warns when it is called again with different
+    ones, e.g. by a test with the Ray backend (`gpus=-1` on the driver) after one with the local backend. Forgetting the
+    settings after each test avoids that. Settings that disable parallel threads are kept: PyTorch cannot change the
+    number of inter-op threads twice in a process, so they cannot be applied again.
+    """
+    yield
+    init_params = _get_torch_init_params()
+    if init_params is not None and init_params[2]:  # allow_parallel_threads
+        _set_torch_init_params(None)
 
 
 @pytest.fixture(autouse=True)

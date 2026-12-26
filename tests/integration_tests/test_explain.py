@@ -15,6 +15,7 @@ from tests.integration_tests.utils import (
     category_feature,
     date_feature,
     generate_data,
+    generation_parameters,
     image_feature,
     LocalTestBackend,
     number_feature,
@@ -217,7 +218,7 @@ def run_test_explainer_api(
     if is_binary:
         vocab_size = 2
     elif is_category:
-        vocab_size = output_features[0].get("decoder", {}).get("vocab_size")
+        vocab_size = generation_parameters(output_features[0]).get("vocab_size")
 
     assert explainer.is_binary_target == is_binary
     assert explainer.is_category_target == is_category
@@ -246,7 +247,7 @@ def test_explainer_api_nonscalar_outputs(output_feature, tmpdir):
 
 def test_explainer_api_text_outputs(tmpdir):
     input_features = [text_feature(encoder={"type": "parallel_cnn", "reduce_output": None})]
-    output_features = [text_feature(output_feature=True, decoder={"type": "tagger"})]
+    output_features = [text_feature(output_feature=True, decoder={"type": "tagger"}, reduce_input=None)]
     run_test_explainer_api(
         IntegratedGradientsExplainer, MODEL_ECD, output_features, {}, tmpdir, input_features=input_features
     )

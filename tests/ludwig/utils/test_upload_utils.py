@@ -157,7 +157,6 @@ def output_directory_manager(tmpdir) -> str:
         ),
     ],
 )
-@pytest.mark.unit
 def test_upload_to_hf_hub__validate_upload_parameters(
     output_directory_manager, file_names: list[str], error_raised: tuple[type, str] | None
 ):

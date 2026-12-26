@@ -1,5 +1,4 @@
 import contextlib
-import copy
 from io import StringIO
 
 import pandas as pd
@@ -11,7 +10,13 @@ from ludwig.constants import DECODER, ENCODER_OUTPUT_STATE, LOGITS
 from ludwig.data.dataset_synthesizer import build_synthetic_dataset
 from ludwig.data.preprocessing import preprocess_for_training
 from ludwig.features.feature_registries import update_config_with_metadata
-from tests.integration_tests.utils import generate_data, run_experiment, sequence_feature
+from tests.integration_tests.utils import (
+    generate_data,
+    generation_parameters,
+    run_experiment,
+    sequence_feature,
+    with_generation_parameters,
+)
 
 #
 # this test is focused on testing input sequence features with all encoders
@@ -20,10 +25,8 @@ from tests.integration_tests.utils import generate_data, run_experiment, sequenc
 #
 
 TEST_VOCAB_SIZE = 132
-TEST_HIDDEN_SIZE = 32
 TEST_STATE_SIZE = 8
 TEST_EMBEDDING_SIZE = 64
-TEST_NUM_FILTERS = 24
 
 
 # generates dataset that can be used for rest of test
@@ -35,8 +38,6 @@ def generate_sequence_training_data():
                 "vocab_size": TEST_VOCAB_SIZE,
                 "embedding_size": TEST_EMBEDDING_SIZE,
                 "state_size": TEST_STATE_SIZE,
-                "hidden_size": TEST_HIDDEN_SIZE,
-                "num_filters": TEST_NUM_FILTERS,
                 "min_len": 5,
                 "max_len": 10,
                 "type": "rnn",
@@ -46,13 +47,11 @@ def generate_sequence_training_data():
     ]
 
     output_features = [
-        sequence_feature(
-            decoder={"type": "generator", "min_len": 5, "max_len": 10, "cell_type": "lstm", "attention": "bahdanau"}
-        )
+        sequence_feature(decoder={"type": "generator", "min_len": 5, "max_len": 10, "cell_type": "lstm"})
     ]
 
     # generate synthetic data set testing
-    dataset = build_synthetic_dataset(150, copy.deepcopy(input_features) + copy.deepcopy(output_features))
+    dataset = build_synthetic_dataset(150, with_generation_parameters(input_features + output_features))
     raw_data = "\n".join([r[0] + "," + r[1] for r in dataset])
     df = pd.read_csv(StringIO(raw_data))
 
@@ -138,7 +137,7 @@ def test_sequence_decoders(
 
         # gather expected components of the shape
         batch_size = combiner_outputs["hidden"].shape[0]
-        seq_size = output_features[0][DECODER]["max_len"] + 2  # For start and stop symbols.
+        seq_size = generation_parameters(output_features[0])["max_len"] + 2  # For start and stop symbols.
         vocab_size = model.config_obj.output_features.to_list()[0][DECODER]["vocab_size"]
 
         # confirm shape and format of decoder output
@@ -149,7 +148,7 @@ def test_sequence_decoders(
 @pytest.mark.parametrize(
     "enc_encoder,enc_cell_type,dec_cell_type",
     [
-        ("embed", "lstm", "lstm"),
+        ("embed", None, "lstm"),
         ("rnn", "rnn", "gru"),
         ("rnn", "gru", "rnn"),
     ],
@@ -157,9 +156,10 @@ def test_sequence_decoders(
 )
 def test_sequence_generator(enc_encoder, enc_cell_type, dec_cell_type, csv_filename):
     # Define input and output features
-    input_features = [
-        sequence_feature(encoder={"type": enc_encoder, "min_len": 5, "max_len": 10, "cell_type": enc_cell_type})
-    ]
+    encoder = {"type": enc_encoder, "min_len": 5, "max_len": 10}
+    if enc_cell_type is not None:
+        encoder["cell_type"] = enc_cell_type
+    input_features = [sequence_feature(encoder=encoder)]
     output_features = [
         sequence_feature(decoder={"type": "generator", "min_len": 5, "max_len": 10, "cell_type": dec_cell_type})
     ]

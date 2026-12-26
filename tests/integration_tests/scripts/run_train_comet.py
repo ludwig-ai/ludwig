@@ -60,7 +60,7 @@ def run(csv_filename):
 
         with patch("comet_ml.Experiment.log_asset_data") as mock_log_asset_data:
             # Training with csv
-            _, _, _ = model.train(dataset=data_csv, output_directory=os.path.join(tmpdir, "output"))
+            model.train(dataset=data_csv, output_directory=os.path.join(tmpdir, "output"))
             model.predict(dataset=data_csv)
 
     # Verify that the experiment was created successfully

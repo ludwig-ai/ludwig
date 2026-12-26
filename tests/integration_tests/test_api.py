@@ -75,31 +75,31 @@ def run_api_experiment_separated_datasets(input_features, output_features, data_
         test_df.to_csv(test_fname)
 
         # Training with csv
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             training_set=train_fname,
             skip_save_processed_input=True,
             skip_save_progress=True,
             skip_save_unprocessed_output=True,
-        )
+        ).output_directory
         output_dirs.append(output_dir)
 
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             training_set=train_fname,
             validation_set=val_fname,
             skip_save_processed_input=True,
             skip_save_progress=True,
             skip_save_unprocessed_output=True,
-        )
+        ).output_directory
         output_dirs.append(output_dir)
 
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             training_set=train_fname,
             validation_set=val_fname,
             test_set=test_fname,
             skip_save_processed_input=True,
             skip_save_progress=True,
             skip_save_unprocessed_output=True,
-        )
+        ).output_directory
         output_dirs.append(output_dir)
 
         _, output_dir = model.predict(dataset=test_fname)
@@ -115,31 +115,31 @@ def run_api_experiment_separated_datasets(input_features, output_features, data_
 
     output_dirs = []
     try:
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             training_set=train_df,
             skip_save_processed_input=True,
             skip_save_progress=True,
             skip_save_unprocessed_output=True,
-        )
+        ).output_directory
         output_dirs.append(output_dir)
 
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             training_set=train_df,
             validation_set=validation_df,
             skip_save_processed_input=True,
             skip_save_progress=True,
             skip_save_unprocessed_output=True,
-        )
+        ).output_directory
         output_dirs.append(output_dir)
 
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             training_set=train_df,
             validation_set=validation_df,
             test_set=test_df,
             skip_save_processed_input=True,
             skip_save_progress=True,
             skip_save_unprocessed_output=True,
-        )
+        ).output_directory
         output_dirs.append(output_dir)
 
         _, output_dir = model.predict(dataset=data_df)
@@ -726,9 +726,9 @@ def test_saved_weights_in_checkpoint(tmpdir):
         TRAINER: {BATCH_SIZE: 128},
     }
     model = LudwigModel(config)
-    _, _, output_dir = model.train(
+    output_dir = model.train(
         training_set=data_csv, validation_set=val_csv, test_set=test_csv, output_directory=tmpdir
-    )
+    ).output_directory
 
     config_save_path = os.path.join(output_dir, MODEL_FILE_NAME, MODEL_HYPERPARAMETERS_FILE_NAME)
     with open(config_save_path) as f:

@@ -29,6 +29,11 @@ def single_threaded_blas():
     torch.set_num_threads(prev)
 
 
+def _splits(preprocessed_data):
+    """Return the (training, validation, test) datasets of a PreprocessedDataset, in that order."""
+    return preprocessed_data.training_set, preprocessed_data.validation_set, preprocessed_data.test_set
+
+
 INPUT_FEATURES = [
     {"name": "num_1", "type": "number"},
     {"name": "num_2", "type": "number"},
@@ -122,14 +127,14 @@ def test_preprocess(raw_dataset_fp: str, random_seed: int, second_seed_offset: i
     preprocessed_data2 = model2.preprocess(raw_dataset_fp, random_seed=random_seed + second_seed_offset)
 
     # confirm data splits are reproducible
-    for i in range(3):
-        for k in preprocessed_data1[i].dataset:
+    for split1, split2 in zip(_splits(preprocessed_data1), _splits(preprocessed_data2)):
+        for k in split1.dataset:
             if second_seed_offset == 0:
                 # same seeds should result in same output
-                assert np.all(preprocessed_data1[i].dataset[k] == preprocessed_data2[i].dataset[k])
+                assert np.all(split1.dataset[k] == split2.dataset[k])
             else:
                 # non-zero second_seed_offset uses different seeds and should result in different output
-                assert not np.all(preprocessed_data1[i].dataset[k] == preprocessed_data2[i].dataset[k])
+                assert not np.all(split1.dataset[k] == split2.dataset[k])
 
 
 @pytest.mark.parametrize("random_seed", [1919, 31])
@@ -160,10 +165,10 @@ def test_preprocess_ignore_torch_seed(raw_dataset_fp: str, random_seed: int) -> 
     preprocessed_data2 = model2.preprocess(raw_dataset_fp, random_seed=random_seed)
 
     # confirm data splits are reproducible
-    for i in range(3):
-        for k in preprocessed_data1[i].dataset:
+    for split1, split2 in zip(_splits(preprocessed_data1), _splits(preprocessed_data2)):
+        for k in split1.dataset:
             # same seeds should result in same output
-            assert np.all(preprocessed_data1[i].dataset[k] == preprocessed_data2[i].dataset[k])
+            assert np.all(split1.dataset[k] == split2.dataset[k])
 
 
 @pytest.mark.parametrize("second_seed_offset", [0, 1])
@@ -181,28 +186,32 @@ def test_train(raw_dataset_fp: str, random_seed: int, second_seed_offset: int) -
     """
     # perform first model training run
     model1 = LudwigModel(config=CONFIG, logging_level=logging.WARN)
-    training_statistics1, preprocessed_data1, _ = model1.train(
+    train_results = model1.train(
         dataset=raw_dataset_fp, random_seed=random_seed, skip_save_progress=True, skip_save_processed_input=True
     )
+    training_statistics1 = train_results.train_stats
+    preprocessed_data1 = train_results.preprocessed_data
 
     # perform second model training run
     model2 = LudwigModel(config=CONFIG, logging_level=logging.WARN)
-    training_statistics2, preprocessed_data2, _ = model2.train(
+    train_results = model2.train(
         dataset=raw_dataset_fp,
         random_seed=random_seed + second_seed_offset,
         skip_save_progress=True,
         skip_save_processed_input=True,
     )
+    training_statistics2 = train_results.train_stats
+    preprocessed_data2 = train_results.preprocessed_data
 
     # confirm data splits are reproducible
-    for i in range(3):
-        for k in preprocessed_data1[i].dataset:
+    for split1, split2 in zip(_splits(preprocessed_data1), _splits(preprocessed_data2)):
+        for k in split1.dataset:
             if second_seed_offset == 0:
                 # same seeds should result in same output
-                assert np.all(preprocessed_data1[i].dataset[k] == preprocessed_data2[i].dataset[k])
+                assert np.all(split1.dataset[k] == split2.dataset[k])
             else:
                 # non-zero second_seed_offset uses different seeds and should result in different output
-                assert not np.all(preprocessed_data1[i].dataset[k] == preprocessed_data2[i].dataset[k])
+                assert not np.all(split1.dataset[k] == split2.dataset[k])
 
     # confirm reproducibility/non-reproducibility of results
     if second_seed_offset == 0:
@@ -226,9 +235,11 @@ def test_train_ignore_torch_seed(raw_dataset_fp: str, random_seed: int) -> None:
     """
     # define Ludwig model
     model1 = LudwigModel(config=CONFIG, logging_level=logging.WARN)
-    training_statistics1, preprocessed_data1, _ = model1.train(
+    train_results = model1.train(
         dataset=raw_dataset_fp, random_seed=random_seed, skip_save_progress=True, skip_save_processed_input=True
     )
+    training_statistics1 = train_results.train_stats
+    preprocessed_data1 = train_results.preprocessed_data
 
     # invoke torch random functions with unrelated seed to
     # see if it affects Ludwig reproducibility
@@ -236,18 +247,20 @@ def test_train_ignore_torch_seed(raw_dataset_fp: str, random_seed: int) -> None:
     torch.rand((5,))
 
     model2 = LudwigModel(config=CONFIG, logging_level=logging.WARN)
-    training_statistics2, preprocessed_data2, _ = model2.train(
+    train_results = model2.train(
         dataset=raw_dataset_fp,
         random_seed=random_seed,
         skip_save_progress=True,
         skip_save_processed_input=True,
     )
+    training_statistics2 = train_results.train_stats
+    preprocessed_data2 = train_results.preprocessed_data
 
     # confirm data splits are reproducible
-    for i in range(3):
-        for k in preprocessed_data1[i].dataset:
+    for split1, split2 in zip(_splits(preprocessed_data1), _splits(preprocessed_data2)):
+        for k in split1.dataset:
             # same seeds should result in same output
-            assert np.all(preprocessed_data1[i].dataset[k] == preprocessed_data2[i].dataset[k])
+            assert np.all(split1.dataset[k] == split2.dataset[k])
 
     # confirm reproducibility/non-reproducibility of results
     assert training_statistics1 == training_statistics2
@@ -279,14 +292,14 @@ def test_experiment(raw_dataset_fp: str, random_seed: int, second_seed_offset: i
     )
 
     # confirm data splits are reproducible
-    for i in range(3):
-        for k in preprocessed_data1[i].dataset:
+    for split1, split2 in zip(_splits(preprocessed_data1), _splits(preprocessed_data2)):
+        for k in split1.dataset:
             if second_seed_offset == 0:
                 # same seeds should result in same output
-                assert np.all(preprocessed_data1[i].dataset[k] == preprocessed_data2[i].dataset[k])
+                assert np.all(split1.dataset[k] == split2.dataset[k])
             else:
                 # non-zero second_seed_offset uses different seeds and should result in different output
-                assert not np.all(preprocessed_data1[i].dataset[k] == preprocessed_data2[i].dataset[k])
+                assert not np.all(split1.dataset[k] == split2.dataset[k])
 
     # confirm results reproducibility/non-reproducibility of results
     if second_seed_offset == 0:
@@ -351,9 +364,9 @@ def test_experiment_ignore_torch_seed(raw_dataset_fp: str, random_seed: int) -> 
     )
 
     # Same seed → same train/val/test split.
-    for i in range(3):
-        for k in preprocessed_data1[i].dataset:
-            assert np.all(preprocessed_data1[i].dataset[k] == preprocessed_data2[i].dataset[k])
+    for split1, split2 in zip(_splits(preprocessed_data1), _splits(preprocessed_data2)):
+        for k in split1.dataset:
+            assert np.all(split1.dataset[k] == split2.dataset[k])
 
     # Same seed → identical training curve and final evaluation metrics.
     assert training_statistics1 == training_statistics2

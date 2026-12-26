@@ -33,7 +33,9 @@ def test_model_loaded_from_old_config_prediction_works(tmpdir):
     }
     test_set = pd.DataFrame(example_data, index=[0])
 
-    ludwig_model = LudwigModel.load(os.path.join(tmpdir, "old_model/model"))
+    # The config of the old model is upgraded to the current format, which warns about each deprecated parameter.
+    with pytest.warns(DeprecationWarning):
+        ludwig_model = LudwigModel.load(os.path.join(tmpdir, "old_model/model"))
     predictions, _ = ludwig_model.predict(dataset=test_set)
 
     assert predictions.to_dict()["Survived_predictions"] == {0: False}
@@ -56,7 +58,9 @@ def test_predict_deprecated_model(model_url, tmpdir):
     with zipfile.ZipFile(archive_path, "r") as zip_ref:
         zip_ref.extractall(model_dir)
 
-    ludwig_model = LudwigModel.load(model_dir)
+    # The config of the old model is upgraded to the current format, which warns about each deprecated parameter.
+    with pytest.warns(DeprecationWarning):
+        ludwig_model = LudwigModel.load(model_dir)
     df = build_synthetic_dataset_df(NUM_EXAMPLES, ludwig_model.config)
 
     pred_df, _ = ludwig_model.predict(df)

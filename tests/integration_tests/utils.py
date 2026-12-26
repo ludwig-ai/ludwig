@@ -69,14 +69,17 @@ from ludwig.constants import (  # noqa: E402
     TEXT,
     TIMESERIES,
     TRAINER,
+    TYPE,
     VECTOR,
 )
 from ludwig.data.dataset_synthesizer import build_synthetic_dataset, DATETIME_FORMATS  # noqa: E402
 from ludwig.experiment import experiment_cli  # noqa: E402
 from ludwig.features.feature_utils import compute_feature_hash  # noqa: E402
 from ludwig.globals import MODEL_FILE_NAME, PREDICTIONS_PARQUET_FILE_NAME  # noqa: E402
+from ludwig.schema.decoders.utils import get_decoder_cls  # noqa: E402
 from ludwig.schema.encoders.text_encoders import HFEncoderConfig  # noqa: E402
-from ludwig.schema.encoders.utils import get_encoder_classes  # noqa: E402
+from ludwig.schema.encoders.utils import get_encoder_classes, get_encoder_cls  # noqa: E402
+from ludwig.schema.features.utils import get_input_feature_cls, get_output_feature_cls  # noqa: E402
 from ludwig.trainers.trainer import Trainer  # noqa: E402
 from ludwig.utils import fs_utils  # noqa: E402
 from ludwig.utils.data_utils import read_csv, replace_file_extension, use_credentials  # noqa: E402
@@ -224,7 +227,7 @@ def generate_data_as_dataframe(
     Returns:
         A pandas DataFrame
     """
-    features = input_features + output_features
+    features = with_generation_parameters(input_features + output_features)
     df = build_synthetic_dataset(num_examples, features)
     data = [next(df) for _ in range(num_examples + 1)]
 
@@ -238,6 +241,108 @@ def generate_data_as_dataframe(
         df["split"] = [0] * num_train_examples + [1] * num_val_examples + [2] * num_test_examples
 
     return df
+
+
+# Data-generation parameters of the dataset synthesizer. Tests pass them to the feature helpers below (e.g.
+# `category_feature(decoder={"vocab_size": 2})`), but most encoders and decoders do not accept them and Ludwig warns
+# about them, so the helpers keep them in `_generation_parameters_by_feature_name` and remove them from the encoder or
+# decoder unless it accepts them. `generate_data` hands them back to the synthesizer, so the same feature dicts serve
+# as data spec and as model config.
+NESTED_GENERATION_PARAMETERS = ("vocab_size", "max_len", "min_len")
+TOP_LEVEL_GENERATION_PARAMETERS = NESTED_GENERATION_PARAMETERS + ("bool2str", "destination_folder")
+_generation_parameters_by_feature_name: dict[str, dict[str, Any]] = {}
+
+
+def generation_parameters(feature: dict) -> dict[str, Any]:
+    """Returns the data-generation parameters that a feature helper moved out of `feature`.
+
+    Args:
+        feature: a feature built by one of the helpers of this module.
+
+    Returns:
+        The generation parameters of the feature, e.g. `{"vocab_size": 2}`; empty if it has none.
+
+    Example:
+        >>> feature = category_feature(decoder={"vocab_size": 2})
+        >>> generation_parameters(feature)["vocab_size"]
+        2
+    """
+    return _generation_parameters_by_feature_name.get(feature[NAME], {})
+
+
+def with_generation_parameters(features: list[dict]) -> list[dict]:
+    """Returns copies of the features with their data-generation parameters at the top level, for the synthesizer.
+
+    Args:
+        features: features built by the helpers of this module, or hand-written feature dicts.
+
+    Returns:
+        Shallow copies of the features, extended with the parameters returned by `generation_parameters`.
+
+    Example:
+        >>> feature = category_feature(decoder={"vocab_size": 2})
+        >>> with_generation_parameters([feature])[0]["vocab_size"]
+        2
+    """
+    return [{**feature, **generation_parameters(feature)} for feature in features]
+
+
+def _module_parameter_names(feature_type: str, section: str, module_type: str | None) -> set[str] | None:
+    """Returns the parameter names accepted by an ECD encoder or decoder, or None if the module is unknown.
+
+    Without a `module_type`, the default encoder or decoder of the feature type is used.
+    """
+    try:
+        if module_type is None:
+            get_feature_cls = get_input_feature_cls if section == ENCODER else get_output_feature_cls
+            module_type = get_feature_cls(MODEL_ECD, feature_type).model_fields[section].default_factory().type
+        get_schema_cls = get_encoder_cls if section == ENCODER else get_decoder_cls
+        return set(get_schema_cls(MODEL_ECD, feature_type, module_type).model_fields)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _finalize_feature(feature: dict, overrides: dict, size_defaults: dict | None = None) -> dict:
+    """Completes a feature built by one of the helpers below.
+
+    Applies the caller's `overrides`, records the generation parameters in `_generation_parameters_by_feature_name`
+    and removes the ones that the encoder or decoder does not accept, adds the `size_defaults` that the encoder or
+    decoder accepts (the helpers default to small layers for every module type a test may switch to), and sets the
+    column names.
+
+    Args:
+        feature: the helper's default feature dict.
+        overrides: the keyword arguments passed to the helper; nested dicts update the defaults recursively.
+        size_defaults: per section (encoder or decoder), default parameters applied only when the caller did not set
+            them and the module accepts them.
+
+    Returns:
+        The completed feature dict.
+    """
+    recursive_update(feature, overrides)
+
+    generation = {}
+    for section in (ENCODER, DECODER):
+        section_parameters = feature.get(section)
+        if not isinstance(section_parameters, dict):
+            continue
+        supported = _module_parameter_names(feature[TYPE], section, section_parameters.get(TYPE)) or set()
+        for parameter in NESTED_GENERATION_PARAMETERS:
+            if parameter in section_parameters:
+                generation[parameter] = section_parameters[parameter]
+                if parameter not in supported:
+                    del section_parameters[parameter]
+        for parameter, default in (size_defaults or {}).get(section, {}).items():
+            if parameter in supported:
+                section_parameters.setdefault(parameter, default)
+    for parameter in TOP_LEVEL_GENERATION_PARAMETERS:
+        if parameter in feature:
+            generation[parameter] = feature.pop(parameter)
+    _generation_parameters_by_feature_name[feature[NAME]] = generation
+
+    feature[COLUMN] = feature[NAME]
+    feature[PROC_COLUMN] = compute_feature_hash(feature)
+    return feature
 
 
 def recursive_update(dictionary, values):
@@ -259,10 +364,7 @@ def number_feature(normalization=None, **kwargs):
         "type": NUMBER,
         "preprocessing": {"normalization": normalization},
     }
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs)
 
 
 def category_feature(output_feature=False, **kwargs):
@@ -281,13 +383,10 @@ def category_feature(output_feature=False, **kwargs):
     else:
         feature.update(
             {
-                ENCODER: {"vocab_size": 10, "embedding_size": 5},
+                ENCODER: {"vocab_size": 10},
             }
         )
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs, size_defaults={ENCODER: {"embedding_size": 5}})
 
 
 def text_feature(output_feature: bool = False, name: str = None, **kwargs):
@@ -310,20 +409,10 @@ def text_feature(output_feature: bool = False, name: str = None, **kwargs):
     else:
         feature.update(
             {
-                ENCODER: {
-                    "type": "parallel_cnn",
-                    "vocab_size": 5,
-                    "min_len": 7,
-                    "max_len": 7,
-                    "embedding_size": 8,
-                    "state_size": 8,
-                },
+                ENCODER: {"type": "parallel_cnn", "vocab_size": 5, "min_len": 7, "max_len": 7},
             }
         )
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs, size_defaults={ENCODER: {"embedding_size": 8, "state_size": 8}})
 
 
 def set_feature(output_feature=False, **kwargs):
@@ -342,13 +431,10 @@ def set_feature(output_feature=False, **kwargs):
     else:
         feature.update(
             {
-                ENCODER: {"type": "embed", "vocab_size": 10, "max_len": 5, "embedding_size": 5},
+                ENCODER: {"type": "embed", "vocab_size": 10, "max_len": 5},
             }
         )
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs, size_defaults={ENCODER: {"embedding_size": 5}})
 
 
 def sequence_feature(output_feature=False, **kwargs):
@@ -371,22 +457,11 @@ def sequence_feature(output_feature=False, **kwargs):
     else:
         feature.update(
             {
-                ENCODER: {
-                    "type": "embed",
-                    "vocab_size": 10,
-                    "max_len": 7,
-                    "embedding_size": 8,
-                    "output_size": 8,
-                    "state_size": 8,
-                    "num_filters": 8,
-                    "hidden_size": 8,
-                },
+                ENCODER: {"type": "embed", "vocab_size": 10, "max_len": 7},
             }
         )
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    size_defaults = {"embedding_size": 8, "output_size": 8, "state_size": 8, "num_filters": 8, "hidden_size": 8}
+    return _finalize_feature(feature, kwargs, size_defaults={ENCODER: size_defaults})
 
 
 def image_feature(folder, **kwargs):
@@ -394,15 +469,12 @@ def image_feature(folder, **kwargs):
         "name": f"{IMAGE}_{random_string()}",
         "type": IMAGE,
         "preprocessing": {"in_memory": True, "height": 12, "width": 12, "num_channels": 3},
-        ENCODER: {
-            "type": "stacked_cnn",
-        },
         "destination_folder": folder,
     }
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    # Image output features have a decoder instead of an encoder.
+    if DECODER not in kwargs:
+        feature[ENCODER] = {"type": "stacked_cnn"}
+    return _finalize_feature(feature, kwargs)
 
 
 def audio_feature(folder, **kwargs):
@@ -433,10 +505,7 @@ def audio_feature(folder, **kwargs):
         },
         "destination_folder": folder,
     }
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs)
 
 
 def timeseries_feature(**kwargs):
@@ -459,10 +528,7 @@ def timeseries_feature(**kwargs):
             }
         )
 
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs)
 
 
 def binary_feature(**kwargs):
@@ -470,22 +536,16 @@ def binary_feature(**kwargs):
         "name": f"{BINARY}_{random_string()}",
         "type": BINARY,
     }
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs)
 
 
 def bag_feature(**kwargs):
     feature = {
         "name": f"{BAG}_{random_string()}",
         "type": BAG,
-        ENCODER: {"type": "embed", "max_len": 5, "vocab_size": 10, "embedding_size": 5},
+        ENCODER: {"type": "embed", "max_len": 5, "vocab_size": 10},
     }
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs, size_defaults={ENCODER: {"embedding_size": 5}})
 
 
 def date_feature(**kwargs):
@@ -496,10 +556,7 @@ def date_feature(**kwargs):
             "datetime_format": random.choice(list(DATETIME_FORMATS.keys())),
         },
     }
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs)
 
 
 def h3_feature(**kwargs):
@@ -507,10 +564,7 @@ def h3_feature(**kwargs):
         "name": f"{H3}_{random_string()}",
         "type": H3,
     }
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs)
 
 
 def vector_feature(**kwargs):
@@ -521,10 +575,7 @@ def vector_feature(**kwargs):
             "vector_size": 5,
         },
     }
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs)
 
 
 def category_distribution_feature(**kwargs):
@@ -536,10 +587,7 @@ def category_distribution_feature(**kwargs):
         },
         DECODER: {"type": "classifier"},
     }
-    recursive_update(feature, kwargs)
-    feature[COLUMN] = feature[NAME]
-    feature[PROC_COLUMN] = compute_feature_hash(feature)
-    return feature
+    return _finalize_feature(feature, kwargs)
 
 
 def run_experiment(
@@ -737,9 +785,9 @@ def run_api_experiment(input_features, output_features, data_csv):
 
     try:
         # Training with csv
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             dataset=data_csv, skip_save_processed_input=True, skip_save_progress=True, skip_save_unprocessed_output=True
-        )
+        ).output_directory
         model.predict(dataset=data_csv)
 
         model_dir = os.path.join(output_dir, MODEL_FILE_NAME)
@@ -759,9 +807,9 @@ def run_api_experiment(input_features, output_features, data_csv):
     try:
         # Training with dataframe
         data_df = read_csv(data_csv)
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             dataset=data_df, skip_save_processed_input=True, skip_save_progress=True, skip_save_unprocessed_output=True
-        )
+        ).output_directory
         model.predict(dataset=data_df)
     finally:
         shutil.rmtree(output_dir, ignore_errors=True)
@@ -929,7 +977,7 @@ def train_with_backend(
 ):
     model = LudwigModel(config, backend=backend, callbacks=callbacks)
     with tempfile.TemporaryDirectory() as output_directory:
-        _, _, _ = model.train(
+        model.train(
             dataset=dataset,
             training_set=training_set,
             validation_set=validation_set,
@@ -1180,7 +1228,7 @@ def clear_huggingface_cache():
 def run_test_suite(config, dataset, backend):
     with tempfile.TemporaryDirectory() as tmpdir:
         model = LudwigModel(config, backend=backend)
-        _, _, output_dir = model.train(dataset=dataset, output_directory=tmpdir)
+        output_dir = model.train(dataset=dataset, output_directory=tmpdir).output_directory
 
         model_dir = os.path.join(output_dir, MODEL_FILE_NAME)
         loaded_model = LudwigModel.load(model_dir, backend=backend)

@@ -183,7 +183,7 @@ def test_dask_category_postprocess_no_meta_error(ray_cluster_2cpu):
     from ludwig.api import LudwigModel
 
     model = LudwigModel(config, logging_level=30)
-    _, _, output_dir = model.train(dataset=df)
+    model.train(dataset=df)
     preds, _ = model.predict(dataset=df)
     assert preds is not None
 
@@ -217,7 +217,7 @@ def test_dask_binary_postprocess_no_meta_error(ray_cluster_2cpu):
     from ludwig.api import LudwigModel
 
     model = LudwigModel(config, logging_level=30)
-    _, _, output_dir = model.train(dataset=df)
+    model.train(dataset=df)
     preds, _ = model.predict(dataset=df)
     assert preds is not None
 
@@ -252,7 +252,7 @@ def test_dask_sequence_postprocess_no_meta_error(ray_cluster_2cpu):
     from ludwig.api import LudwigModel
 
     model = LudwigModel(config, logging_level=30)
-    _, _, output_dir = model.train(dataset=df)
+    model.train(dataset=df)
     preds, _ = model.predict(dataset=df)
     assert preds is not None
 
@@ -287,6 +287,6 @@ def test_dask_timeseries_no_meta_error(ray_cluster_2cpu):
     from ludwig.api import LudwigModel
 
     model = LudwigModel(config, logging_level=30)
-    _, _, output_dir = model.train(dataset=df)
+    model.train(dataset=df)
     preds, _ = model.predict(dataset=df)
     assert preds is not None

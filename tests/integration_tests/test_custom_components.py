@@ -180,8 +180,8 @@ def _run_test(input_features=None, output_features=None, combiner=None):
         }
 
         model = LudwigModel(config, backend=LocalTestBackend())
-        _, _, output_directory = model.train(
+        output_directory = model.train(
             dataset=data_csv,
             output_directory=tmpdir,
-        )
+        ).output_directory
         model.predict(dataset=data_csv, output_directory=output_directory)

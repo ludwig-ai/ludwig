@@ -112,9 +112,9 @@ def test_ecd_tune_batch_size_and_lr(tmpdir, eval_batch_size, effective_batch_siz
 
     with mock.patch("ludwig.trainers.trainer.Trainer.is_cpu_training") as mock_fn:
         mock_fn.return_value = is_cpu
-        _, _, output_directory = model.train(
+        output_directory = model.train(
             training_set=data_csv, validation_set=val_csv, test_set=test_csv, output_directory=tmpdir
-        )
+        ).output_directory
 
     def check_postconditions(model):
         # check batch size
@@ -174,7 +174,7 @@ def test_changing_parameters_on_plateau(tmpdir):
             EPOCHS: 2,
             BATCH_SIZE: 128,
             "learning_rate": 1.0,
-            "reduce_learning_rate_on_plateau": 1,
+            "learning_rate_scheduler": {"reduce_on_plateau": 1},
             "increase_batch_size_on_plateau": 1,
         },
     }
@@ -323,7 +323,7 @@ def test_llm_eval_examples_are_written_only_when_there_are_any(tmp_path, monkeyp
     }
     dataset_path = generate_data(config[INPUT_FEATURES], config[OUTPUT_FEATURES], str(tmp_path / "data.csv"))
     model = LudwigModel(config, backend=LocalTestBackend())
-    train_stats, _, _ = model.train(dataset=dataset_path, output_directory=str(tmp_path / "results"))
+    train_stats = model.train(dataset=dataset_path, output_directory=str(tmp_path / "results")).train_stats
 
     assert len(train_stats.validation["combined"]["loss"]) == 2  # validation ran, so files could have been written
     example_files = sorted(tmp_path.rglob("llm_eval_examples/*.csv"))

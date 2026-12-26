@@ -54,7 +54,7 @@ def test_missing_value_prediction(tmpdir, csv_filename):
         "combiner": {"type": "concat", "output_size": 14},
     }
     model = LudwigModel(config)
-    _, _, output_dir = model.train(dataset=dataset, output_directory=tmpdir)
+    output_dir = model.train(dataset=dataset, output_directory=tmpdir).output_directory
 
     # Set the input column to None, we should be able to replace the missing value with the mode
     # from the training set

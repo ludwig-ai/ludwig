@@ -271,7 +271,7 @@ def test_optimizers(optimizer_type, tmp_path):
 
     # run experiment
     generated_data = synthetic_test_data.get_generated_data_for_optimizer()
-    train_stats, preprocessed_data, output_directory = model.train(
+    train_stats = model.train(
         training_set=generated_data.train_df,
         output_directory=str(results_dir),
         config=config,
@@ -280,7 +280,7 @@ def test_optimizers(optimizer_type, tmp_path):
         skip_save_unprocessed_output=True,
         skip_save_model=True,
         skip_save_log=True,
-    )
+    ).train_stats
 
     # retrieve training losses for first and last entries.
     train_losses = train_stats[TRAINING]["combined"]["loss"]

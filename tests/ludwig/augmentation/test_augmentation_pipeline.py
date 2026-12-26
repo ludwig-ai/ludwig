@@ -277,7 +277,7 @@ def test_ludwig_encoder_gray_scale_image_augmentation_pipeline(
     run_augmentation_training(
         train_data=train_data_gray_scale,
         backend="local",
-        encoder={"type": "stacked_cnn", "num_filters": 1},
+        encoder={"type": "stacked_cnn", "out_channels": 1},
         preprocessing={},
         augmentation_pipeline_ops=augmentation_pipeline_ops,
     )

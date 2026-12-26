@@ -40,6 +40,7 @@ def test_check_scheduler_dependencies_installed(dependencies, raises_exception):
         HYPEROPT: {
             PARAMETERS: {"trainer.learning_rate": {"space": "choice", "categories": [0.0001, 0.001, 0.01, 0.1]}},
             EXECUTOR: {SCHEDULER: {TYPE: "fifo"}},
+            SEARCH_ALG: {TYPE: "variant_generator"},
         },
     }
 
@@ -68,6 +69,7 @@ def test_check_search_algorithm_dependencies_installed(dependencies, raises_exce
         HYPEROPT: {
             PARAMETERS: {"trainer.learning_rate": {"space": "choice", "categories": [0.0001, 0.001, 0.01, 0.1]}},
             SEARCH_ALG: {TYPE: "random"},
+            EXECUTOR: {TYPE: "ray"},
         },
     }
 
@@ -96,6 +98,7 @@ def test_parameter_type_check(space, raises_exception):
         OUTPUT_FEATURES: [binary_feature()],
         HYPEROPT: {
             SEARCH_ALG: {TYPE: "random"},
+            EXECUTOR: {TYPE: "ray"},
             PARAMETERS: {
                 "trainer.learning_rate": {
                     "space": space,
@@ -142,6 +145,7 @@ def test_parameter_key_check(referenced_parameter, raises_exception):
         OUTPUT_FEATURES: [binary_feature(name="out_feature")],
         HYPEROPT: {
             SEARCH_ALG: {TYPE: "random"},
+            EXECUTOR: {TYPE: "ray"},
             PARAMETERS: {referenced_parameter: {"space": "choice", "categories": [1, 2, 3, 4]}},
         },
     }
@@ -256,12 +260,18 @@ def test_parameter_key_check(referenced_parameter, raises_exception):
         ),
     ],
 )
+# Most cases deliberately put unknown parameters in the hyperopt categories.
+@pytest.mark.filterwarnings("ignore:.* is not a valid parameter for the .* schema:DeprecationWarning")
 def test_nested_parameter_key_check(categories, raises_exception):
     """Test that nested parameters are validated correctly."""
     config = {
         INPUT_FEATURES: [text_feature(name="in_feature")],
         OUTPUT_FEATURES: [binary_feature(name="out_feature")],
-        HYPEROPT: {SEARCH_ALG: {TYPE: "random"}, PARAMETERS: {".": {"space": "choice", "categories": categories}}},
+        HYPEROPT: {
+            SEARCH_ALG: {TYPE: "random"},
+            EXECUTOR: {TYPE: "ray"},
+            PARAMETERS: {".": {"space": "choice", "categories": categories}},
+        },
     }
 
     if raises_exception:
@@ -290,7 +300,7 @@ def test_flat_parameter_edge_cases(config):
     config = {
         INPUT_FEATURES: [text_feature(name="in_feature")],
         OUTPUT_FEATURES: [binary_feature(name="out_feature")],
-        HYPEROPT: {SEARCH_ALG: {TYPE: "random"}, PARAMETERS: config},
+        HYPEROPT: {SEARCH_ALG: {TYPE: "random"}, EXECUTOR: {TYPE: "ray"}, PARAMETERS: config},
     }
 
     ModelConfig.from_dict(config)

@@ -93,7 +93,8 @@ def test_optimizer_property_validation():
     config[TRAINER]["optimizer"]["momentum"] = 10
     config[TRAINER]["optimizer"]["extra_key"] = "invalid"
     check_schema(config)
-    assert not hasattr(ECDTrainerConfig.model_validate(config[TRAINER]).optimizer, "extra_key")
+    with pytest.warns(DeprecationWarning, match='"extra_key" is not a valid parameter'):
+        assert not hasattr(ECDTrainerConfig.model_validate(config[TRAINER]).optimizer, "extra_key")
 
     # Test bad parameter range:
     config[TRAINER]["optimizer"] = {"type": "rmsprop", "eps": -1}
@@ -149,4 +150,5 @@ def test_clipper_property_validation():
     # Test extra keys are excluded and defaults are loaded appropriately:
     config[TRAINER]["gradient_clipping"] = {"clipnorm": 1}
     config[TRAINER]["gradient_clipping"]["extra_key"] = "invalid"
-    assert not hasattr(ECDTrainerConfig.model_validate(config[TRAINER]).gradient_clipping, "extra_key")
+    with pytest.warns(DeprecationWarning, match='"extra_key" is not a valid parameter'):
+        assert not hasattr(ECDTrainerConfig.model_validate(config[TRAINER]).gradient_clipping, "extra_key")
