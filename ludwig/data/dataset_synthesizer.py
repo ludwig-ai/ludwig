@@ -100,18 +100,37 @@ DATETIME_FORMATS = {
 }
 
 
-def _get_feature_encoder_or_decoder(feature):
-    """Returns the nested decoder or encoder dictionary for a feature.
+# Generation parameters that may also be nested in a feature's encoder or decoder section. Test helpers and
+# configs written for older Ludwig versions put them there; the documented format keeps them at the top level.
+NESTED_GENERATION_PARAMETERS = ("vocab_size", "max_len", "min_len", "min", "max", "height", "width", "num_channels")
 
-    If neither encoder nor decoder is present, creates an empty encoder dict and returns it.
+
+def resolve_generation_parameters(feature: dict) -> dict:
+    """Returns the generation parameters of a feature as one flat dictionary, without modifying the feature.
+
+    Parameters at the top level of the feature take precedence. Parameters listed in
+    `NESTED_GENERATION_PARAMETERS` are also looked up in the feature's decoder and then in its encoder, so features
+    written in the shape of a model config keep working.
+
+    Args:
+        feature: feature specification with at least a name and a type.
+
+    Returns:
+        A shallow copy of the feature with the nested generation parameters copied to the top level.
+
+    Example:
+        >>> resolve_generation_parameters({"name": "c", "type": "category", "encoder": {"vocab_size": 3}})["vocab_size"]
+        3
     """
-    if DECODER in feature:
-        return feature[DECODER]
-    elif ENCODER in feature:
-        return feature[ENCODER]
-    else:
-        feature[ENCODER] = {}
-        return feature[ENCODER]
+    resolved = dict(feature)
+    for section in (DECODER, ENCODER):
+        section_parameters = feature.get(section)
+        if not isinstance(section_parameters, dict):
+            continue
+        for parameter in NESTED_GENERATION_PARAMETERS:
+            if parameter in section_parameters and parameter not in resolved:
+                resolved[parameter] = section_parameters[parameter]
+    return resolved
 
 
 def generate_string(length):
@@ -132,17 +151,38 @@ def return_none(feature):
     return None
 
 
-def assign_vocab(feature):
-    encoder_or_decoder = _get_feature_encoder_or_decoder(feature)
-    encoder_or_decoder["idx2str"] = build_vocab(encoder_or_decoder.get("vocab_size", 10))
-    encoder_or_decoder["vocab_size"] = len(encoder_or_decoder["idx2str"])
+def assign_vocab(feature) -> dict:
+    """Returns the generated vocabulary of a feature as `{"idx2str": [...]}`, sized by its `vocab_size` (default 10).
+
+    The feature itself is not modified.
+    """
+    return {"idx2str": build_vocab(resolve_generation_parameters(feature).get("vocab_size", 10))}
 
 
-def build_feature_parameters(features):
+def build_feature_parameters(features: list[dict]) -> dict[str, dict]:
+    """Returns the resolved generation parameters of each feature, keyed by feature name.
+
+    The result combines the parameters from `resolve_generation_parameters` with the ones built for the feature type
+    (for example the vocabulary of category and text features). The features themselves are not modified, so the
+    same dictionaries can be used as model config after the data has been generated.
+
+    Args:
+        features: feature specifications with at least a name and a type.
+
+    Returns:
+        A dictionary mapping each feature name to its generation parameters.
+
+    Example:
+        >>> parameters = build_feature_parameters([{"name": "c", "type": "category", "vocab_size": 3}])
+        >>> len(parameters["c"]["idx2str"])
+        3
+    """
     feature_parameters = {}
     for feature in features:
         feature_builder_function = get_from_registry(feature[TYPE], parameters_builders_registry)
-        feature_parameters[feature[NAME]] = feature_builder_function(feature)
+        resolved = resolve_generation_parameters(feature)
+        resolved.update(feature_builder_function(resolved) or {})
+        feature_parameters[feature[NAME]] = resolved
     return feature_parameters
 
 
@@ -166,9 +206,10 @@ parameters_builders_registry = {
 
 @DeveloperAPI
 def build_synthetic_dataset_df(dataset_size: int, config: ModelConfigDict) -> pd.DataFrame:
-    for feature in config[OUTPUT_FEATURES]:
-        if DECODER not in feature:
-            feature[DECODER] = {}
+    """Returns a synthetic DataFrame with one column per input and output feature of the config.
+
+    The config is not modified, so it can be used to train on the returned data.
+    """
     features = config[INPUT_FEATURES] + config[OUTPUT_FEATURES]
     df = build_synthetic_dataset(dataset_size, features)
     data = [next(df) for _ in range(dataset_size + 1)]
@@ -183,7 +224,8 @@ def build_synthetic_dataset(dataset_size: int, features: list[dict], outdir: str
         dataset_size: size of the dataset.
         features: list of features to generate in YAML format. Provide a list containing one dictionary for
             each feature, each dictionary must include a name, a type and can include some generation parameters
-            depending on the type.
+            depending on the type. Generation parameters can also be nested in the feature's encoder or decoder
+            (see `resolve_generation_parameters`). The features are not modified.
         outdir: Path to an output directory. Used for saving synthetic image and audio files.
 
     Example content for features:
@@ -215,19 +257,21 @@ def build_synthetic_dataset(dataset_size: int, features: list[dict], outdir: str
     """
     if outdir is None:
         outdir = tempfile.gettempdir()
-    build_feature_parameters(features)
+    feature_parameters = build_feature_parameters(features)
+    resolved_features = [feature_parameters[feature[NAME]] for feature in features]
     header = []
     for feature in features:
         header.append(feature[NAME])
 
     yield header
     for _ in range(dataset_size):
-        yield generate_datapoint(features=features, outdir=outdir)
+        yield generate_datapoint(features=resolved_features, outdir=outdir)
 
 
 def generate_datapoint(features: list[dict], outdir: str) -> str | int | bool:
     """Returns a synthetic example containing features specified by the features spec.
 
+    The features must carry their resolved generation parameters, as returned by `build_feature_parameters`.
     `outdir` is only used for generating synthetic image and synthetic audio features. Otherwise, it is unused.
     """
     datapoint = []
@@ -247,8 +291,7 @@ def generate_category(feature, outdir: str | None = None) -> str:
 
     `outdir` is unused.
     """
-    encoder_or_decoder = _get_feature_encoder_or_decoder(feature)
-    return random.choice(encoder_or_decoder["idx2str"])
+    return random.choice(feature["idx2str"])
 
 
 def generate_number(feature, outdir: str | None = None) -> int:
@@ -274,14 +317,10 @@ def generate_sequence(feature, outdir: str | None = None) -> str:
 
     `outdir` is unused.
     """
-    encoder_or_decoder = _get_feature_encoder_or_decoder(feature)
-    length = encoder_or_decoder.get("max_len", 10)
-    if "min_len" in encoder_or_decoder:
-        length = random.randint(encoder_or_decoder["min_len"], length)
-    sequence = [random.choice(encoder_or_decoder["idx2str"]) for _ in range(length)]
-    encoder_or_decoder["vocab_size"] = (
-        encoder_or_decoder["vocab_size"] + 4
-    )  # For special symbols: START, STOP, PAD, UNK.
+    length = feature.get("max_len", 10)
+    if "min_len" in feature:
+        length = random.randint(feature["min_len"], length)
+    sequence = [random.choice(feature["idx2str"]) for _ in range(length)]
     return " ".join(sequence)
 
 
@@ -290,10 +329,9 @@ def generate_set(feature, outdir: str | None = None) -> str:
 
     `outdir` is unused.
     """
-    encoder_or_decoder = _get_feature_encoder_or_decoder(feature)
     elems = []
-    for _ in range(random.randint(0, encoder_or_decoder.get("max_len", 3))):
-        elems.append(random.choice(encoder_or_decoder["idx2str"]))
+    for _ in range(random.randint(0, feature.get("max_len", 3))):
+        elems.append(random.choice(feature["idx2str"]))
     return " ".join(list(set(elems)))
 
 
@@ -302,10 +340,9 @@ def generate_bag(feature, outdir: str | None = None) -> str:
 
     `outdir` is unused.
     """
-    encoder_or_decoder = _get_feature_encoder_or_decoder(feature)
     elems = []
-    for _ in range(random.randint(0, encoder_or_decoder.get("max_len", 3))):
-        elems.append(random.choice(encoder_or_decoder["idx2str"]))
+    for _ in range(random.randint(0, feature.get("max_len", 3))):
+        elems.append(random.choice(feature["idx2str"]))
     return " ".join(elems)
 
 
@@ -314,11 +351,10 @@ def generate_text(feature, outdir: str | None = None) -> str:
 
     `outdir` is unused.
     """
-    encoder_or_decoder = _get_feature_encoder_or_decoder(feature)
-    length = encoder_or_decoder.get("max_len", 10)
+    length = feature.get("max_len", 10)
     text = []
     for _ in range(random.randint(length - int(length * 0.2), length)):
-        text.append(random.choice(encoder_or_decoder["idx2str"]))
+        text.append(random.choice(feature["idx2str"]))
     return " ".join(text)
 
 
@@ -327,12 +363,11 @@ def generate_timeseries(feature, max_len=10, outdir: str | None = None) -> str:
 
     `outdir` is unused.
     """
-    encoder = _get_feature_encoder_or_decoder(feature)
     series = []
-    max_len = encoder.get("max_len", max_len)
+    max_len = feature.get("max_len", max_len)
     series_len = random.randint(max_len - 2, max_len)  # simulates variable length
     for _ in range(series_len):
-        series.append(str(random.uniform(encoder.get("min", 0), encoder.get("max", 1))))
+        series.append(str(random.uniform(feature.get("min", 0), feature.get("max", 1))))
     return " ".join(series)
 
 
@@ -388,10 +423,9 @@ def generate_image(feature, outdir: str, save_as_numpy: bool = False) -> str:
         width = feature[PREPROCESSING].get("width", 28)
         num_channels = feature[PREPROCESSING].get("num_channels", 1)
     else:
-        encoder = _get_feature_encoder_or_decoder(feature)
-        height = encoder.get("height", 28)
-        width = encoder.get("width", 28)
-        num_channels = encoder.get("num_channels", 1)
+        height = feature.get("height", 28)
+        width = feature.get("width", 28)
+        num_channels = feature.get("num_channels", 1)
 
     if width <= 0 or height <= 0 or num_channels < 1:
         raise ValueError("Invalid arguments for generating images")
@@ -508,7 +542,7 @@ category_cycle = 0
 
 def cycle_category(feature):
     global category_cycle
-    idx2str = feature[DECODER]["idx2str"] if DECODER in feature else feature[ENCODER]["idx2str"]
+    idx2str = feature["idx2str"]
     if category_cycle >= len(idx2str):
         category_cycle = 0
     category = idx2str[category_cycle]

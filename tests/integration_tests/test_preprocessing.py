@@ -50,6 +50,7 @@ from tests.integration_tests.utils import (
     category_feature,
     generate_data,
     generate_data_as_dataframe,
+    generation_parameters,
     image_feature,
     LocalTestBackend,
     number_feature,
@@ -307,7 +308,7 @@ def test_strip_whitespace_category(csv_filename, tmpdir):
     train_ds = ludwig_model.preprocess(dataset=df).training_set
 
     # expect values containing whitespaces to be properly mapped to vocab_size unique values
-    assert len(np.unique(train_ds.dataset[cat_feat[PROC_COLUMN]])) == cat_feat[DECODER]["vocab_size"]
+    assert len(np.unique(train_ds.dataset[cat_feat[PROC_COLUMN]])) == generation_parameters(cat_feat)["vocab_size"]
 
 
 @pytest.mark.parametrize(
@@ -858,7 +859,7 @@ def test_category_feature_vocab_size_1(feature_type, tmpdir) -> None:
         input_feature = output_feature
         output_feature = [category_feature(decoder={"vocab_size": 1})]
 
-    config = {INPUT_FEATURES: input_feature, OUTPUT_FEATURES: output_feature, "training": {EPOCHS: 1}}
+    config = {INPUT_FEATURES: input_feature, OUTPUT_FEATURES: output_feature, TRAINER: {EPOCHS: 1}}
 
     training_data_csv_path = generate_data(config[INPUT_FEATURES], config[OUTPUT_FEATURES], data_csv_path)
 

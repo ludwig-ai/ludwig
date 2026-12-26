@@ -29,6 +29,7 @@ from tests.integration_tests.utils import (
     binary_feature,
     category_feature,
     generate_data,
+    generation_parameters,
     RAY_BACKEND_CONFIG,
     set_feature,
     text_feature,
@@ -219,7 +220,7 @@ def test_set_feature_saving(tmpdir, pct_positive):
         partial(
             random_set_logits,
             num_predict_samples=len(data_df),
-            vocab_size=feature[DECODER]["vocab_size"] + 1,  # +1 for UNK
+            vocab_size=generation_parameters(feature)["vocab_size"] + 1,  # +1 for UNK
             pct_positive=pct_positive,
         ),
     )

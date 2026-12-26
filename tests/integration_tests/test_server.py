@@ -34,7 +34,7 @@ from starlette.datastructures import UploadFile
 
 from ludwig import serve
 from ludwig.api import LudwigModel
-from ludwig.constants import BATCH_SIZE, DECODER, TRAINER
+from ludwig.constants import BATCH_SIZE, TRAINER
 from ludwig.serve import server
 from ludwig.utils import serving_limits, serving_media
 from ludwig.utils.data_utils import read_csv
@@ -114,7 +114,7 @@ def train_and_predict_model_with_stratified_split(input_features, output_feature
     return model
 
 
-def output_keys_for(output_features):
+def output_keys_for(output_features, dataset_df):
     keys = []
     for feature in output_features:
         name = feature["name"]
@@ -122,7 +122,7 @@ def output_keys_for(output_features):
             keys.append(f"{name}_predictions")
             keys.append(f"{name}_probability")
             keys.append(f"{name}_probabilities")
-            for category in feature[DECODER]["idx2str"]:
+            for category in dataset_df[feature["column"]].unique():
                 keys.append(f"{name}_probabilities_{category}")
 
         elif feature["type"] == "number":
@@ -164,7 +164,7 @@ def test_server_integration_with_images(tmpdir):
     input_features = [
         image_feature(
             folder=image_dest_folder,
-            encoder={"output_size": 16, "num_filters": 8},
+            encoder={"output_size": 16, "out_channels": 8},
             preprocessing={
                 "in_memory": True,
                 "height": 32,
@@ -203,7 +203,7 @@ def test_server_integration_with_images(tmpdir):
     server_response = server_response.json()
 
     server_response_keys = sorted(list(server_response.keys()))
-    assert server_response_keys == sorted(output_keys_for(output_features))
+    assert server_response_keys == sorted(output_keys_for(output_features, data_df))
 
     model_output, _ = model.predict(dataset=[first_entry], data_format=dict)
     model_output = model_output.to_dict("records")[0]
@@ -217,7 +217,7 @@ def test_server_integration_with_images(tmpdir):
     server_response = server_response.json()
 
     server_response_keys = sorted(server_response["columns"])
-    assert server_response_keys == sorted(output_keys_for(output_features))
+    assert server_response_keys == sorted(output_keys_for(output_features, data_df))
     assert len(data_df) == len(server_response["data"])
 
     model_output, _ = model.predict(dataset=data_df)
@@ -259,7 +259,7 @@ def test_server_integration_with_stratified_split(tmpdir):
     server_response = server_response.json()
 
     server_response_keys = sorted(list(server_response.keys()))
-    assert server_response_keys == sorted(output_keys_for(output_features))
+    assert server_response_keys == sorted(output_keys_for(output_features, data_df))
 
     model_output, _ = model.predict(dataset=[first_entry], data_format=dict)
     model_output = model_output.to_dict("records")[0]
@@ -273,7 +273,7 @@ def test_server_integration_with_stratified_split(tmpdir):
     server_response = server_response.json()
 
     server_response_keys = sorted(server_response["columns"])
-    assert server_response_keys == sorted(output_keys_for(output_features))
+    assert server_response_keys == sorted(output_keys_for(output_features, data_df))
     assert len(data_df) == len(server_response["data"])
 
     model_output, _ = model.predict(dataset=data_df)
@@ -321,7 +321,7 @@ def test_server_integration_with_audio(single_record, tmpdir):
         server_response = server_response.json()
 
         server_response_keys = sorted(list(server_response.keys()))
-        assert server_response_keys == sorted(output_keys_for(output_features))
+        assert server_response_keys == sorted(output_keys_for(output_features, data_df))
 
         model_output, _ = model.predict(dataset=[first_entry], data_format=dict)
         model_output = model_output.to_dict("records")[0]
@@ -335,7 +335,7 @@ def test_server_integration_with_audio(single_record, tmpdir):
         server_response = server_response.json()
 
         server_response_keys = sorted(server_response["columns"])
-        assert server_response_keys == sorted(output_keys_for(output_features))
+        assert server_response_keys == sorted(output_keys_for(output_features, data_df))
         assert len(data_df) == len(server_response["data"])
 
         model_output, _ = model.predict(dataset=data_df)
