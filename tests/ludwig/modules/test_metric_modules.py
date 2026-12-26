@@ -761,7 +761,8 @@ def test_metrics_synchronize_with_a_worker_without_examples(metric_name):
     with socket.socket() as free_socket:
         free_socket.bind(("127.0.0.1", 0))
         port = free_socket.getsockname()[1]
-    values = mp.Manager().dict()
+    # A spawned manager, since forking this multi-threaded process may deadlock the child.
+    values = mp.get_context("spawn").Manager().dict()
     mp.spawn(_compute_with_a_worker_without_examples, args=(metric_name, port, values), nprocs=2)
 
     create_metric, preds, target = _METRICS_WITH_LIST_STATES[metric_name]
