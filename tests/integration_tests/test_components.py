@@ -386,6 +386,27 @@ def test_combined_loss_is_the_sum_of_the_losses_for_any_batch_size(tmp_path, ano
         assert metrics["combined"]["loss"] == pytest.approx(expected, rel=1e-5)
 
 
+def test_rmspe_loss_of_all_examples_for_any_batch_size(tmp_path):
+    """The root is taken of the mean over all examples, for the metric, the loss of the feature and the combined loss."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(1, 10, 64)
+    dataset = pd.DataFrame({"x": x, "y": 2 * x + rng.uniform(0.5, 1.5, 64)})
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "number", "loss": {"type": "root_mean_squared_percentage_error"}}],
+        "trainer": {"epochs": 1, "batch_size": 16},
+    }
+    model = LudwigModel(config, backend="local", logging_level=logging.ERROR)
+    model.train(dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
+    predictions, _ = model.predict(dataset)
+    expected = np.sqrt(np.mean(((dataset["y"] - predictions["y_predictions"]) / dataset["y"]) ** 2))
+    for batch_size in (7, 64):
+        metrics, _, _ = model.evaluate(dataset, batch_size=batch_size)
+        assert metrics["y"]["root_mean_squared_percentage_error"] == pytest.approx(expected, rel=1e-4)
+        assert metrics["y"]["loss"] == pytest.approx(expected, rel=1e-4)
+        assert metrics["combined"]["loss"] == pytest.approx(expected, rel=1e-4)
+
+
 @pytest.mark.parametrize("loss", ["deep_svdd", "drocc"])
 def test_other_outputs_select_the_model_if_all_validation_examples_are_anomalies(tmp_path, anomaly_dataset, loss):
     dataset = anomaly_dataset.assign(y=np.linspace(0, 1, len(anomaly_dataset)))

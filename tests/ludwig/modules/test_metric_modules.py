@@ -96,6 +96,18 @@ def test_rmspe_metric(preds: torch.Tensor, target: torch.Tensor, output: torch.T
         assert torch.isclose(output, metric.compute(), rtol=0.0001)
 
 
+@pytest.mark.parametrize("batch_size", [1, 3, 4])
+def test_rmspe_does_not_depend_on_the_batch_size(batch_size):
+    target = torch.tensor([1.0, 2.0, 4.0, 5.0])
+    preds = torch.tensor([1.0, 2.0, 4.0, 15.0])  # the only error is 200 %
+
+    metric = metric_modules.RMSPEMetric()
+    for start in range(0, 4, batch_size):
+        metric.update(preds[start : start + batch_size], target[start : start + batch_size])
+
+    assert metric.compute().item() == pytest.approx(1.0)  # sqrt(2**2 / 4)
+
+
 @pytest.mark.parametrize(
     "preds,target,num_outputs,output",
     [
