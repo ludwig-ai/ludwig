@@ -126,6 +126,18 @@ from ludwig.utils.torch_utils import sequence_length_2D
 logger = logging.getLogger(__name__)
 
 
+def concatenate_list_state(state: Tensor | list[Tensor]) -> Tensor:
+    """Returns the values of a list state in one tensor.
+
+    The state is a list of the values of each batch, or a tensor once the workers synchronized it.
+
+    Example:
+        >>> concatenate_list_state([torch.tensor([1, 2]), torch.tensor([3])])
+        tensor([1, 2, 3])
+    """
+    return dim_zero_cat(state) if len(state) else torch.empty(0)
+
+
 class LudwigMetric(Metric, ABC):
     # Whether the metric compares the prediction of each position with the target of the next one by itself.
     shifts_targets = False
@@ -236,6 +248,33 @@ class LudwigMetric(Metric, ABC):
 
         self.unsync(should_unsync=self._is_synced and should_unsync)
 
+    def empty_list_state(self, name: str) -> Tensor | None:
+        """Returns what a list state holds after the synchronization of a worker that has not seen any examples.
+
+        Every worker has to contribute tensors of the same type and number of dimensions to the synchronization.
+        torchmetrics fills an empty list state with a one-dimensional tensor of the metric's floating point type, which
+        only fits states of such tensors. Metrics that keep other tensors in a list state return an empty one of the
+        right type and shape here.
+
+        Args:
+            name: The name of the list state.
+
+        Returns:
+            An empty tensor, or None for the default of torchmetrics.
+
+        Example:
+            >>> CategoryAUROCMetric(num_classes=3).empty_list_state("preds").shape
+            torch.Size([0, 3])
+        """
+        return None
+
+    def _sync_dist(self, *args, **kwargs) -> None:
+        for name in self._reductions:
+            state = getattr(self, name)
+            if isinstance(state, list) and not state and (empty_state := self.empty_list_state(name)) is not None:
+                setattr(self, name, [empty_state.to(self.device)])
+        super()._sync_dist(*args, **kwargs)
+
 
 @register_metric(ROOT_MEAN_SQUARED_ERROR, [NUMBER, TIMESERIES], MINIMIZE, PREDICTIONS)
 class RMSEMetric(MeanSquaredError, LudwigMetric):
@@ -271,6 +310,14 @@ class BinaryAUROCMetric(BinaryAUROC, LudwigMetric):
     def update(self, preds: Tensor, target: Tensor) -> None:
         super().update(preds, target.type(torch.int8))
 
+    def empty_list_state(self, name: str) -> Tensor | None:
+        return torch.empty(0, dtype=torch.int8) if name == "target" else None
+
+    def compute(self) -> Tensor:
+        if not len(concatenate_list_state(self.target)):
+            return torch.tensor(float("nan"))
+        return super().compute()
+
 
 @register_metric(ROC_AUC, [CATEGORY, CATEGORY_DISTRIBUTION], MAXIMIZE, PROBABILITIES)
 class CategoryAUROCMetric(MulticlassAUROC, LudwigMetric):
@@ -282,7 +329,18 @@ class CategoryAUROCMetric(MulticlassAUROC, LudwigMetric):
     def update(self, preds: Tensor, target: Tensor) -> None:
         if len(target.shape) > 1:
             target = torch.argmax(target, dim=1)
-        super().update(preds, target)
+        # The type of the stored targets has to be the same in all workers, whatever type the data has.
+        super().update(preds, target.long())
+
+    def empty_list_state(self, name: str) -> Tensor | None:
+        if name == "preds":
+            return torch.empty(0, self.num_classes)
+        return torch.empty(0, dtype=torch.long) if name == "target" else None
+
+    def compute(self) -> Tensor:
+        if not len(concatenate_list_state(self.target)):
+            return torch.tensor(float("nan"))
+        return super().compute()
 
 
 @register_metric(SPECIFICITY, [BINARY], MAXIMIZE, PROBABILITIES)

@@ -169,6 +169,8 @@ class AnomalyOutputFeature(AnomalyFeatureMixin, OutputFeature):
         Works with any ECD input features. The combiner fuses inputs before the anomaly decoder.
     """
 
+    overall_stats_inputs = (ANOMALY_SCORE, PREDICTIONS)
+
     def __init__(
         self,
         output_feature_config: AnomalyOutputFeatureConfig | dict,

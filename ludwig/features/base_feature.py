@@ -661,6 +661,9 @@ class OutputFeature(BaseFeature, LudwigModule, ABC):
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs) -> None:
         pass
 
+    # The outputs that `calculate_overall_stats` uses. Without any, there are no statistics to compute.
+    overall_stats_inputs: tuple[str, ...] = ()
+
     @staticmethod
     @abstractmethod
     def calculate_overall_stats(predictions, targets, train_set_metadata) -> dict:

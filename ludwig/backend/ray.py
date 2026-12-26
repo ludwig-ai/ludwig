@@ -33,7 +33,7 @@ import torch
 from fsspec.config import conf
 from pyarrow.fs import FSSpecHandler, PyFileSystem
 from ray import ObjectRef
-from ray.train import Checkpoint, RunConfig, ScalingConfig
+from ray.train import Checkpoint, DataConfig, RunConfig, ScalingConfig
 from ray.train.constants import TRAIN_ENABLE_WORKER_SPREAD_ENV
 from ray.train.torch import TorchConfig, TorchTrainer
 from ray.util.dask import ray_dask_get
@@ -461,6 +461,10 @@ def spread_env(use_gpu: bool = False, num_workers: int = 1, **kwargs):
             del os.environ[TRAIN_ENABLE_WORKER_SPREAD_ENV]
 
 
+# The name of the dataset that a trained model is evaluated on.
+EVALUATION_DATASET = "eval"
+
+
 def _build_scaling_config(trainer_kwargs: dict[str, Any]) -> ScalingConfig:
     """Convert legacy trainer kwargs to a Ray ScalingConfig."""
     return ScalingConfig(
@@ -468,6 +472,34 @@ def _build_scaling_config(trainer_kwargs: dict[str, Any]) -> ScalingConfig:
         use_gpu=trainer_kwargs.get("use_gpu", False),
         resources_per_worker=trainer_kwargs.get("resources_per_worker"),
     )
+
+
+class _EvaluationDataConfig(DataConfig):
+    """Splits the data that a trained model is evaluated on into shards that keep every row.
+
+    Ray drops up to one row per worker to give all workers shards of the same size. Workers that train together need
+    that, also to evaluate during training: a model that is distributed over them runs collective operations in its
+    forward passes, so they have to run the same number of batches. The evaluation of a trained model runs each worker
+    on its own, and only synchronizes the metrics at the end, which also works for a worker without any rows.
+    """
+
+    def configure(
+        self,
+        datasets: dict[str, ray.data.Dataset],
+        world_size: int,
+        worker_handles: list | None,
+        worker_node_ids: list | None,
+        **kwargs,
+    ) -> list[dict[str, ray.data.DataIterator]]:
+        equal_datasets = {name: dataset for name, dataset in datasets.items() if name != EVALUATION_DATASET}
+        shards = super().configure(equal_datasets, world_size, worker_handles, worker_node_ids, **kwargs)
+        if EVALUATION_DATASET in datasets:
+            evaluation_shards = datasets[EVALUATION_DATASET].streaming_split(
+                world_size, equal=False, locality_hints=worker_node_ids
+            )
+            for rank, shard in enumerate(evaluation_shards):
+                shards[rank][EVALUATION_DATASET] = shard
+        return shards
 
 
 def run_train_remote(train_loop, trainer_kwargs: dict[str, Any], callbacks=None, datasets=None, train_loop_config=None):
@@ -489,6 +521,7 @@ def run_train_remote(train_loop, trainer_kwargs: dict[str, Any], callbacks=None,
             scaling_config=scaling_config,
             run_config=RunConfig(**run_config_kwargs),
             datasets=datasets,
+            dataset_config=_EvaluationDataConfig(),
         )
         result = torch_trainer.fit()
     return result
@@ -705,7 +738,7 @@ def eval_fn(
 
     try:
         eval_shard = RayDatasetShard(
-            rt.get_dataset_shard("eval"),
+            rt.get_dataset_shard(EVALUATION_DATASET),
             features,
             training_set_metadata,
         )
@@ -821,7 +854,7 @@ class RayPredictor(BasePredictor):
         # For that we will use Ray Datasets. Therefore, we break this up into two separate steps, and two passes over
         # the dataset. In the future, we can explore ways to combine these into a single step to reduce IO.
         # Collect eval metrics by distributing work across nodes / gpus
-        datasets = {"eval": dataset.to_ray_dataset(shuffle=False)}
+        datasets = {EVALUATION_DATASET: dataset.to_ray_dataset(shuffle=False)}
         predictor_kwargs = {
             **self.predictor_kwargs,
             "collect_predictions": False,

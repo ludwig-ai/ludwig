@@ -28,7 +28,6 @@ from ludwig.utils.torch_utils import get_torch_device
 
 EXCLUDE_PRED_SET = {LOGITS, LAST_HIDDEN}
 SKIP_EVAL_METRICS = {"confusion_matrix", "roc_curve"}
-STATS_SAMPLE_SIZE = 10000
 
 logger = logging.getLogger(__name__)
 
@@ -502,29 +501,38 @@ class LlmFineTunePredictor(Predictor):
             return metrics, from_numpy_dataset(predictions), input_target_output_dict
 
 
-def calculate_overall_stats(output_features, predictions, dataset, training_set_metadata):
+def calculate_overall_stats(output_features, predictions, dataset, training_set_metadata) -> dict[str, dict]:
+    """Computes the statistics of all examples that the output features compute from predictions, like a confusion
+    matrix.
+
+    Args:
+        output_features: Output features by name.
+        predictions: Predictions of all examples, with a column `<feature name>_<output>` for each output.
+        dataset: Processed examples, in the order of the predictions.
+        training_set_metadata: Metadata of the training set.
+
+    Returns:
+        The statistics of each output feature by its name.
+
+    Example::
+
+        stats = calculate_overall_stats(model.output_features, predictions, dataset, training_set_metadata)
+        stats["label"].keys()  # dict_keys(['confusion_matrix', 'overall_stats', 'per_class_stats'])
+    """
     overall_stats = {}
     for of_name, output_feature in output_features.items():
-        feature_metadata = training_set_metadata[output_feature.feature_name]
-        feature_metadata.update(training_set_metadata[output_feature.feature_name])
-
-        feature_df = predictions.loc[:, [c for c in predictions.columns if str(c).startswith(of_name)]]
-        feature_df = feature_df.rename(columns=lambda c: c[len(of_name) + 1 :])
-
-        target = dataset.loc[:, output_feature.proc_column]
-
+        # Selecting the columns by name, and not by prefix, keeps those of a feature `y_2` away from a feature `y`.
+        columns = {f"{of_name}_{output}": output for output in output_feature.overall_stats_inputs}
+        if not columns:
+            overall_stats[of_name] = {}
+            continue
+        feature_df = predictions[list(columns)].rename(columns=columns)
+        target = dataset[output_feature.proc_column]
         if not isinstance(feature_df, pd.DataFrame):
-            logger.warning(
-                "Full computation of stats only supported for pandas dataframes. "
-                "Sampling the first 10000 rows of the feature and target dataframes for computing overall stats."
-            )
-            feature_df = feature_df.head(n=STATS_SAMPLE_SIZE, npartitions=-1, compute=True)
-            target = target.head(n=STATS_SAMPLE_SIZE, npartitions=-1, compute=True)
-
+            # These are a few numbers per example, so all of them fit in memory as they do with pandas.
+            feature_df, target = feature_df.compute(), target.compute()
         overall_stats[of_name] = output_feature.calculate_overall_stats(
-            feature_df,  # predictions
-            target,
-            feature_metadata,  # output feature metadata
+            feature_df, target, training_set_metadata[output_feature.feature_name]
         )
     return overall_stats
 

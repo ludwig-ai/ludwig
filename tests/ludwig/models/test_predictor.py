@@ -137,3 +137,42 @@ class TestBatchCollectActivationsCPUOffload:
                 dataset=MagicMock(),
                 bucketing_field="some_field",
             )
+
+
+def test_overall_stats_of_features_whose_names_share_a_prefix():
+    """The columns of a feature `y_2` do not belong to a feature `y`, and Dask computes the statistics of all rows."""
+    import pandas as pd
+
+    from ludwig.features.binary_feature import BinaryOutputFeature
+    from ludwig.features.category_feature import CategoryOutputFeature
+    from ludwig.models.predictor import calculate_overall_stats
+
+    dd = pytest.importorskip("dask.dataframe")
+
+    def feature(feature_cls, name):
+        feature = MagicMock(feature_name=name, proc_column=f"{name}_proc")
+        feature.overall_stats_inputs = feature_cls.overall_stats_inputs
+        feature.calculate_overall_stats = feature_cls.calculate_overall_stats
+        return feature
+
+    output_features = {"y": feature(BinaryOutputFeature, "y"), "y_2": feature(CategoryOutputFeature, "y_2")}
+    predictions = pd.DataFrame(
+        {
+            "y_predictions": [True, False, True, True],
+            "y_probabilities": [0.9, 0.2, 0.6, 0.7],
+            "y_2_predictions": [0, 1, 2, 2],
+            "y_2_probabilities": [[1.0, 0.0, 0.0]] * 4,
+        }
+    )
+    dataset = pd.DataFrame({"y_proc": [True, False, False, True], "y_2_proc": [0, 1, 2, 1]})
+    metadata = {"y": {}, "y_2": {"idx2str": ["a", "b", "c"]}}
+
+    expected = calculate_overall_stats(output_features, predictions, dataset, metadata)
+    stats = calculate_overall_stats(
+        output_features, dd.from_pandas(predictions, npartitions=2), dd.from_pandas(dataset, npartitions=2), metadata
+    )
+
+    assert expected["y"]["confusion_matrix"] == [[1, 1], [0, 2]]
+    assert expected["y_2"]["confusion_matrix"] == [[1, 0, 0], [0, 1, 1], [0, 0, 1]]
+    assert stats["y"]["confusion_matrix"] == expected["y"]["confusion_matrix"]
+    assert stats["y_2"]["confusion_matrix"] == expected["y_2"]["confusion_matrix"]
