@@ -1,5 +1,6 @@
 """Tests for timeseries-specific encoders (PatchTST, N-BEATS) and metrics (MASE, sMAPE)."""
 
+import pytest
 import torch
 
 
@@ -100,13 +101,16 @@ class TestTimeseriesMetrics:
         assert SYMMETRIC_MEAN_ABSOLUTE_PERCENTAGE_ERROR in registry
 
     def test_mase_forward(self):
+        from ludwig.distributed import init_dist_strategy
         from ludwig.modules.metric_modules import MASEMetric
 
+        init_dist_strategy("local")
         metric = MASEMetric()
         preds = torch.tensor([[1.0, 2.0, 3.0, 4.0]])
         target = torch.tensor([[1.1, 2.1, 3.1, 4.1]])
-        val = metric.get_current_value(preds, target)
-        assert val.item() > 0
+        metric.update(preds, target)
+        # An error of 0.1 per step, relative to the naive error of 1 per step.
+        assert metric.compute().item() == pytest.approx(0.1)
 
     def test_smape_forward(self):
         from ludwig.modules.metric_modules import SMAPEMetric
