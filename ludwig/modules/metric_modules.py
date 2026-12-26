@@ -119,7 +119,7 @@ from ludwig.schema.features.loss.loss import (
     SigmoidCrossEntropyLossConfig,
     SoftmaxCrossEntropyLossConfig,
 )
-from ludwig.utils.loss_utils import rmspe_loss
+from ludwig.utils.loss_utils import squared_percentage_errors
 from ludwig.utils.metric_utils import masked_correct_predictions
 from ludwig.utils.torch_utils import sequence_length_2D
 
@@ -345,13 +345,17 @@ def _count_targets(target: Tensor, padding_id: int | None = None) -> Tensor:
 
 @register_metric(ROOT_MEAN_SQUARED_PERCENTAGE_ERROR, [NUMBER], MINIMIZE, PREDICTIONS)
 class RMSPEMetric(MeanMetric):
+    """Root mean squared percentage error metric."""
+
     def __init__(self, **kwargs):
         super().__init__()
 
-    """ Root mean squared percentage error metric. """
-
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        return rmspe_loss(target, preds)
+        return squared_percentage_errors(target, preds)
+
+    def compute(self) -> Tensor:
+        # The mean of the roots of the batches would depend on the batch size.
+        return super().compute().sqrt()
 
 
 @register_metric(R2, [NUMBER, VECTOR, TIMESERIES], MAXIMIZE, PREDICTIONS)

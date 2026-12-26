@@ -1,17 +1,21 @@
 import torch
 
 
-def rmspe_loss(targets: torch.Tensor, predictions: torch.Tensor) -> torch.Tensor:
-    """Root mean square percentage error.
+def squared_percentage_errors(targets: torch.Tensor, predictions: torch.Tensor) -> torch.Tensor:
+    """Squared percentage error of each value.
 
-    Bad predictions can lead to arbitrarily large RMSPE values, especially if some values of targets are very close to
-    zero. We return a large value instead of inf when (some) targets are zero.
+    Bad predictions can lead to arbitrarily large values, especially if targets are very close to zero. We return a large
+    value instead of inf when targets are zero.
     """
     epsilon = 1e-4
     # add epsilon if targets are zero to avoid division by zero
     denominator = targets + epsilon * (targets == 0).float()
-    loss = torch.sqrt(torch.mean(((targets - predictions).float() / denominator) ** 2))
-    return loss
+    return ((targets - predictions).float() / denominator) ** 2
+
+
+def rmspe_loss(targets: torch.Tensor, predictions: torch.Tensor) -> torch.Tensor:
+    """Root mean square percentage error."""
+    return torch.sqrt(torch.mean(squared_percentage_errors(targets, predictions)))
 
 
 def mean_confidence_penalty(probabilities: torch.Tensor, num_classes: int) -> torch.Tensor:
