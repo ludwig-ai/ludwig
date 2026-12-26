@@ -12,7 +12,7 @@ from sklearn.model_selection import train_test_split
 from ludwig.backend import initialize_backend
 from ludwig.data.dataframe.pandas import PandasEngine
 from ludwig.data.preprocessing import preprocess_for_training
-from ludwig.data.split import get_splitter
+from ludwig.data.split import get_splitter, split_dataset
 from ludwig.error import ConfigValidationError
 from ludwig.schema.model_config import ModelConfig
 from ludwig.utils.date_utils import create_vector_from_datetime_obj
@@ -503,6 +503,59 @@ def test_datetime_split_names_the_value_it_cannot_read(raw_date, message):
 
     with pytest.raises(ValueError, match=message):
         get_splitter(type="datetime", column="date_col").split(df, backend)
+
+
+def _split_by_date(df, df_engine, probabilities):
+    """Returns the ranks of the rows in each split of a datetime split, as preprocessing does it."""
+    backend = Mock()
+    backend.df_engine = df_engine
+    params = {"split": {"type": "datetime", "column": "date_col", "probabilities": probabilities}}
+    return [df_engine.compute(split)["rank"].tolist() for split in split_dataset(df, params, backend)]
+
+
+@pytest.mark.parametrize(
+    ("nrows", "probabilities", "sizes"),
+    [
+        (9, (0.7, 0.1, 0.2), [6, 0, 3]),
+        (19, (0.7, 0.1, 0.2), [13, 1, 5]),
+        (99, (0.8, 0.2, 0.0), [79, 20, 0]),
+        (99, (0.8, 0.0, 0.2), [79, 0, 20]),
+        # 1 - 0.8 - 0.2 is -5.6e-17, which is not above 0 either.
+        (99, (0.8, 0.2, 1 - 0.8 - 0.2), [79, 20, 0]),
+    ],
+)
+def test_datetime_split_keeps_the_newest_rows(nrows, probabilities, sizes):
+    """The size of each split is rounded down, and the last split also gets the rows that are left over."""
+    df = pd.DataFrame({"date_col": pd.date_range("2023-01-01", periods=nrows), "rank": range(nrows)})
+
+    splits = _split_by_date(df.sample(frac=1, random_state=0), PandasEngine(), probabilities)
+
+    assert [len(split) for split in splits] == sizes
+    assert sum(splits, []) == list(range(nrows))
+
+
+@pytest.mark.distributed
+@pytest.mark.distributed_d
+@pytest.mark.parametrize(
+    ("nrows", "npartitions", "probabilities", "sizes"),
+    [
+        (120, 12, (0.7, 0.1, 0.2), [80, 10, 30]),
+        (140, 14, (0.7, 0.1, 0.2), [90, 10, 40]),
+        (100, 10, (0.8, 0.2, 0.0), [80, 20, 0]),
+        (100, 10, (0.8, 0.0, 0.2), [80, 0, 20]),
+        (120, 12, (0.8, 0.2, 1 - 0.8 - 0.2), [90, 30, 0]),
+        (100, 1, (0.7, 0.15, 0.15), [70, 15, 15]),
+    ],
+)
+def test_datetime_split_keeps_the_newest_partitions(nrows, npartitions, probabilities, sizes, ray_cluster_2cpu):
+    """Dask splits by partition. If there are too few partitions for the probabilities, they are divided first."""
+    df = pd.DataFrame({"date_col": pd.date_range("2023-01-01", periods=nrows), "rank": range(nrows)})
+    df_engine = DaskEngine(_use_ray=False)
+
+    splits = _split_by_date(df_engine.df_lib.from_pandas(df, npartitions=npartitions), df_engine, probabilities)
+
+    assert [len(split) for split in splits] == sizes
+    assert sum(splits, []) == list(range(nrows))
 
 
 @pytest.mark.parametrize(

@@ -695,10 +695,29 @@ def split_data(split: float, data: list) -> tuple[list, list]:
 
 @DeveloperAPI
 def split_by_slices(slices: list[Any], n: int, probabilities: list[float]) -> list[Any]:
+    """Divides ordered rows or partitions into consecutive splits, so that each of them is in one split.
+
+    The size of a split is rounded down. The last split with a probability above 0 also gets what is left over.
+
+    Args:
+        slices: What to divide. It has to support slicing, like a list, `df.iloc` of pandas or a range.
+        n: The number of elements of `slices`.
+        probabilities: The proportion of each split.
+
+    Returns:
+        The slice of each split.
+
+    Example:
+        >>> split_by_slices(list(range(13)), 13, [0.7, 0.1, 0.2])
+        [[0, 1, 2, 3, 4, 5, 6, 7, 8], [9], [10, 11, 12]]
+    """
     splits = []
     indices = cumsum([int(x * n) for x in probabilities])
     start = 0
-    for end in indices:
+    for i, end in enumerate(indices):
+        if not any(p > 0 for p in probabilities[i + 1 :]):
+            # All splits after this one are empty.
+            end = n
         splits.append(slices[start:end])
         start = end
     return splits
