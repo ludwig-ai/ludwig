@@ -47,7 +47,21 @@ def incremental_time_delay_embedding(
 ) -> np.ndarray:
     """Append a scalar or a one-dimensional prediction chunk and retain the latest window.
 
-    Short histories are padded on the left. For prewindowed rows (window_size=0), keep the original width.
+    This avoids re-running create_time_delay_embedding over the full window for each prediction.
+
+    Args:
+        new_value: The new observation, or the chunk of new observations, to append.
+        previous_embedding: The embedding from the previous step.
+        window_size: Length of the output embedding, or 0 to keep the length of `previous_embedding` (prewindowed
+            rows).
+        padding_value: Fill value on the left when the history is shorter than the window.
+
+    Returns:
+        The latest window as float32.
+
+    Example:
+        >>> incremental_time_delay_embedding(np.array([4.0, 5.0]), np.array([1.0, 2.0, 3.0]), 3, 0.0)
+        array([3., 4., 5.], dtype=float32)
     """
     width = window_size or len(previous_embedding)
     window = np.concatenate((previous_embedding, np.atleast_1d(new_value)), dtype=np.float32)
