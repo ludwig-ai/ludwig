@@ -432,7 +432,7 @@ def test_check_prompt_requirements():
         "input_features": [
             text_feature(name="input1", column="col1", encoder={"type": "passthrough"}),
         ],
-        "output_features": [text_feature(name="output1", output_feature=True)],
+        "output_features": [text_feature(name="output1", decoder={"type": "text_extractor"})],
         "base_model": "opt-350m",
     }
 
