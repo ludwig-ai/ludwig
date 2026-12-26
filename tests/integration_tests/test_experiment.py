@@ -1029,10 +1029,17 @@ def test_forecasting_column_major(csv_filename):
 
     model, _, _, _, _ = run_experiment(input_features, output_features, dataset=csv_filename)
 
-    print(input_df)
+    # Reprocess the full lookback after each two-step prediction, including a partial final chunk.
+    expected = []
+    history = input_df.tail(3)
+    for _ in range(3):
+        preds, _ = model.predict(history, batch_size=1)
+        chunk = preds[f"{output_feature[NAME]}_predictions"].iloc[-1]
+        expected.extend(chunk)
+        history = pd.concat([history, pd.DataFrame({input_feature[COLUMN]: chunk})], ignore_index=True).tail(3)
 
-    horizon_df = model.forecast(input_df, horizon=5)
-    print(horizon_df)
+    forecast = model.forecast(input_df, horizon=5)
+    assert forecast[input_feature[COLUMN]].tolist() == pytest.approx(expected[:5])
 
 
 @pytest.mark.parametrize("reduce_output", [("sum"), (None)], ids=["sum", "none"])

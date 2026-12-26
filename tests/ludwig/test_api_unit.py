@@ -1,6 +1,7 @@
 """Unit tests for LudwigModel API edge cases."""
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -287,6 +288,60 @@ def test_forecast_raises_when_no_timeseries_input_feature():
         with _patch("ludwig.api.load_dataset", return_value=df):
             with pytest.raises(ValueError, match="timeseries"):
                 LudwigModel.forecast(model, dataset=df, horizon=3)
+
+
+@pytest.fixture
+def forecast_model():
+    """Two forecast targets and an input-only column with distinct processed keys."""
+    model = MagicMock()
+    df = pd.DataFrame({"x": [1, 2, 3], "y": [6, 7, 8], "z": [9, 10, 11]})
+    inputs = []
+    embeddings = {}
+    for col, size in [("x", 3), ("y", 2), ("z", 3)]:
+        prep = SimpleNamespace(window_size=size, padding_value=-1.0)
+        inputs.append(SimpleNamespace(type="timeseries", name=col, column=col, preprocessing=prep))
+        embeddings[col + "_proc"] = df[col].to_numpy(dtype=np.float32)[None, -size:]
+    model.config_obj.input_features = inputs
+    model.model.input_features = {f.name: SimpleNamespace(proc_column=f.name + "_proc") for f in inputs}
+    model.config_obj.output_features = [
+        SimpleNamespace(type="timeseries", name=col + "_out", column=col) for col in ("x", "y")
+    ]
+    model._preprocess_for_prediction.return_value = SimpleNamespace(dataset=embeddings), {}
+    with (
+        patch("ludwig.api.load_dataset_uris", return_value=(df, None, None, None)),
+        patch("ludwig.api.load_dataset", return_value=df),
+    ):
+        yield model, df
+
+
+def test_forecast_advances_inputs_by_aligned_chunk_length(forecast_model):
+    """Shorter outputs and input-only columns pad each missing step in the feedback window."""
+    model, df = forecast_model
+    predictor = model.backend.create_predictor.return_value.__enter__.return_value
+    chunks = [
+        pd.DataFrame({"x_out_predictions": [np.array([4, 5])], "y_out_predictions": [0.0]}),
+        pd.DataFrame({"x_out_predictions": [[6, 7]], "y_out_predictions": [[8, 9]]}),
+    ]
+    with patch("ludwig.api.postprocess", side_effect=chunks):
+        result = LudwigModel.forecast(model, dataset=df, horizon=3)
+
+    model._preprocess_for_prediction.assert_called_once()
+    batch = predictor.predict_single.call_args_list[1].args[0]
+    np.testing.assert_array_equal(batch["x_proc"], [[3, 4, 5]])
+    np.testing.assert_array_equal(batch["y_proc"], [[0, -1]])
+    np.testing.assert_array_equal(batch["z_proc"], [[11, -1, -1]])
+    np.testing.assert_array_equal(result["x"], [4, 5, 6])
+    np.testing.assert_array_equal(result["y"], [0, np.nan, 8])
+
+
+def test_forecast_rejects_empty_chunk(forecast_model):
+    model, df = forecast_model
+    empty = pd.DataFrame({"x_out_predictions": [[]], "y_out_predictions": [[]]})
+    with (
+        patch("ludwig.api.postprocess", side_effect=[empty]),
+        pytest.raises(ValueError, match="no timeseries predictions"),
+    ):
+        LudwigModel.forecast(model, dataset=df, horizon=1)
 
 
 def test_forecast_returns_dataframe_for_valid_config():
