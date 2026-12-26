@@ -30,6 +30,8 @@ from ludwig.visualize._utils import (
     _extract_ground_truth_values,
     _get_cols_from_predictions,
     _get_label_indices,
+    _merge_rare_labels,
+    _merge_rare_probabilities,
     _PREDICTIONS_SUFFIX,
     _PROBABILITIES_SUFFIX,
     _validate_output_feature_name_from_test_stats,
@@ -245,20 +247,14 @@ def compare_classifiers_performance_from_prob(
     top_n_classes_list = convert_to_list(top_n_classes)
     k = top_n_classes_list[0]
     model_names_list = convert_to_list(model_names)
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
 
-    probs = probabilities_per_model
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
     accuracies = []
     hits_at_ks = []
     mrrs = []
 
     for _i, prob in enumerate(probs):
-        if labels_limit > 0 and prob.shape[1] > labels_limit + 1:
-            prob_limit = prob[:, : labels_limit + 1]
-            prob_limit[:, labels_limit] = prob[:, labels_limit:].sum(1)
-            prob = prob_limit
-
         prob = np.argsort(prob, axis=1)
         top1 = prob[:, -1]
         topk = prob[:, -k:]
@@ -369,8 +365,7 @@ def compare_classifiers_performance_from_pred(
 
     predictions_per_model = [np.ndarray.flatten(np.array(pred)) for pred in predictions_per_model]
 
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
 
     preds = predictions_per_model
     model_names_list = convert_to_list(model_names)
@@ -500,8 +495,7 @@ def compare_classifiers_performance_subset(
     top_n_classes_list = convert_to_list(top_n_classes)
     k = top_n_classes_list[0]
     model_names_list = convert_to_list(model_names)
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
 
     subset_indices = ground_truth > 0
     gt_subset = ground_truth
@@ -510,16 +504,11 @@ def compare_classifiers_performance_subset(
         gt_subset = ground_truth[subset_indices]
         logger.info(f"Subset is {len(gt_subset) / len(ground_truth) * 100:.2f}% of the data")
 
-    probs = probabilities_per_model
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
     accuracies = []
     hits_at_ks = []
 
     for i, prob in enumerate(probs):
-        if labels_limit > 0 and prob.shape[1] > labels_limit + 1:
-            prob_limit = prob[:, : labels_limit + 1]
-            prob_limit[:, labels_limit] = prob[:, labels_limit:].sum(1)
-            prob = prob_limit
-
         if subset == PREDICTIONS:
             subset_indices = np.argmax(prob, axis=1) < k
             gt_subset = ground_truth[subset_indices]
@@ -647,18 +636,12 @@ def compare_classifiers_performance_changing_k(
         )
 
     k = top_k
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
-    probs = probabilities_per_model
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
 
     hits_at_ks = []
     model_names_list = convert_to_list(model_names)
     for _i, prob in enumerate(probs):
-        if labels_limit > 0 and prob.shape[1] > labels_limit + 1:
-            prob_limit = prob[:, : labels_limit + 1]
-            prob_limit[:, labels_limit] = prob[:, labels_limit:].sum(1)
-            prob = prob_limit
-
         prob = np.argsort(prob, axis=1)
 
         hits_at_k = [0.0] * k
@@ -918,13 +901,9 @@ def compare_classifiers_predictions(
     name_c1 = model_names_list[0] if model_names is not None and len(model_names) > 0 else "c1"
     name_c2 = model_names_list[1] if model_names is not None and len(model_names) > 1 else "c2"
 
-    pred_c1 = predictions_per_model[0]
-    pred_c2 = predictions_per_model[1]
-
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
-        pred_c1[pred_c1 > labels_limit] = labels_limit
-        pred_c2[pred_c2 > labels_limit] = labels_limit
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
+    pred_c1 = _merge_rare_labels(predictions_per_model[0], labels_limit)
+    pred_c2 = _merge_rare_labels(predictions_per_model[1], labels_limit)
 
     # TODO all shadows built in name - come up with a more descriptive name
     all = len(ground_truth)
@@ -1073,10 +1052,8 @@ def compare_classifiers_predictions_distribution(
         )
 
     model_names_list = convert_to_list(model_names)
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
-        for i in range(len(predictions_per_model)):
-            predictions_per_model[i][predictions_per_model[i] > labels_limit] = labels_limit
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
+    predictions_per_model = [_merge_rare_labels(predictions, labels_limit) for predictions in predictions_per_model]
 
     max_gt = max(ground_truth)
     max_pred = max(max(alg_predictions) for alg_predictions in predictions_per_model)

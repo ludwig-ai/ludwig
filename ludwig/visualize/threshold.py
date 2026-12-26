@@ -32,6 +32,8 @@ from ludwig.visualize._utils import (
     _extract_ground_truth_values,
     _get_cols_from_predictions,
     _get_label_indices,
+    _merge_rare_labels,
+    _merge_rare_probabilities,
     _PROBABILITIES_SUFFIX,
     _vectorize_ground_truth,
     convert_to_list,
@@ -134,9 +136,8 @@ def confidence_thresholding(
             ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
         )
 
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
-    probs = probabilities_per_model
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
     model_names_list = convert_to_list(model_names)
     thresholds = [t / 100 for t in range(0, 101, 5)]
 
@@ -144,11 +145,6 @@ def confidence_thresholding(
     dataset_kept = []
 
     for _i, prob in enumerate(probs):
-        if labels_limit > 0 and prob.shape[1] > labels_limit + 1:
-            prob_limit = prob[:, : labels_limit + 1]
-            prob_limit[:, labels_limit] = prob[:, labels_limit:].sum(1)
-            prob = prob_limit
-
         max_prob = np.max(prob, axis=1)
         predictions = np.argmax(prob, axis=1)
 
@@ -263,9 +259,8 @@ def confidence_thresholding_data_vs_acc(
             ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
         )
 
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
-    probs = probabilities_per_model
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
     model_names_list = convert_to_list(model_names)
     thresholds = [t / 100 for t in range(0, 101, 5)]
 
@@ -273,11 +268,6 @@ def confidence_thresholding_data_vs_acc(
     dataset_kept = []
 
     for _i, prob in enumerate(probs):
-        if labels_limit > 0 and prob.shape[1] > labels_limit + 1:
-            prob_limit = prob[:, : labels_limit + 1]
-            prob_limit[:, labels_limit] = prob[:, labels_limit:].sum(1)
-            prob = prob_limit
-
         max_prob = np.max(prob, axis=1)
         predictions = np.argmax(prob, axis=1)
 
@@ -396,9 +386,8 @@ def confidence_thresholding_data_vs_acc_subset(
 
     top_n_classes_list = convert_to_list(top_n_classes)
     k = top_n_classes_list[0]
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
-    probs = probabilities_per_model
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
     model_names_list = convert_to_list(model_names)
     thresholds = [t / 100 for t in range(0, 101, 5)]
 
@@ -413,11 +402,6 @@ def confidence_thresholding_data_vs_acc_subset(
         logger.info(f"Subset is {len(gt_subset) / len(ground_truth) * 100:.2f}% of the data")
 
     for i, prob in enumerate(probs):
-        if labels_limit > 0 and prob.shape[1] > labels_limit + 1:
-            prob_limit = prob[:, : labels_limit + 1]
-            prob_limit[:, labels_limit] = prob[:, labels_limit:].sum(1)
-            prob = prob_limit
-
         if subset == PREDICTIONS:
             subset_indices = np.argmax(prob, axis=1) < k
             gt_subset = ground_truth[subset_indices]
@@ -552,9 +536,8 @@ def confidence_thresholding_data_vs_acc_subset_per_class(
     # If top_n_classes is greater than the maximum number of tokens, truncate to use max token size
     if k > len(metadata[output_feature_name]["idx2str"]):
         k = len(metadata[output_feature_name]["idx2str"])
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
-    probs = probabilities_per_model
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
     model_names_list = convert_to_list(model_names)
 
     thresholds = [t / 100 for t in range(0, 101, 5)]
@@ -571,11 +554,6 @@ def confidence_thresholding_data_vs_acc_subset_per_class(
             logger.info(f"Subset is {len(gt_subset) / len(ground_truth) * 100:.2f}% of the data")
 
         for i, prob in enumerate(probs):
-            if labels_limit > 0 and prob.shape[1] > labels_limit + 1:
-                prob_limit = prob[:, : labels_limit + 1]
-                prob_limit[:, labels_limit] = prob[:, labels_limit:].sum(1)
-                prob = prob_limit
-
             if subset == PREDICTIONS:
                 subset_indices = np.argmax(prob, axis=1) == curr_k
                 gt_subset = ground_truth[subset_indices]
@@ -702,7 +680,7 @@ def confidence_thresholding_2thresholds_2d(
         validate_conf_thresholds_and_probabilities_2d_3d(probabilities_per_model, threshold_output_feature_names)
     except RuntimeError:
         return
-    probs = probabilities_per_model
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
     model_names_list = convert_to_list(model_names)
     filename_template = "confidence_thresholding_2thresholds_2d_{}." + file_format
     filename_template_path = generate_filename_template_path(output_directory, filename_template)
@@ -718,9 +696,8 @@ def confidence_thresholding_2thresholds_2d(
         gt_1 = ground_truths[0]
         gt_2 = ground_truths[1]
 
-    if labels_limit > 0:
-        gt_1[gt_1 > labels_limit] = labels_limit
-        gt_2[gt_2 > labels_limit] = labels_limit
+    gt_1 = _merge_rare_labels(gt_1, labels_limit)
+    gt_2 = _merge_rare_labels(gt_2, labels_limit)
 
     thresholds = [t / 100 for t in range(0, 101, 5)]
     fixed_step_coverage = thresholds
@@ -731,16 +708,6 @@ def confidence_thresholding_2thresholds_2d(
     dataset_kept = []
     interps = []
     table = [[name_t1, name_t2, "coverage", ACCURACY]]
-
-    if labels_limit > 0 and probs[0].shape[1] > labels_limit + 1:
-        prob_limit = probs[0][:, : labels_limit + 1]
-        prob_limit[:, labels_limit] = probs[0][:, labels_limit:].sum(1)
-        probs[0] = prob_limit
-
-    if labels_limit > 0 and probs[1].shape[1] > labels_limit + 1:
-        prob_limit = probs[1][:, : labels_limit + 1]
-        prob_limit[:, labels_limit] = probs[1][:, labels_limit:].sum(1)
-        probs[1] = prob_limit
 
     max_prob_1 = np.max(probs[0], axis=1)
     predictions_1 = np.argmax(probs[0], axis=1)
@@ -922,7 +889,7 @@ def confidence_thresholding_2thresholds_3d(
         validate_conf_thresholds_and_probabilities_2d_3d(probabilities_per_model, threshold_output_feature_names)
     except RuntimeError:
         return
-    probs = probabilities_per_model
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
 
     if not isinstance(ground_truths[0], np.ndarray):
         # not np array, assume we need to translate raw value to encoded value
@@ -935,24 +902,13 @@ def confidence_thresholding_2thresholds_3d(
         gt_1 = ground_truths[0]
         gt_2 = ground_truths[1]
 
-    if labels_limit > 0:
-        gt_1[gt_1 > labels_limit] = labels_limit
-        gt_2[gt_2 > labels_limit] = labels_limit
+    gt_1 = _merge_rare_labels(gt_1, labels_limit)
+    gt_2 = _merge_rare_labels(gt_2, labels_limit)
 
     thresholds = [t / 100 for t in range(0, 101, 5)]
 
     accuracies = []
     dataset_kept = []
-
-    if labels_limit > 0 and probs[0].shape[1] > labels_limit + 1:
-        prob_limit = probs[0][:, : labels_limit + 1]
-        prob_limit[:, labels_limit] = probs[0][:, labels_limit:].sum(1)
-        probs[0] = prob_limit
-
-    if labels_limit > 0 and probs[1].shape[1] > labels_limit + 1:
-        prob_limit = probs[1][:, : labels_limit + 1]
-        prob_limit[:, labels_limit] = probs[1][:, labels_limit:].sum(1)
-        probs[1] = prob_limit
 
     max_prob_1 = np.max(probs[0], axis=1)
     predictions_1 = np.argmax(probs[0], axis=1)
