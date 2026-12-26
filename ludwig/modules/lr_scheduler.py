@@ -376,8 +376,8 @@ def inverse_sqrt_decay(current_step: int, num_training_steps: int, num_warmup_st
 def polynomial_decay(current_step: int, num_training_steps: int, num_warmup_steps: int, config: LRSchedulerConfig):
     """Polynomial decay with configurable power and end LR.
 
-    lr = (base_lr - end_lr) * (1 - progress)^power + end_lr where progress = (step -
-    warmup_steps) / (total_steps - warmup_steps).
+    lr = (base_lr - end_lr) * (1 - progress)^power + end_lr where progress = step /
+    (total_steps - warmup_steps) and the steps count from the end of the warmup.
 
     With power=1.0 this is equivalent to linear decay. Higher powers give more concave
     curves that stay high for longer and drop sharply near the end.
@@ -392,7 +392,8 @@ def polynomial_decay(current_step: int, num_training_steps: int, num_warmup_step
     if num_training_steps <= num_warmup_steps:
         return 1.0
 
-    progress = float(current_step - num_warmup_steps) / float(max(1, num_training_steps - num_warmup_steps))
+    # Steps count from the end of the warmup, as in `linear_decay`.
+    progress = float(current_step) / float(max(1, num_training_steps - num_warmup_steps))
     progress = min(progress, 1.0)
 
     # Compute the scale factor as a fraction of the base LR (base LR = 1.0 in LambdaLR).
