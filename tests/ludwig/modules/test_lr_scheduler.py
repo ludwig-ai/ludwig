@@ -2,6 +2,7 @@ import math
 import sys
 
 import numpy as np
+import pytest
 from torch.optim import SGD
 
 from ludwig.features.number_feature import NumberInputFeature, NumberOutputFeature
@@ -215,6 +216,25 @@ def test_lr_scheduler_cosine_decay_increasing_period():
 
     # 1000, 3000, 6000, 12000, 24000 (but we stop at 20000)
     assert num_restarts == 4, f"num_restarts: {num_restarts}"
+
+
+@pytest.mark.parametrize("decay", ["linear", "polynomial"])
+def test_lr_scheduler_decay_after_warmup(decay: str):
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    base_lr = 1.0
+    config = LRSchedulerConfig(warmup_fraction=0.4, decay=decay)
+    optimizer = SGD(module.parameters(), lr=base_lr)
+    scheduler = LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=10, total_steps=10)
+
+    lrs = []
+    for _ in range(10):
+        lrs.append(optimizer.param_groups[0]["lr"])
+        scheduler.step()
+    lrs.append(optimizer.param_groups[0]["lr"])
+
+    # 4 warmup steps, then a straight line from the base learning rate to 0 in the 6 steps which are left. This is what
+    # polynomial decay does too with the default power of 1.
+    assert lrs == pytest.approx([0, 1 / 4, 2 / 4, 3 / 4, 1, 5 / 6, 4 / 6, 3 / 6, 2 / 6, 1 / 6, 0])
 
 
 def test_lr_scheduler_save_load():
