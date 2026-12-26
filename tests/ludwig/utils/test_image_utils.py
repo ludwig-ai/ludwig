@@ -103,6 +103,19 @@ def test_pad(pad_fn: Callable, img: torch.Tensor, size: int, padded_img: torch.T
     assert torch.equal(output_img, padded_img)
 
 
+@pytest.mark.parametrize("pad_fn", [pad, crop_or_pad, torch.jit.script(pad), torch.jit.script(crop_or_pad)])
+def test_pad_non_square(pad_fn: Callable):
+    img = torch.tensor([[[1, 2, 3, 4], [5, 6, 7, 8]]])
+
+    # Only the height is padded, by repeating the first and the last row.
+    expected_img = torch.tensor([[[1, 2, 3, 4], [1, 2, 3, 4], [5, 6, 7, 8], [5, 6, 7, 8]]])
+    assert torch.equal(pad_fn(img, 4), expected_img)
+
+    # Only the width is padded, and the extra column goes to the right.
+    expected_img = torch.tensor([[[1, 1, 2, 3, 4, 4, 4], [5, 5, 6, 7, 8, 8, 8]]])
+    assert torch.equal(pad_fn(img, (2, 7)), expected_img)
+
+
 @pytest.mark.parametrize("crop_fn", [crop, torch.jit.script(crop)])
 @pytest.mark.parametrize(
     "img,size,cropped_img",
