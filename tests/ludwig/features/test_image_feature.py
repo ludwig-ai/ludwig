@@ -40,21 +40,13 @@ def image_config():
             "type": "stacked_cnn",
             "conv_layers": None,
             "num_conv_layers": None,
-            "filter_size": 3,
-            "num_filters": 256,
-            "strides": (1, 1),
             "padding": "valid",
-            "dilation_rate": (1, 1),
             "conv_use_bias": True,
-            "conv_weights_initializer": "xavier_uniform",
-            "conv_bias_initializer": "zeros",
             "conv_norm": None,
             "conv_norm_params": None,
             "conv_activation": "relu",
             "conv_dropout": 0,
             "pool_function": "max",
-            "pool_size": (2, 2),
-            "pool_strides": None,
             "fc_layers": None,
             "num_fc_layers": 1,
             "output_size": 16,
@@ -70,7 +62,6 @@ def image_config():
             "height": 28,
             "width": 28,
             "num_channels": 1,
-            "scaling": "pixel_normalization",
         },
     }
 
@@ -86,7 +77,9 @@ def image_config():
 def test_image_input_feature(image_config: dict, encoder: str, height: int, width: int, num_channels: int) -> None:
     # setup image input feature definition
     image_def = deepcopy(image_config)
-    image_def[ENCODER][TYPE] = encoder
+    if encoder != image_def[ENCODER][TYPE]:
+        # The encoder parameters of the fixture are those of the stacked_cnn encoder.
+        image_def[ENCODER] = {TYPE: encoder}
     image_def[ENCODER]["height"] = height
     image_def[ENCODER]["width"] = width
     image_def[ENCODER]["num_channels"] = num_channels
@@ -203,7 +196,6 @@ def test_image_preproc_module_bad_num_channels():
             "missing_value_strategy": BFILL,
             "in_memory": True,
             "resize_method": "interpolate",
-            "scaling": "pixel_normalization",
             "num_processes": 1,
             "infer_image_num_channels": True,
             "infer_image_dimensions": True,
@@ -232,7 +224,6 @@ def test_image_preproc_module_list_of_tensors(resize_method, num_channels, num_c
             "missing_value_strategy": BFILL,
             "in_memory": True,
             "resize_method": resize_method,
-            "scaling": "pixel_normalization",
             "num_processes": 1,
             "infer_image_num_channels": True,
             "infer_image_dimensions": True,
@@ -262,7 +253,6 @@ def test_image_preproc_module_tensor(resize_method, num_channels, num_channels_e
             "missing_value_strategy": BFILL,
             "in_memory": True,
             "resize_method": resize_method,
-            "scaling": "pixel_normalization",
             "num_processes": 1,
             "infer_image_num_channels": True,
             "infer_image_dimensions": True,

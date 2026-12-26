@@ -118,7 +118,7 @@ def test_supported_features_config():
     ModelConfig.from_dict(
         {
             "input_features": [binary_feature()],
-            "output_features": [text_feature()],
+            "output_features": [text_feature(output_feature=True)],
             "model_type": "ecd",
         }
     )
@@ -432,7 +432,7 @@ def test_check_prompt_requirements():
         "input_features": [
             text_feature(name="input1", column="col1", encoder={"type": "passthrough"}),
         ],
-        "output_features": [text_feature(name="output1")],
+        "output_features": [text_feature(name="output1", output_feature=True)],
         "base_model": "opt-350m",
     }
 

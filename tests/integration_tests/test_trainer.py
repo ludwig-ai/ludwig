@@ -174,7 +174,7 @@ def test_changing_parameters_on_plateau(tmpdir):
             EPOCHS: 2,
             BATCH_SIZE: 128,
             "learning_rate": 1.0,
-            "reduce_learning_rate_on_plateau": 1,
+            "learning_rate_scheduler": {"reduce_on_plateau": 1},
             "increase_batch_size_on_plateau": 1,
         },
     }

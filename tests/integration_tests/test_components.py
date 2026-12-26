@@ -291,7 +291,7 @@ def test_warns_if_the_scores_can_become_useless(tmp_path, anomaly_dataset, caplo
 def test_labeled_anomalies_do_not_make_a_model_look_worse(tmp_path, anomaly_dataset):
     model = LudwigModel(_anomaly_config(), backend="local", logging_level=logging.ERROR)
     model.train(anomaly_dataset, output_directory=str(tmp_path), skip_save_processed_input=True)
-    test_set = anomaly_dataset[anomaly_dataset["split"] == 2].drop(columns="split")
+    test_set = anomaly_dataset[anomaly_dataset["split"] == 2]
     losses = []
     for dataset in (test_set, test_set[test_set["anomaly"] == 0]):
         for batch_size in (7, 100):  # the loss is the same for any batch size

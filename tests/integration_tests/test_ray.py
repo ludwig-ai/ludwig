@@ -674,7 +674,7 @@ def test_ray_image(tmpdir, dataset_type, ray_cluster_2cpu):
         image_feature(
             folder=image_dest_folder,
             preprocessing={"in_memory": True, "height": 12, "width": 12, "num_channels": 3, "num_processes": 5},
-            encoder={"output_size": 16, "num_filters": 8},
+            encoder={"output_size": 16, "out_channels": 8},
         ),
     ]
     output_features = [
@@ -712,7 +712,7 @@ def test_ray_image_with_fill_strategy_edge_cases(tmpdir, settings, ray_cluster_2
                 "num_processes": 5,
                 "missing_value_strategy": missing_value_strategy,
             },
-            encoder={"output_size": 16, "num_filters": 8},
+            encoder={"output_size": 16, "out_channels": 8},
         ),
     ]
     output_features = [
@@ -771,12 +771,12 @@ def test_ray_image_multiple_features(tmpdir, ray_cluster_2cpu):
         image_feature(
             folder=os.path.join(tmpdir, "generated_images_1"),
             preprocessing={"in_memory": True, "height": 12, "width": 12, "num_channels": 3, "num_processes": 5},
-            encoder={"output_size": 16, "num_filters": 8},
+            encoder={"output_size": 16, "out_channels": 8},
         ),
         image_feature(
             folder=os.path.join(tmpdir, "generated_images_2"),
             preprocessing={"in_memory": True, "height": 12, "width": 12, "num_channels": 3, "num_processes": 5},
-            encoder={"output_size": 16, "num_filters": 8},
+            encoder={"output_size": 16, "out_channels": 8},
         ),
     ]
     output_features = [
@@ -879,7 +879,7 @@ def test_ray_image_lazy_modes(tmpdir, mode, ray_cluster_2cpu):
         image_feature(
             folder=image_dest_folder,
             preprocessing={"in_memory": True, "height": 12, "width": 12, "num_channels": 3, "mode": mode},
-            encoder={"type": "stacked_cnn", "output_size": 16, "num_filters": 8},
+            encoder={"type": "stacked_cnn", "output_size": 16, "out_channels": 8},
         )
     ]
     output_features = [binary_feature()]
