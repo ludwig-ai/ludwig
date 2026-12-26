@@ -490,20 +490,28 @@ class LossMetric(MeanMetric):
 
     is_loss = True
 
-    def __init__(self, config: BaseLossConfig, **kwargs):
+    def __init__(self, config: BaseLossConfig | None = None, **kwargs):
         super().__init__()
-        self.loss_function = create_loss(config)
+        # Subclasses that compute the loss themselves, like custom metrics of custom losses, may pass no config.
+        self.loss_function = create_loss(config) if config is not None else None
 
     @property
     def shifts_targets(self) -> bool:
         return getattr(self.loss_function, "shifts_targets", False)
 
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
+        if self.loss_function is None:
+            raise NotImplementedError(
+                f"{type(self).__name__} was created without a loss config, so it has to compute the loss itself in "
+                "get_current_value."
+            )
         loss = self.loss_function(preds, target)
         return _replace_nan_by_inf(loss) if isinstance(self.loss_function, DROCCLoss) else loss
 
     def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
-        return self.loss_function.get_weight(preds, target)
+        # Custom losses that do not tell what they average are means over the examples, like most losses.
+        get_loss_weight = getattr(self.loss_function, "get_weight", None)
+        return get_loss_weight(preds, target) if get_loss_weight is not None else super().get_weight(preds, target)
 
 
 class _TokenMetric(LudwigMetric):
