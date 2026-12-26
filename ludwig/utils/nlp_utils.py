@@ -147,13 +147,13 @@ def load_nlp_pipeline(language="xx"):
             sys.exit(-1)
 
         try:
-            nlp_pipelines[language] = spacy.load(spacy_module_name, disable=["parser", "tagger", "ner"])
+            nlp_pipelines[language] = spacy.load(spacy_module_name, disable=["parser", "ner"])
         except OSError:
             logger.info(" spaCy {} model is missing, downloading it (this will only happen once)")
             from spacy.cli import download
 
             download(spacy_module_name)
-            nlp_pipelines[language] = spacy.load(spacy_module_name, disable=["parser", "tagger", "ner"])
+            nlp_pipelines[language] = spacy.load(spacy_module_name, disable=["parser", "ner"])
 
     return nlp_pipelines[language]
 
@@ -182,7 +182,9 @@ def process_text(
     filter_short_tokens=False,
     filter_stopwords=False,
 ):
-    doc = nlp_pipeline(text)
+    # Lemmas need the whole pipeline, since the lemmatizer works from the part of speech tags of the tagger. The other
+    # attributes come from the tokenizer alone.
+    doc = nlp_pipeline(text) if return_lemma else nlp_pipeline.make_doc(text)
     return [
         token.lemma_ if return_lemma else token.text
         for token in doc

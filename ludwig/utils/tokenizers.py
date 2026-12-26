@@ -188,7 +188,7 @@ class EnglishRemoveStopwordsTokenizer(BaseTokenizer):
 
 class EnglishLemmatizeTokenizer(BaseTokenizer):
     def __call__(self, text):
-        process_text(text, load_nlp_pipeline("en"), return_lemma=True)
+        return process_text(text, load_nlp_pipeline("en"), return_lemma=True)
 
 
 class EnglishLemmatizeFilterTokenizer(BaseTokenizer):

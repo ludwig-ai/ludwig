@@ -2,6 +2,7 @@ import pytest
 
 from ludwig.utils.tokenizers import (
     EnglishLemmatizeFilterTokenizer,
+    EnglishLemmatizeTokenizer,
     NgramTokenizer,
     StringSplitTokenizer,
     tokenizer_registry,
@@ -38,6 +39,11 @@ def test_english_lemmatize_filter_tokenizer():
     tokenizer = EnglishLemmatizeFilterTokenizer()
     tokens = tokenizer(inputs)
     assert len(tokens) > 0
+
+
+def test_english_lemmatize_tokenizer_returns_the_lemmas_of_the_words():
+    """The lemmatizer needs the part of speech tags of the tagger, without them it only lowercases the words."""
+    assert EnglishLemmatizeTokenizer()("The children were running") == ["the", "child", "be", "run"]
 
 
 @pytest.mark.parametrize(
