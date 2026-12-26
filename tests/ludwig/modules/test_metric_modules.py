@@ -768,3 +768,10 @@ def test_metrics_synchronize_with_a_worker_without_examples(metric_name):
     expected_metric = create_metric()
     expected_metric.update(preds, torch.tensor(target))
     assert values[0] == values[1] == pytest.approx(expected_metric.compute().item())
+
+
+@pytest.mark.parametrize("metric_name", sorted(_METRICS_WITH_LIST_STATES))
+def test_metrics_of_no_examples_are_not_a_number(metric_name):
+    """Workers evaluate no examples at all if there are fewer than workers, which have to split them equally."""
+    create_metric, _, _ = _METRICS_WITH_LIST_STATES[metric_name]
+    assert create_metric().compute().isnan()

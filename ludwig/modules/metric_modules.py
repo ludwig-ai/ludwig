@@ -126,6 +126,18 @@ from ludwig.utils.torch_utils import sequence_length_2D
 logger = logging.getLogger(__name__)
 
 
+def concatenate_list_state(state: Tensor | list[Tensor]) -> Tensor:
+    """Returns the values of a list state in one tensor.
+
+    The state is a list of the values of each batch, or a tensor once the workers synchronized it.
+
+    Example:
+        >>> concatenate_list_state([torch.tensor([1, 2]), torch.tensor([3])])
+        tensor([1, 2, 3])
+    """
+    return dim_zero_cat(state) if len(state) else torch.empty(0)
+
+
 class LudwigMetric(Metric, ABC):
     # Whether the metric compares the prediction of each position with the target of the next one by itself.
     shifts_targets = False
@@ -301,6 +313,11 @@ class BinaryAUROCMetric(BinaryAUROC, LudwigMetric):
     def empty_list_state(self, name: str) -> Tensor | None:
         return torch.empty(0, dtype=torch.int8) if name == "target" else None
 
+    def compute(self) -> Tensor:
+        if not len(concatenate_list_state(self.target)):
+            return torch.tensor(float("nan"))
+        return super().compute()
+
 
 @register_metric(ROC_AUC, [CATEGORY, CATEGORY_DISTRIBUTION], MAXIMIZE, PROBABILITIES)
 class CategoryAUROCMetric(MulticlassAUROC, LudwigMetric):
@@ -319,6 +336,11 @@ class CategoryAUROCMetric(MulticlassAUROC, LudwigMetric):
         if name == "preds":
             return torch.empty(0, self.num_classes)
         return torch.empty(0, dtype=torch.long) if name == "target" else None
+
+    def compute(self) -> Tensor:
+        if not len(concatenate_list_state(self.target)):
+            return torch.tensor(float("nan"))
+        return super().compute()
 
 
 @register_metric(SPECIFICITY, [BINARY], MAXIMIZE, PROBABILITIES)

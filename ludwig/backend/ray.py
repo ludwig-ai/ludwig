@@ -461,6 +461,10 @@ def spread_env(use_gpu: bool = False, num_workers: int = 1, **kwargs):
             del os.environ[TRAIN_ENABLE_WORKER_SPREAD_ENV]
 
 
+# The name of the dataset that a trained model is evaluated on.
+EVALUATION_DATASET = "eval"
+
+
 def _build_scaling_config(trainer_kwargs: dict[str, Any]) -> ScalingConfig:
     """Convert legacy trainer kwargs to a Ray ScalingConfig."""
     return ScalingConfig(
@@ -471,11 +475,12 @@ def _build_scaling_config(trainer_kwargs: dict[str, Any]) -> ScalingConfig:
 
 
 class _EvaluationDataConfig(DataConfig):
-    """Splits the training data into equal shards, and the data that is evaluated into shards that keep every row.
+    """Splits the data that a trained model is evaluated on into shards that keep every row.
 
-    Workers that train together need the same number of batches, so Ray drops up to one row per worker of the training
-    data. Metrics have to cover every row, however: a worker whose shard is smaller or empty still takes part in the
-    synchronization of the metrics.
+    Ray drops up to one row per worker to give all workers shards of the same size. Workers that train together need
+    that, also to evaluate during training: a model that is distributed over them runs collective operations in its
+    forward passes, so they have to run the same number of batches. The evaluation of a trained model runs each worker
+    on its own, and only synchronizes the metrics at the end, which also works for a worker without any rows.
     """
 
     def configure(
@@ -486,14 +491,14 @@ class _EvaluationDataConfig(DataConfig):
         worker_node_ids: list | None,
         **kwargs,
     ) -> list[dict[str, ray.data.DataIterator]]:
-        training_datasets = {name: dataset for name, dataset in datasets.items() if name == "train"}
-        shards = super().configure(training_datasets, world_size, worker_handles, worker_node_ids, **kwargs)
-        for name, dataset in datasets.items():
-            if name not in training_datasets:
-                for rank, shard in enumerate(
-                    dataset.streaming_split(world_size, equal=False, locality_hints=worker_node_ids)
-                ):
-                    shards[rank][name] = shard
+        equal_datasets = {name: dataset for name, dataset in datasets.items() if name != EVALUATION_DATASET}
+        shards = super().configure(equal_datasets, world_size, worker_handles, worker_node_ids, **kwargs)
+        if EVALUATION_DATASET in datasets:
+            evaluation_shards = datasets[EVALUATION_DATASET].streaming_split(
+                world_size, equal=False, locality_hints=worker_node_ids
+            )
+            for rank, shard in enumerate(evaluation_shards):
+                shards[rank][EVALUATION_DATASET] = shard
         return shards
 
 
@@ -733,7 +738,7 @@ def eval_fn(
 
     try:
         eval_shard = RayDatasetShard(
-            rt.get_dataset_shard("eval"),
+            rt.get_dataset_shard(EVALUATION_DATASET),
             features,
             training_set_metadata,
         )
@@ -849,7 +854,7 @@ class RayPredictor(BasePredictor):
         # For that we will use Ray Datasets. Therefore, we break this up into two separate steps, and two passes over
         # the dataset. In the future, we can explore ways to combine these into a single step to reduce IO.
         # Collect eval metrics by distributing work across nodes / gpus
-        datasets = {"eval": dataset.to_ray_dataset(shuffle=False)}
+        datasets = {EVALUATION_DATASET: dataset.to_ray_dataset(shuffle=False)}
         predictor_kwargs = {
             **self.predictor_kwargs,
             "collect_predictions": False,

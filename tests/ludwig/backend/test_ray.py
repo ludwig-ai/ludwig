@@ -148,7 +148,7 @@ def test_joining_a_ray_cluster_does_not_export_its_metrics(connect, monkeypatch)
 
 
 def test_evaluation_shards_keep_every_row(ray_cluster_2cpu):
-    """Workers that train need equal shards, but the metrics of the evaluated data have to cover every row."""
+    """Workers that train together need equal shards, but the metrics of a trained model have to cover every row."""
     from concurrent.futures import ThreadPoolExecutor
 
     from ludwig.backend.ray import _EvaluationDataConfig
@@ -163,5 +163,5 @@ def test_evaluation_shards_keep_every_row(ray_cluster_2cpu):
     with ThreadPoolExecutor(max_workers=3) as executor:
         rows = {name: list(executor.map(count_rows, [shard[name] for shard in shards])) for name in datasets}
 
-    assert rows["train"] == [2, 2, 2]
-    assert sum(rows["val"]) == sum(rows["eval"]) == 7
+    assert rows["train"] == rows["val"] == [2, 2, 2]
+    assert sum(rows["eval"]) == 7
