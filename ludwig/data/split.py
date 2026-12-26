@@ -26,6 +26,7 @@ from sklearn.model_selection import train_test_split
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.backend.base import Backend
 from ludwig.constants import BINARY, CATEGORY, DATE, MIN_DATASET_SPLIT_ROWS, SPLIT
+from ludwig.data.split_utils import stratified_split_indices
 from ludwig.error import ConfigValidationError
 from ludwig.schema.split import (
     DateTimeSplitConfig,
@@ -172,7 +173,7 @@ def stratify_split_dataframe(
     """Splits a dataframe into train, validation, and test sets based on the values of a column.
 
     The column must be categorical (including binary). The split is stratified, meaning that the proportion of each
-    category in each split is the same as in the original dataset.
+    category in each split is the same as in the original dataset, as far as its number of rows allows.
     """
 
     frac_train, frac_val, frac_test = probabilities
@@ -193,10 +194,20 @@ def stratify_split_dataframe(
 
         return df_train, df_temp
 
-    df_train, df_temp = _safe_stratify(df, column, 1.0 - frac_train)
+    try:
+        df_train, df_temp = _safe_stratify(df, column, 1.0 - frac_train)
 
-    relative_frac_test = frac_test / (frac_val + frac_test)
-    df_val, df_test = _safe_stratify(df_temp, column, relative_frac_test)
+        relative_frac_test = frac_test / (frac_val + frac_test)
+        df_val, df_test = _safe_stratify(df_temp, column, relative_frac_test)
+    except ValueError as error:
+        # scikit-learn refuses empty splits, and splits with fewer rows than there are categories. What it can split
+        # stays as it is, because otherwise models that are already trained would be tested on their training rows.
+        logger.info(
+            f"Splitting the rows by {column!r} without scikit-learn, which refused probabilities {probabilities} for "
+            f"{len(df)} rows: {error}"
+        )
+        splits = stratified_split_indices(df[column].factorize()[0], probabilities, random_seed)
+        df_train, df_val, df_test = df[splits == 0], df[splits == 1], df[splits == 2]
 
     return df_train, df_val, df_test
 
