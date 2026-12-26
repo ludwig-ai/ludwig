@@ -12,8 +12,8 @@ from dataclasses import dataclass
 
 import torch
 from PIL import Image
-from torchvision.io import decode_image
 
+from ludwig.utils.image_utils import decode_image_bytes
 from ludwig.utils.serving_limits import RequestTooLarge
 
 logger = logging.getLogger(__name__)
@@ -114,8 +114,8 @@ def check_image_upload(image_bytes: bytearray, budget: MediaBudget) -> MediaCost
     budget.spend(cost)
 
     try:
-        image = decode_image(torch.frombuffer(image_bytes, dtype=torch.uint8))
-    except RuntimeError as exc:
+        image = decode_image_bytes(torch.frombuffer(image_bytes, dtype=torch.uint8))
+    except (RuntimeError, ValueError) as exc:  # TorchCodec raises ValueError for formats it does not decode
         raise InvalidMedia("Upload a supported image file.") from exc
     if image.shape[-2] * image.shape[-1] > cost.pixels:  # the two decoders disagree about the size
         raise InvalidMedia("Upload a supported image file.")

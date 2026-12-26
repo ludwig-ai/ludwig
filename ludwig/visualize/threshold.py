@@ -42,6 +42,16 @@ from ludwig.visualize._utils import (
 logger = logging.getLogger(__name__)
 
 
+def _share_of_right_predictions(is_right: np.ndarray) -> float:
+    """Returns the share of the predictions that are right, NaN if a threshold keeps none of them.
+
+    Example:
+        >>> _share_of_right_predictions(np.array([True, False, True, True]))
+        0.75
+    """
+    return float(is_right.mean()) if len(is_right) else float("nan")
+
+
 @DeveloperAPI
 def confidence_thresholding_cli(
     probabilities: "str | list[str]",
@@ -150,7 +160,7 @@ def confidence_thresholding(
             filtered_indices = max_prob >= threshold
             filtered_gt = ground_truth[filtered_indices]
             filtered_predictions = predictions[filtered_indices]
-            accuracy = (filtered_gt == filtered_predictions).sum() / len(filtered_gt)
+            accuracy = _share_of_right_predictions(filtered_gt == filtered_predictions)
 
             accuracies_alg.append(accuracy)
             dataset_kept_alg.append(len(filtered_gt) / len(ground_truth))
@@ -279,7 +289,7 @@ def confidence_thresholding_data_vs_acc(
             filtered_indices = max_prob >= threshold
             filtered_gt = ground_truth[filtered_indices]
             filtered_predictions = predictions[filtered_indices]
-            accuracy = (filtered_gt == filtered_predictions).sum() / len(filtered_gt)
+            accuracy = _share_of_right_predictions(filtered_gt == filtered_predictions)
 
             accuracies_alg.append(accuracy)
             dataset_kept_alg.append(len(filtered_gt) / len(ground_truth))
@@ -428,7 +438,7 @@ def confidence_thresholding_data_vs_acc_subset(
             filtered_indices = max_prob >= threshold
             filtered_gt = gt_subset[filtered_indices]
             filtered_predictions = predictions[filtered_indices]
-            accuracy = (filtered_gt == filtered_predictions).sum() / len(filtered_gt)
+            accuracy = _share_of_right_predictions(filtered_gt == filtered_predictions)
 
             accuracies_alg.append(accuracy)
             dataset_kept_alg.append(len(filtered_gt) / len(ground_truth))
@@ -586,7 +596,7 @@ def confidence_thresholding_data_vs_acc_subset_per_class(
                 filtered_indices = max_prob >= threshold
                 filtered_gt = gt_subset[filtered_indices]
                 filtered_predictions = predictions[filtered_indices]
-                accuracy = (filtered_gt == filtered_predictions).sum() / len(filtered_gt) if len(filtered_gt) > 0 else 0
+                accuracy = _share_of_right_predictions(filtered_gt == filtered_predictions)
 
                 accuracies_alg.append(accuracy)
                 dataset_kept_alg.append(len(filtered_gt) / len(ground_truth))
@@ -754,9 +764,9 @@ def confidence_thresholding_2thresholds_2d(
             filtered_predictions_2 = predictions_2[filtered_indices]
 
             coverage = len(filtered_gt_1) / len(gt_1)
-            accuracy = (
+            accuracy = _share_of_right_predictions(
                 np.logical_and(filtered_gt_1 == filtered_predictions_1, filtered_gt_2 == filtered_predictions_2)
-            ).sum() / len(filtered_gt_1)
+            )
 
             curr_accuracies.append(accuracy)
             curr_dataset_kept.append(coverage)
@@ -965,9 +975,9 @@ def confidence_thresholding_2thresholds_3d(
             filtered_gt_2 = gt_2[filtered_indices]
             filtered_predictions_2 = predictions_2[filtered_indices]
 
-            accuracy = (
+            accuracy = _share_of_right_predictions(
                 np.logical_and(filtered_gt_1 == filtered_predictions_1, filtered_gt_2 == filtered_predictions_2)
-            ).sum() / len(filtered_gt_1)
+            )
 
             curr_accuracies.append(accuracy)
             curr_dataset_kept.append(len(filtered_gt_1) / len(gt_1))

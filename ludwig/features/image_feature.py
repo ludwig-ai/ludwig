@@ -100,6 +100,7 @@ from ludwig.utils.image_utils import (
     torchvision_model_registry,
 )
 from ludwig.utils.misc_utils import set_default_value
+from ludwig.utils.torch_utils import copy_to_tensor
 from ludwig.utils.types import PreprocessingInput, Series
 
 # constants used for Ludwig image preprocessing
@@ -640,7 +641,7 @@ class ImageFeatureMixin(FeaturePreprocessingMixin):
         elif isinstance(img_entry, str):
             img = read_image_from_path(img_entry, num_channels)
         elif isinstance(img_entry, np.ndarray):
-            img = torch.from_numpy(np.array(img_entry, copy=True)).permute(2, 0, 1)
+            img = copy_to_tensor(img_entry, "cpu").permute(2, 0, 1)
         else:
             img = img_entry
 
@@ -948,7 +949,7 @@ class ImageFeatureMixin(FeaturePreprocessingMixin):
             if isinstance(image, torch.Tensor):
                 sample.append(image)
             elif isinstance(image, np.ndarray):
-                sample.append(torch.from_numpy(image).permute(2, 0, 1))
+                sample.append(copy_to_tensor(image, "cpu").permute(2, 0, 1))
             else:
                 failed_entries.append(image_entry)
         if len(sample) == 0:

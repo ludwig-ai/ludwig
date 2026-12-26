@@ -68,6 +68,14 @@ class Conv1DLayer(LudwigModule):
         else:
             self.pool_padding = 0
 
+        # torch pads the input of a "same" convolution whose kernel spans an even number of steps in a copy, with a
+        # warning about it, so that padding is done here, the way torch does it: the extra step goes to the right.
+        self.same_padding = None
+        if padding == "same" and dilation * (kernel_size - 1) % 2 == 1:
+            total_padding = dilation * (kernel_size - 1)
+            self.same_padding = (total_padding // 2, total_padding - total_padding // 2)
+            padding = 0
+
         self.layers = nn.ModuleList()
 
         self.layers.append(
@@ -114,6 +122,8 @@ class Conv1DLayer(LudwigModule):
 
         # put in torch compatible form [batch_size, in_channels, seq_size]
         hidden = hidden.transpose(1, 2)
+        if self.same_padding is not None:
+            hidden = nn.functional.pad(hidden, self.same_padding)
 
         for layer in self.layers:
             hidden = layer(hidden)

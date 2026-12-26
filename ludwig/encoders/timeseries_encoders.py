@@ -67,7 +67,8 @@ class PatchTSTEncoder(Encoder):
             batch_first=True,
             norm_first=True,
         )
-        self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
+        # Nested tensors only speed up post-norm layers, so torch would turn them off with a warning.
+        self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, output_size)
 

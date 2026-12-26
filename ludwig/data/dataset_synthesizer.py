@@ -56,6 +56,7 @@ from ludwig.globals import LUDWIG_VERSION
 from ludwig.types import ModelConfigDict
 from ludwig.utils.data_utils import parse_yaml, save_csv
 from ludwig.utils.h3_util import components_to_h3
+from ludwig.utils.image_utils import write_png
 from ludwig.utils.misc_utils import get_from_registry
 from ludwig.utils.print_utils import print_ludwig
 
@@ -370,16 +371,6 @@ def generate_image(feature, outdir: str, save_as_numpy: bool = False) -> str:
     Returns the path to the directory of saved files.
     """
     save_as_numpy = feature.get("save_as_numpy", save_as_numpy)
-
-    try:
-        from torchvision.io import write_png
-    except ImportError:
-        logger.error(
-            " torchvision is not installed. "
-            "In order to install all image feature dependencies run "
-            "pip install ludwig[image]"
-        )
-        sys.exit(-1)
 
     # Read num_channels, width, height
     destination_folder = feature.get("destination_folder", outdir)

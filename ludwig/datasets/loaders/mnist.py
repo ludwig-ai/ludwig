@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import logging
 import os
 import struct
 from multiprocessing.pool import ThreadPool
@@ -24,24 +23,13 @@ import torch
 from ludwig.datasets.dataset_config import DatasetConfig
 from ludwig.datasets.loaders.dataset_loader import DatasetLoader
 from ludwig.utils.fs_utils import makedirs
+from ludwig.utils.image_utils import write_png
 
-logger = logging.getLogger(__name__)
 NUM_LABELS = 10
 
 
 class MNISTLoader(DatasetLoader):
     def __init__(self, config: DatasetConfig, cache_dir: str | None = None):
-        try:
-            from torchvision.io import write_png
-
-            self.write_png = write_png
-        except ImportError:
-            logger.error(
-                "torchvision is not installed. "
-                "In order to install all image feature dependencies run "
-                "pip install ludwig[image]"
-            )
-            raise
         super().__init__(config, cache_dir)
 
     def transform_files(self, file_paths: list[str]) -> list[str]:
@@ -97,7 +85,7 @@ class MNISTLoader(DatasetLoader):
             i, label = t
             output_filename = os.path.join(output_dirs[label], str(i) + ".png")
             torch_image = torch.from_numpy(images[i].copy()).view(1, 28, 28)
-            self.write_png(torch_image, output_filename)
+            write_png(torch_image, output_filename)
 
         # write out image data
         tasks = list(enumerate(labels))

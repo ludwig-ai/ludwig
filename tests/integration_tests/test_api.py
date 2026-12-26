@@ -15,8 +15,11 @@
 import json
 import os
 import shutil
+import warnings
 from unittest import mock
 
+import numpy as np
+import pandas as pd
 import pytest
 import torch
 import yaml
@@ -704,6 +707,12 @@ def test_saved_weights_in_checkpoint(tmpdir):
     input_features = [
         text_feature(),
         image_feature(image_dest_folder),
+        # Encoders that can load pretrained weights take the flag, so that loading the model does not download them.
+        image_feature(
+            image_dest_folder,
+            encoder={"type": "resnet", "model_variant": 18, "use_pretrained": False},
+            preprocessing={"height": 32, "width": 32},
+        ),
     ]
     output_features = [category_feature(name="class", output_feature=True)]
 
@@ -724,12 +733,11 @@ def test_saved_weights_in_checkpoint(tmpdir):
     config_save_path = os.path.join(output_dir, MODEL_FILE_NAME, MODEL_HYPERPARAMETERS_FILE_NAME)
     with open(config_save_path) as f:
         saved_config = json.load(f)
-    saved_input_features = saved_config["input_features"]
-    for saved_input_feature in saved_input_features:
-        assert "encoder" in saved_input_feature
-        input_feature_encoder = saved_input_feature["encoder"]
-        assert "saved_weights_in_checkpoint" in input_feature_encoder
-        assert input_feature_encoder["saved_weights_in_checkpoint"]
+    saved_encoders = {feature["encoder"]["type"]: feature["encoder"] for feature in saved_config["input_features"]}
+    assert saved_encoders["resnet"]["saved_weights_in_checkpoint"] is True
+    # The other encoders do not take the flag, so it is not saved with them.
+    assert "saved_weights_in_checkpoint" not in saved_encoders["parallel_cnn"]
+    assert "saved_weights_in_checkpoint" not in saved_encoders["stacked_cnn"]
 
 
 def test_constant_metadata(tmpdir):
@@ -805,3 +813,36 @@ def test_llm_template_too_long(tmpdir, input_max_sequence_length, global_max_seq
             model.preprocess(dataset=data_csv1, output_directory=tmpdir)
     else:
         model.preprocess(dataset=data_csv1, output_directory=tmpdir)
+
+
+def test_saved_config_loads_without_unknown_parameters(tmpdir):
+    """Parameters that Ludwig sets from the data, like the vocabulary size, are only set on the encoders that take
+    them, so the config saved with a model is valid when it is loaded again."""
+    rng = np.random.default_rng(0)
+    dataset = pd.DataFrame(
+        {
+            "text": [" ".join(rng.choice(["alpha", "beta", "gamma"], 4)) for _ in range(24)],
+            "timeseries": [" ".join(map(str, rng.normal(size=5).round(3))) for _ in range(24)],
+            "category": rng.choice(["a", "b"], 24),
+            "number": rng.normal(size=24),
+        }
+    )
+    config = {
+        "input_features": [
+            {"name": "text", "type": "text", "encoder": {"type": "parallel_cnn"}},
+            {"name": "timeseries", "type": "timeseries"},
+            {"name": "category", "type": "category"},
+        ],
+        "output_features": [{"name": "number", "type": "number", "loss": {"type": "huber"}}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = LudwigModel(config)
+        model.train(dataset, output_directory=str(tmpdir), skip_save_processed_input=True)
+        model_dir = os.path.join(str(tmpdir), "saved_model")
+        model.save(model_dir)
+        LudwigModel.load(model_dir).predict(dataset)
+
+    unknown_parameters = [str(w.message) for w in caught if "is not a valid parameter" in str(w.message)]
+    assert unknown_parameters == []

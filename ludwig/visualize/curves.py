@@ -440,7 +440,9 @@ def calibration_1_vs_all(
             gt_class = (ground_truth == class_idx).astype(int)
             prob_class = prob[:, class_idx]
 
-            curr_fraction_positives, curr_mean_predicted_vals = calibration_curve(gt_class, prob_class, n_bins=21)
+            curr_fraction_positives, curr_mean_predicted_vals = calibration_curve(
+                gt_class, prob_class, n_bins=21, strategy="uniform"
+            )
 
             if len(curr_fraction_positives) < 2:
                 curr_fraction_positives = np.concatenate((np.array([0.0]), curr_fraction_positives))
@@ -594,7 +596,9 @@ def calibration_multiclass(
     for prob in probs:
         # flatten probabilities to be compared to flatten ground truth
         prob_flat = prob.flatten()
-        curr_fraction_positives, curr_mean_predicted_vals = calibration_curve(gt_one_hot_flat, prob_flat, n_bins=21)
+        curr_fraction_positives, curr_mean_predicted_vals = calibration_curve(
+            gt_one_hot_flat, prob_flat, n_bins=21, strategy="uniform"
+        )
         fraction_positives.append(curr_fraction_positives)
         mean_predicted_vals.append(curr_mean_predicted_vals)
         brier_scores.append(brier_score_loss(gt_one_hot_flat, prob_flat, pos_label=1))

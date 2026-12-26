@@ -5053,6 +5053,14 @@ RoBERTa:
             - Default value used in pre-trained HF encoder.
         expected_impact: 1
         ui_display_name: null
+    max_position_embeddings:
+        default_value_reasoning: Taken from huggingface.
+        description_implications:
+            The size of the position embeddings table. This typically coincides with the
+            maximum sequence length this model might ever be used with.
+        expected_impact: 1
+        suggested_values: 514
+        ui_display_name: Max Position Embeddings
     max_sequence_length:
         default_value_reasoning:
             Sets the maximum sequence length of the expected
@@ -5089,6 +5097,9 @@ RoBERTa:
     trainable:
         expected_impact: 3
         ui_display_name: null
+    type_vocab_size:
+        ui_display_name: null
+        expected_impact: 1
     use_pretrained:
         default_value_reasoning:
             By default, the model is initialized as a pretrained

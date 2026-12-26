@@ -247,6 +247,21 @@ class TVEfficientNetEncoder(TVBaseEncoder):
         return TVEfficientNetEncoderConfig
 
 
+def _keep_initialization_of_untrained_weights(kwargs: dict) -> dict:
+    """Returns the encoder arguments that keep the initialization torchvision gives the untrained weights of a model.
+
+    GoogLeNet and Inception v3 warn that the default initialization of untrained weights will change, unless it is
+    chosen. Pretrained weights replace the initial ones, so torchvision refuses the choice for them.
+
+    Example:
+        >>> _keep_initialization_of_untrained_weights({"use_pretrained": False})
+        {'use_pretrained': False, 'init_weights': True}
+    """
+    if not kwargs.get("use_pretrained", True) or kwargs.get("saved_weights_in_checkpoint", False):
+        return {**kwargs, "init_weights": True}
+    return kwargs
+
+
 @DeveloperAPI
 @register_torchvision_model_variants([TVModelVariant("base", tvm.googlenet, tvm.GoogLeNet_Weights)])
 @register_encoder("googlenet", IMAGE)
@@ -255,7 +270,7 @@ class TVGoogLeNetEncoder(TVBaseEncoder):
     _softmax_removal: str = "fc"
 
     def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+        super().__init__(**_keep_initialization_of_untrained_weights(kwargs))
         # Eliminate auxiliary network to resolve issues when loading a saved model
         # that does not contain the auxiliary network
         if self.model.aux_logits:
@@ -276,7 +291,7 @@ class TVInceptionV3Encoder(TVBaseEncoder):
     _softmax_removal: str = "fc"
 
     def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+        super().__init__(**_keep_initialization_of_untrained_weights(kwargs))
         # Eliminate auxiliary network to resolve issues when loading a saved model
         # that does not contain the auxiliary network
         if self.model.aux_logits:

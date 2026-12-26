@@ -14,7 +14,7 @@ from ludwig.types import FeatureConfigDict, TrainingSetMetadataDict
 from ludwig.utils.batch_size_tuner import BatchSizeEvaluator
 from ludwig.utils.dataframe_utils import from_numpy_dataset
 from ludwig.utils.misc_utils import get_from_registry
-from ludwig.utils.torch_utils import get_torch_device, LudwigModule
+from ludwig.utils.torch_utils import copy_to_tensor, get_torch_device, LudwigModule
 
 
 @DeveloperAPI
@@ -37,7 +37,7 @@ class Embedder(LudwigModule):
             # When running prediction or eval, we need the preprocessing to use the original pretrained
             # weights, which requires unsetting this field. In the future, we could avoid this by plumbing
             # through the saved weights and loading them dynamically after building the model.
-            feature_obj.encoder.saved_weights_in_checkpoint = False
+            feature_obj.encoder.set_declared_parameters(saved_weights_in_checkpoint=False)
 
             input_feature_configs.append(feature_obj)
 
@@ -101,7 +101,7 @@ def create_embed_transform_fn(
             batch = _prepare_batch(df, features_to_encode, metadata)
             name_to_proc = {i_feat.feature_name: i_feat.proc_column for i_feat in self.embedder.input_features.values()}
             inputs = {
-                i_feat.feature_name: torch.from_numpy(np.array(batch[i_feat.proc_column], copy=True)).to(self.device)
+                i_feat.feature_name: copy_to_tensor(batch[i_feat.proc_column], self.device)
                 for i_feat in self.embedder.input_features.values()
             }
             with torch.no_grad():

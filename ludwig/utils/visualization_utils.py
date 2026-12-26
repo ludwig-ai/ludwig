@@ -65,6 +65,30 @@ def visualize_callbacks(callbacks, fig):
         callback.on_visualize_figure(fig)
 
 
+def save_or_show_figure(filename: str | None, callbacks=None, figure=None, **savefig_kwargs) -> None:
+    """Saves the figure to the file and closes it, or shows it, after giving it to the callbacks.
+
+    pyplot keeps every figure until it is closed, so a figure that is saved is closed.
+
+    Args:
+        filename: The file to save the figure to, or None to show it.
+        callbacks: The callbacks to give the figure to.
+        figure: The figure, None for the current one.
+        savefig_kwargs: The arguments of `Figure.savefig`.
+
+    Example:
+        >>> _ = plt.plot([1, 2])
+        >>> save_or_show_figure("plot.png")
+    """
+    figure = figure if figure is not None else plt.gcf()
+    visualize_callbacks(callbacks, figure)
+    if filename:
+        figure.savefig(filename, **savefig_kwargs)
+        plt.close(figure)
+    else:
+        plt.show()
+
+
 def learning_curves_plot(
     train_values,
     vali_values,
@@ -115,11 +139,7 @@ def learning_curves_plot(
 
     ax.legend()
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def compare_classifiers_plot(
@@ -194,11 +214,7 @@ def compare_classifiers_plot(
 
     ax.legend(loc="center left", bbox_to_anchor=(1, 0.5))
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def compare_classifiers_line_plot(
@@ -245,11 +261,7 @@ def compare_classifiers_line_plot(
 
     ax.legend(loc="center left", bbox_to_anchor=(1, 0.5))
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def compare_classifiers_multiclass_multimetric_plot(
@@ -288,11 +300,7 @@ def compare_classifiers_multiclass_multimetric_plot(
 
     ax.legend(loc="center left", bbox_to_anchor=(1, 0.5))
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def radar_chart(
@@ -380,11 +388,7 @@ def radar_chart(
 
     ax.legend(frameon=True, loc="upper left")
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def pie(ax, values, **kwargs):
@@ -488,11 +492,7 @@ def donut(
         ax.legend(wedges, labels, frameon=True, loc=1, bbox_to_anchor=(1.30, 1.00))
     else:
         ax.legend(wedges, labels, frameon=True, loc=1, bbox_to_anchor=(1.50, 1.00))
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename, bbox_inches="tight")
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks, bbox_inches="tight")
 
 
 def confidence_filtering_plot(
@@ -553,11 +553,7 @@ def confidence_filtering_plot(
 
     ax1.legend(frameon=True, loc=3)
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def confidence_filtering_data_vs_acc_plot(
@@ -620,11 +616,7 @@ def confidence_filtering_data_vs_acc_plot(
 
     ax.legend(frameon=True, loc=3)
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def confidence_filtering_data_vs_acc_multiline_plot(
@@ -674,11 +666,7 @@ def confidence_filtering_data_vs_acc_multiline_plot(
     legend_elements = [Line2D([0], [0], linewidth=1.0, color=colors[0])]
     ax.legend(legend_elements, models_names)
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def confidence_filtering_3d_plot(
@@ -802,11 +790,7 @@ def confidence_filtering_3d_plot(
     ax.legend(frameon=True, loc=3, handles=[handle_1, handle_2])
 
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def threshold_vs_metric_plot(
@@ -850,11 +834,7 @@ def threshold_vs_metric_plot(
 
     ax1.legend(frameon=True)
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def roc_curves(
@@ -899,11 +879,7 @@ def roc_curves(
 
     ax.legend(frameon=True)
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def precision_recall_curves_plot(
@@ -950,11 +926,7 @@ def precision_recall_curves_plot(
 
     ax.legend(frameon=True)
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def calibration_plot(
@@ -987,7 +959,8 @@ def calibration_plot(
         # sns.tsplot(mean_predicted_values[i], fraction_positives[i], ax=ax1, color=colors[i])
 
         assert len(mean_predicted_values[i]) == len(fraction_positives[i])
-        order = min(3, len(mean_predicted_values[i]) - 1)
+        # A polynomial needs more distinct points than its degree to be defined.
+        order = min(3, len(np.unique(mean_predicted_values[i])) - 1)
 
         sns.regplot(
             x=mean_predicted_values[i],
@@ -1014,11 +987,7 @@ def calibration_plot(
         plt.title("Calibration (reliability curve)")
 
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def brier_plot(
@@ -1078,11 +1047,7 @@ def brier_plot(
 
     ax.legend()
     fig.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def predictions_distribution_plot(
@@ -1118,14 +1083,11 @@ def predictions_distribution_plot(
     plt.xlim([0, 1])
     plt.xticks(np.linspace(0.0, 1.0, num=21))
     plt.ylabel("Count")
-    plt.legend(loc="upper center", ncol=2)
+    if algorithm_names is not None:
+        plt.legend(loc="upper center", ncol=2)
 
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def confusion_matrix_plot(
@@ -1168,10 +1130,8 @@ def confusion_matrix_plot(
             wrap=True,
         )
 
-    ax.xaxis.set_major_locator(ticker.MultipleLocator(1))
-    ax.yaxis.set_major_locator(ticker.MultipleLocator(1))
-    ax.set_xticklabels([""] + labels, rotation=45, ha="left")
-    ax.set_yticklabels([""] + labels, rotation=45, ha="right")
+    ax.set_xticks(np.arange(len(labels)), labels=labels, rotation=45, ha="left")
+    ax.set_yticks(np.arange(len(labels)), labels=labels, rotation=45, ha="right")
     ax.grid(False)
     ax.tick_params(axis="both", which="both", length=0)
     # https://stackoverflow.com/a/26720422/10102370 works nicely for square plots
@@ -1180,11 +1140,7 @@ def confusion_matrix_plot(
     ax.set_ylabel(f"Actual {output_feature_name}")
 
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename, bbox_inches="tight")
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks, bbox_inches="tight")
 
 
 def double_axis_line_plot(
@@ -1213,8 +1169,7 @@ def double_axis_line_plot(
     ax1.set_xlabel(f"class (sorted by {y1_name})")
     ax1.set_xlim(0, len(y1_sorted) - 1)
     if labels is not None:
-        ax1.set_xticklabels(labels, rotation=45, ha="right")
-        ax1.set_xticks(np.arange(len(labels)))
+        ax1.set_xticks(np.arange(len(labels)), labels=labels, rotation=45, ha="right")
 
     ax1.set_ylabel(y1_name, color=colors[1])
     ax1.tick_params("y", colors=colors[1])
@@ -1228,12 +1183,7 @@ def double_axis_line_plot(
     ax1.plot(y1_sorted, label=y1_name, color=colors[1], linewidth=4)
     ax2.plot(y2, label=y2_name, color=colors[0], linewidth=3)
 
-    fig.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def plot_matrix(
@@ -1244,11 +1194,7 @@ def plot_matrix(
 ):
     plt.figure()
     plt.matshow(matrix, cmap=cmap)
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def plot_distributions(
@@ -1286,11 +1232,7 @@ def plot_distributions(
 
     ax1.legend(frameon=True)
     fig.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def plot_distributions_difference(
@@ -1321,11 +1263,7 @@ def plot_distributions_difference(
     ax1.plot(distribution, color=colors[0])
 
     fig.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def bar_plot(
@@ -1388,11 +1326,7 @@ def bar_plot(
         txt.set_path_effects([PathEffects.withStroke(linewidth=3, foreground="black")])
 
     plt.tight_layout()
-    visualize_callbacks(callbacks, plt.gcf())
-    if filename:
-        plt.savefig(filename)
-    else:
-        plt.show()
+    save_or_show_figure(filename, callbacks)
 
 
 def hyperopt_report(hyperparameters, hyperopt_results_df, metric, filename_template, float_precision=3):
@@ -1465,10 +1399,7 @@ def hyperopt_int_plot(hyperopt_results_df, hp_name, metric, title, filename, log
     seaborn_figure.xaxis.set_major_formatter(ticker.ScalarFormatter())
     seaborn_figure.xaxis.set_minor_formatter(ticker.NullFormatter())
     seaborn_figure.figure.tight_layout()
-    if filename:
-        seaborn_figure.figure.savefig(filename)
-    else:
-        seaborn_figure.figure.show()
+    save_or_show_figure(filename, figure=seaborn_figure.figure)
 
 
 def hyperopt_float_plot(hyperopt_results_df, hp_name, metric, title, filename, log_scale_x=False, log_scale_y=True):
@@ -1482,10 +1413,7 @@ def hyperopt_float_plot(hyperopt_results_df, hp_name, metric, title, filename, l
     if log_scale_y:
         seaborn_figure.set(yscale="log")
     seaborn_figure.figure.tight_layout()
-    if filename:
-        seaborn_figure.figure.savefig(filename)
-    else:
-        seaborn_figure.figure.show()
+    save_or_show_figure(filename, figure=seaborn_figure.figure)
 
 
 def hyperopt_category_plot(hyperopt_results_df, hp_name, metric, title, filename, log_scale=True):

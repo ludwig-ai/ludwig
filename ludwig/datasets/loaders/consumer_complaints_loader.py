@@ -22,7 +22,8 @@ class ConsumerComplaintsLoader(DatasetLoader):
     def load_file_to_dataframe(self, file_path: str) -> pd.DataFrame:
         """Loads a file into a dataframe."""
 
-        consumer_complaints_df = pd.read_csv(file_path)
+        # The text columns are empty in many rows, so their type is only known from the whole file.
+        consumer_complaints_df = pd.read_csv(file_path, low_memory=False)
         consumer_complaints_df = preprocess_df(consumer_complaints_df)
 
         return consumer_complaints_df

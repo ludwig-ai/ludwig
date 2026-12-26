@@ -24,7 +24,7 @@ from ludwig.utils.dataframe_utils import from_numpy_dataset
 from ludwig.utils.print_utils import repr_ordered_dict
 from ludwig.utils.registry import Registry
 from ludwig.utils.strings_utils import make_safe_filename
-from ludwig.utils.torch_utils import get_torch_device
+from ludwig.utils.torch_utils import copy_to_tensor, get_torch_device
 
 EXCLUDE_PRED_SET = {LOGITS, LAST_HIDDEN}
 SKIP_EVAL_METRICS = {"confusion_matrix", "roc_curve"}
@@ -180,7 +180,7 @@ class Predictor(BasePredictor):
             predictions: dictionary of predictions
         """
         inputs = {
-            i_feat.feature_name: torch.from_numpy(np.array(batch[i_feat.proc_column], copy=True)).to(self.device)
+            i_feat.feature_name: copy_to_tensor(batch[i_feat.proc_column], self.device)
             for i_feat in self.model.input_features.values()
         }
 
@@ -248,15 +248,11 @@ class Predictor(BasePredictor):
                         f"memory used: {psutil.Process(os.getpid()).memory_info()[0] / 1e6:0.2f}MB"
                     )
                     inputs = {
-                        i_feat.feature_name: torch.from_numpy(np.array(batch[i_feat.proc_column], copy=True)).to(
-                            self.device
-                        )
+                        i_feat.feature_name: copy_to_tensor(batch[i_feat.proc_column], self.device)
                         for i_feat in self.model.input_features.values()
                     }
                     targets = {
-                        o_feat.feature_name: torch.from_numpy(np.array(batch[o_feat.proc_column], copy=True)).to(
-                            self.device
-                        )
+                        o_feat.feature_name: copy_to_tensor(batch[o_feat.proc_column], self.device)
                         for o_feat in self.model.output_features.values()
                     }
 
@@ -328,9 +324,7 @@ class Predictor(BasePredictor):
                         batch = batcher.next_batch()
 
                         inputs = {
-                            i_feat.feature_name: torch.from_numpy(np.array(batch[i_feat.proc_column], copy=True)).to(
-                                self.device
-                            )
+                            i_feat.feature_name: copy_to_tensor(batch[i_feat.proc_column], self.device)
                             for i_feat in self.model.input_features.values()
                         }
                         outputs = self._predict_on_inputs(inputs)
@@ -443,15 +437,11 @@ class LlmFineTunePredictor(Predictor):
                         f"memory used: {psutil.Process(os.getpid()).memory_info()[0] / 1e6:0.2f}MB"
                     )
                     inputs = {
-                        i_feat.feature_name: torch.from_numpy(np.array(batch[i_feat.proc_column], copy=True)).to(
-                            self.device
-                        )
+                        i_feat.feature_name: copy_to_tensor(batch[i_feat.proc_column], self.device)
                         for i_feat in self.model.input_features.values()
                     }
                     targets = {
-                        o_feat.feature_name: torch.from_numpy(np.array(batch[o_feat.proc_column], copy=True)).to(
-                            self.device
-                        )
+                        o_feat.feature_name: copy_to_tensor(batch[o_feat.proc_column], self.device)
                         for o_feat in self.model.output_features.values()
                     }
 

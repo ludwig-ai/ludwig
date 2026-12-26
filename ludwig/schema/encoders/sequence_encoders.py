@@ -99,7 +99,8 @@ class SequenceEncoderConfig(BaseEncoderConfig):
         if isinstance(preprocessing, dict):
             preprocessing["cache_encoder_embeddings"] = False
         else:
-            preprocessing.cache_encoder_embeddings = False
+            # Timeseries and audio features use these encoders too, and they cannot cache embeddings.
+            preprocessing.set_declared_parameters(cache_encoder_embeddings=False)
 
 
 @DeveloperAPI
