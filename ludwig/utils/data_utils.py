@@ -695,12 +695,87 @@ def split_data(split: float, data: list) -> tuple[list, list]:
 
 @DeveloperAPI
 def split_by_slices(slices: list[Any], n: int, probabilities: list[float]) -> list[Any]:
+    """Divides ordered rows or partitions into consecutive splits, so that each of them is in one split.
+
+    The size of a split is rounded down. The last split with a probability above 0 also gets what is left over.
+
+    Args:
+        slices: What to divide. It has to support slicing, like a list, `df.iloc` of pandas or a range.
+        n: The number of elements of `slices`.
+        probabilities: The proportion of each split.
+
+    Returns:
+        The slice of each split.
+
+    Example:
+        >>> split_by_slices(list(range(13)), 13, [0.7, 0.1, 0.2])
+        [[0, 1, 2, 3, 4, 5, 6, 7, 8], [9], [10, 11, 12]]
+    """
     splits = []
     indices = cumsum([int(x * n) for x in probabilities])
     start = 0
-    for end in indices:
+    for i, end in enumerate(indices):
+        if not any(p > 0 for p in probabilities[i + 1 :]):
+            # All splits after this one are empty.
+            end = n
         splits.append(slices[start:end])
         start = end
+    return splits
+
+
+@DeveloperAPI
+def apportion_partitions(n: int, probabilities: list[float]) -> list[range]:
+    """Divides `n` ordered partitions into consecutive splits whose sizes are as close as possible to `probabilities`.
+
+    Partitions are coarse, so rounding every size down, as `split_by_slices` does for rows, would give the last split
+    far more than its share. Instead, the partitions are apportioned by largest remainder: each split gets the whole
+    part of its share, and the partitions left over go to the splits with the largest fractional parts. Every split
+    with a probability above 0 gets at least one partition and every split with a probability of 0 gets none. The
+    probabilities are relative to their sum.
+
+    Args:
+        n: The number of partitions. It has to be at least the number of probabilities above 0.
+        probabilities: The proportion of each split.
+
+    Returns:
+        The range of partition indices of each split, in order.
+
+    Raises:
+        ValueError: If no probability is above 0, or if there are fewer partitions than splits to fill.
+
+    Example:
+        >>> apportion_partitions(14, [0.7, 0.1, 0.2])
+        [range(0, 10), range(10, 11), range(11, 14)]
+        >>> apportion_partitions(10, [0.8, 0.0, 0.2])
+        [range(0, 8), range(8, 8), range(8, 10)]
+    """
+    splits_to_fill = [i for i, probability in enumerate(probabilities) if probability > 0]
+    if not splits_to_fill:
+        raise ValueError(f"At least one split probability has to be above 0, found {probabilities}.")
+    if n < len(splits_to_fill):
+        raise ValueError(
+            f"{n} partitions cannot be divided into {len(splits_to_fill)} splits with probabilities {probabilities}."
+        )
+
+    total = sum(probabilities[i] for i in splits_to_fill)
+    shares = [probability / total * n if probability > 0 else 0.0 for probability in probabilities]
+    sizes = [max(int(shares[i]), 1) if i in splits_to_fill else 0 for i in range(len(probabilities))]
+    # The partitions left over go to the splits furthest below their share. A split raised to one partition is not.
+    # Ties go to the earlier split, so that the result does not depend on anything but the arguments.
+    by_largest_remainder = sorted(splits_to_fill, key=lambda i: (sizes[i] - shares[i], i))
+    for i in by_largest_remainder[: max(n - sum(sizes), 0)]:
+        sizes[i] += 1
+    # Giving each split at least one partition can hand out more than n. Take them back from the splits that got the
+    # most beyond their share.
+    while sum(sizes) > n:
+        i = max((i for i in splits_to_fill if sizes[i] > 1), key=lambda i: (sizes[i] - shares[i], -i))
+        sizes[i] -= 1
+
+    splits = []
+    start = 0
+    for size in sizes:
+        splits.append(range(start, start + size))
+        start += size
     return splits
 
 

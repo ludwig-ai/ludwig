@@ -33,7 +33,7 @@ from ray.data import Dataset, read_parquet
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.data.dataframe.base import DataFrameEngine
 from ludwig.utils.arrow_utils import refuse_pickled_columns
-from ludwig.utils.data_utils import get_pa_schema, get_parquet_filename, split_by_slices
+from ludwig.utils.data_utils import apportion_partitions, get_pa_schema, get_parquet_filename
 from ludwig.utils.dataframe_utils import set_index_name
 from ludwig.utils.fs_utils import get_fs_and_path, has_remote_protocol
 from ludwig.utils.ray_data_utils import keep_order
@@ -223,16 +223,27 @@ class DaskEngine(DataFrameEngine):
         # more expensive.
         # TODO(travis): revisit in the future to make this more precise
 
-        # First ensure that every split receives at least one partition.
+        # First ensure that every split with a probability above 0 receives at least one partition.
         # If not, we need to increase the number of partitions to satisfy this constraint.
-        min_prob = min(probabilities)
+        min_prob = min(p for p in probabilities if p > 0)
         min_partitions = int(1 / min_prob)
+        if int(min_prob * max(min_partitions, df.npartitions)) == 0:
+            # The smallest split would still get none. 1 / 0.15 is 6.67, for example, but 15 % of 6 partitions round down
+            # to 0. With 20 partitions, all multiples of 0.05 get their exact share.
+            min_partitions = max(min_partitions + 1, 20)
+        # Probabilities are not checked to sum to 1, so each split to fill needs a partition of its own in any case.
+        min_partitions = max(min_partitions, sum(p > 0 for p in probabilities))
         if df.npartitions < min_partitions:
             df = df.repartition(npartitions=min_partitions)
 
-        n = df.npartitions
-        slices = df.partitions
-        return split_by_slices(slices, n, probabilities)
+        # Rounding every size down, as for rows, would leave the last split far more than its share, like 29 % instead
+        # of 20 % with 14 partitions. Which partition a row lands in differs between runs anyway, as Dask estimates where
+        # to cut the sorted data, so there is no assignment of rows to keep.
+        return [
+            # Dask cannot compute a DataFrame without partitions, so an empty split gets a partition without rows.
+            df.partitions[list(part)] if part else dd.from_pandas(df._meta, npartitions=1)
+            for part in apportion_partitions(df.npartitions, probabilities)
+        ]
 
     def remove_empty_partitions(self, df):
         # Reference: https://stackoverflow.com/questions/47812785/remove-empty-partitions-in-dask
