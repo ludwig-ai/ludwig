@@ -14,6 +14,7 @@
 # ==============================================================================
 import logging
 import sys
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -22,7 +23,6 @@ from typing import Any
 import torch
 from torch import nn, Tensor, tensor
 from torchmetrics import MeanAbsoluteError, MeanAbsolutePercentageError, MeanSquaredError, Metric
-from torchmetrics import MeanMetric as _MeanMetric
 from torchmetrics.classification import (
     BinaryAccuracy,
     BinaryAUROC,
@@ -270,23 +270,40 @@ class RMSEMetric(MeanSquaredError, LudwigMetric):
 
 @register_metric(PRECISION, [BINARY], MAXIMIZE, PROBABILITIES)
 class PrecisionMetric(BinaryPrecision, LudwigMetric):
-    """Precision metric."""
+    """Precision metric.
 
-    def __init__(self, **kwargs):
-        super().__init__()
+    Args:
+        threshold: The probability from which the prediction is positive, the threshold of the output feature.
+    """
+
+    def __init__(self, threshold: float = 0.5, **kwargs):
+        super().__init__(threshold=threshold)
 
 
 @register_metric(RECALL, [BINARY], MAXIMIZE, PROBABILITIES)
 class RecallMetric(BinaryRecall, LudwigMetric):
-    """Recall metric."""
+    """Recall metric.
 
-    def __init__(self, **kwargs):
-        super().__init__()
+    Args:
+        threshold: The probability from which the prediction is positive, the threshold of the output feature.
+    """
+
+    def __init__(self, threshold: float = 0.5, **kwargs):
+        super().__init__(threshold=threshold)
 
 
 @register_metric(ROC_AUC, [BINARY], MAXIMIZE, PROBABILITIES)
 class BinaryAUROCMetric(BinaryAUROC, LudwigMetric):
-    """Area under the receiver operating curve."""
+    """Area under the receiver operating curve. It is not defined if the targets are all of the same class.
+
+    Example:
+        >>> from ludwig.distributed import init_dist_strategy
+        >>> _ = init_dist_strategy("local")
+        >>> metric = BinaryAUROCMetric()
+        >>> metric.update(torch.tensor([0.2, 0.7]), torch.tensor([1, 1]))
+        >>> metric.compute()
+        tensor(nan)
+    """
 
     def __init__(self, **kwargs):
         super().__init__()
@@ -298,17 +315,30 @@ class BinaryAUROCMetric(BinaryAUROC, LudwigMetric):
         return torch.empty(0, dtype=torch.int8) if name == "target" else None
 
     def compute(self) -> Tensor:
-        if not len(concatenate_list_state(self.target)):
+        target = concatenate_list_state(self.target)
+        if not len(target) or (target == target[0]).all():
             return torch.tensor(float("nan"))
         return super().compute()
 
 
 @register_metric(ROC_AUC, [CATEGORY, CATEGORY_DISTRIBUTION], MAXIMIZE, PROBABILITIES)
 class CategoryAUROCMetric(MulticlassAUROC, LudwigMetric):
-    """Area under the receiver operating curve."""
+    """Mean of the areas under the receiver operating curves of the classes, one class against the others.
+
+    The area of a class is not defined if none of the targets, or all of them, are of that class. Those classes do not
+    count, and the metric is not defined if no class is left.
+
+    Example:
+        >>> from ludwig.distributed import init_dist_strategy
+        >>> _ = init_dist_strategy("local")
+        >>> metric = CategoryAUROCMetric(num_classes=3)
+        >>> metric.update(torch.tensor([[0.8, 0.1, 0.1], [0.4, 0.5, 0.1]]), torch.tensor([0, 1]))
+        >>> metric.compute()
+        tensor(1.)
+    """
 
     def __init__(self, num_classes: int, **kwargs):
-        super().__init__(num_classes=num_classes)
+        super().__init__(num_classes=num_classes, average="none")
 
     def update(self, preds: Tensor, target: Tensor) -> None:
         if len(target.shape) > 1:
@@ -322,17 +352,28 @@ class CategoryAUROCMetric(MulticlassAUROC, LudwigMetric):
         return torch.empty(0, dtype=torch.long) if name == "target" else None
 
     def compute(self) -> Tensor:
-        if not len(concatenate_list_state(self.target)):
+        target = concatenate_list_state(self.target)
+        examples_per_class = torch.bincount(target.long(), minlength=self.num_classes)
+        is_defined = (examples_per_class > 0) & (examples_per_class < len(target))
+        if not is_defined.any():
             return torch.tensor(float("nan"))
-        return super().compute()
+        with warnings.catch_warnings():
+            # torchmetrics warns about the classes that are left out here.
+            warnings.filterwarnings("ignore", message="No (positive|negative) samples in targets")
+            areas = super().compute()
+        return areas[is_defined].mean()
 
 
 @register_metric(SPECIFICITY, [BINARY], MAXIMIZE, PROBABILITIES)
 class SpecificityMetric(BinarySpecificity, LudwigMetric):
-    """Specificity metric."""
+    """Specificity metric.
 
-    def __init__(self, **kwargs):
-        super().__init__()
+    Args:
+        threshold: The probability from which the prediction is positive, the threshold of the output feature.
+    """
+
+    def __init__(self, threshold: float = 0.5, **kwargs):
+        super().__init__(threshold=threshold)
 
 
 class MeanMetric(LudwigMetric):
@@ -340,21 +381,21 @@ class MeanMetric(LudwigMetric):
 
     def __init__(self, **kwargs):
         super().__init__()
-        self.avg = _MeanMetric()
+        self.add_state("weighted_sum", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum")
+        self.add_state("total_weight", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum")
 
     def update(self, preds: Tensor, target: Tensor) -> None:
-        value = torch.as_tensor(self.get_current_value(preds, target))
+        value = torch.as_tensor(self.get_current_value(preds, target)).detach().double()
         # Values of the examples, instead of their mean, count once each.
-        weight = torch.as_tensor(1 if value.ndim else self.get_weight(preds, target), dtype=torch.float32)
-        # The mean over nothing is not a number, but does not count either.
-        self.avg.update(torch.where(weight.to(value.device) == 0, 0.0, value), weight.to(value.device))
+        weight = torch.as_tensor(1 if value.ndim else self.get_weight(preds, target), dtype=torch.float64)
+        weight = weight.to(value.device).expand_as(value)
+        # The mean over nothing is not a number, but does not count either. Any other value that is not a number, like
+        # the loss of a model that diverged, makes the mean not a number.
+        self.weighted_sum += torch.where(weight == 0, 0.0, value * weight).sum()
+        self.total_weight += weight.sum()
 
     def compute(self) -> Tensor:
-        return self.avg.compute()
-
-    def reset(self):
-        super().reset()
-        self.avg.reset()
+        return (self.weighted_sum / self.total_weight).float()
 
     def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
         """Returns how many values `get_current_value` averages, so that batches count according to their size.
@@ -367,7 +408,7 @@ class MeanMetric(LudwigMetric):
             By default, the number of examples.
 
         Example:
-            >>> metric.get_weight(preds, target=torch.zeros(4))
+            >>> JaccardMetric().get_weight(torch.zeros(4, 3), torch.zeros(4, 3))
             4
         """
         return target.shape[0] if target.ndim else 1
@@ -653,7 +694,7 @@ class CharErrorRateMetric(CharErrorRate, LudwigMetric):
 
 @register_metric(ACCURACY, [BINARY], MAXIMIZE, PREDICTIONS)
 class Accuracy(BinaryAccuracy, LudwigMetric):
-    """R-squared metric."""
+    """Share of the examples of which the prediction is right."""
 
     def __init__(self, **kwargs):
         super().__init__()
@@ -727,25 +768,39 @@ class MAPEMetric(MeanAbsolutePercentageError, LudwigMetric):
 
 
 @register_metric(MEAN_ABSOLUTE_SCALED_ERROR, [TIMESERIES], MINIMIZE, PREDICTIONS)
-class MASEMetric(MeanMetric):
-    """Mean Absolute Scaled Error — scale-free metric that normalizes by the in-sample naive baseline.
+class MASEMetric(LudwigMetric):
+    """Mean Absolute Scaled Error: the mean absolute error, relative to the one of a naive forecast.
 
-    For a forecast horizon, MASE = MAE(forecast) / MAE(naive_within_batch).
-    The naive baseline is computed as mean(|y_t - y_{t-1}|) over the target sequence.
-    When the target is a flat vector (horizon-only, no history), falls back to MAE / mean(|target|+eps).
+    The naive forecast of each step is the target of the step before. The scale is the mean absolute error of the naive
+    forecast over all examples, so that examples with flat targets do not make it explode. With a horizon of one step,
+    the scale is the mean absolute target instead.
+
+    Example:
+        >>> from ludwig.distributed import init_dist_strategy
+        >>> _ = init_dist_strategy("local")
+        >>> metric = MASEMetric()
+        >>> target = torch.tensor([[1.0, 2.0, 3.0], [5.0, 5.0, 6.0]])  # naive errors of 1 and 0.5 per step
+        >>> metric.update(target + torch.tensor([0.0, 0.0, 1.0]), target)  # errors of 1/3 per step
+        >>> metric.compute()
+        tensor(0.4444)
     """
 
     def __init__(self, **kwargs):
         super().__init__()
+        self.add_state("sum_absolute_errors", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum")
+        self.add_state("sum_scales", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum")
 
-    def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
+    def update(self, preds: Tensor, target: Tensor) -> None:
         # preds, target: [batch, horizon]
-        mae = torch.mean(torch.abs(preds - target), dim=-1)  # [batch]
+        preds, target = preds.double(), target.double()
+        self.sum_absolute_errors += torch.mean(torch.abs(preds - target), dim=-1).sum()
         if target.shape[-1] > 1:
-            naive_scale = torch.mean(torch.abs(target[..., 1:] - target[..., :-1]), dim=-1) + 1e-8
+            self.sum_scales += torch.mean(torch.abs(target[..., 1:] - target[..., :-1]), dim=-1).sum()
         else:
-            naive_scale = torch.mean(torch.abs(target), dim=-1) + 1e-8
-        return torch.mean(mae / naive_scale)
+            self.sum_scales += torch.mean(torch.abs(target), dim=-1).sum()
+
+    def compute(self) -> Tensor:
+        return (self.sum_absolute_errors / self.sum_scales).float()
 
 
 @register_metric(SYMMETRIC_MEAN_ABSOLUTE_PERCENTAGE_ERROR, [TIMESERIES], MINIMIZE, PREDICTIONS)
@@ -776,7 +831,8 @@ class JaccardMetric(MeanMetric):
         intersection = torch.sum(torch.logical_and(target, preds).type(torch.float32), dim=-1)
         union = torch.sum(torch.logical_or(target, preds).type(torch.float32), dim=-1)
 
-        return intersection / union  # shape [b]
+        # Predicting an empty set when the target set is empty is right.
+        return torch.where(union == 0, 1.0, intersection / union)  # shape [b]
 
 
 def get_metric_cls(metric_name: str) -> type[LudwigMetric]:

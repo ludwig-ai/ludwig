@@ -75,3 +75,22 @@ def test_minmax_transformer():
     transformed = transformer.transform(values)
     np.testing.assert_array_equal(transformed, np.array([0.0, 0.5, 1.0], dtype=np.float32))
     np.testing.assert_array_equal(transformer.inverse_transform(transformed), values)
+
+
+@pytest.mark.parametrize("normalization", [None, "zscore"])
+def test_normalized_output_feature_warns_about_the_scale_of_its_metrics(normalization, caplog):
+    from ludwig.features.number_feature import NumberOutputFeature
+    from ludwig.schema.features.number_feature import NumberOutputFeatureConfig
+    from ludwig.schema.utils import load_config_with_kwargs
+
+    config = {
+        "name": "price",
+        "type": "number",
+        "input_size": 4,
+        "decoder": {"type": "regressor", "input_size": 4},
+        "preprocessing": {"normalization": normalization},
+    }
+    config, _ = load_config_with_kwargs(NumberOutputFeatureConfig, config)
+    with caplog.at_level("WARNING", logger="ludwig.features.number_feature"):
+        NumberOutputFeature(config, {})
+    assert ("computed on the normalized values" in caplog.text) == (normalization is not None)

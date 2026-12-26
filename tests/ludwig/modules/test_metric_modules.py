@@ -761,7 +761,8 @@ def test_metrics_synchronize_with_a_worker_without_examples(metric_name):
     with socket.socket() as free_socket:
         free_socket.bind(("127.0.0.1", 0))
         port = free_socket.getsockname()[1]
-    values = mp.Manager().dict()
+    # A spawned manager, since forking this multi-threaded process may deadlock the child.
+    values = mp.get_context("spawn").Manager().dict()
     mp.spawn(_compute_with_a_worker_without_examples, args=(metric_name, port, values), nprocs=2)
 
     create_metric, preds, target = _METRICS_WITH_LIST_STATES[metric_name]
@@ -770,8 +771,56 @@ def test_metrics_synchronize_with_a_worker_without_examples(metric_name):
     assert values[0] == values[1] == pytest.approx(expected_metric.compute().item())
 
 
+@pytest.mark.filterwarnings("ignore:The ``compute`` method of metric")
 @pytest.mark.parametrize("metric_name", sorted(_METRICS_WITH_LIST_STATES))
 def test_metrics_of_no_examples_are_not_a_number(metric_name):
     """Workers evaluate no examples at all if there are fewer than workers, which have to split them equally."""
     create_metric, _, _ = _METRICS_WITH_LIST_STATES[metric_name]
     assert create_metric().compute().isnan()
+
+
+def test_binary_auroc_is_not_defined_for_a_single_class():
+    metric = metric_modules.BinaryAUROCMetric()
+    metric.update(torch.tensor([0.2, 0.9]), torch.tensor([0, 0]))
+    assert metric.compute().isnan()
+
+
+def test_category_auroc_is_the_mean_over_the_classes_that_it_is_defined_for():
+    """A class that no target has, or that all targets have, has no area under the curve."""
+    probabilities = torch.softmax(torch.randn(8, 4, generator=torch.Generator().manual_seed(0)), dim=-1)
+    target = torch.tensor([0, 1, 1, 0, 2, 2, 1, 0])  # class 3 is absent
+    metric = metric_modules.CategoryAUROCMetric(num_classes=4)
+    metric.update(probabilities[:5], target[:5])
+    metric.update(probabilities[5:], target[5:])
+    expected = sum(roc_auc_score(target == c, probabilities[:, c]) for c in range(3)) / 3
+    assert metric.compute().item() == pytest.approx(expected)
+
+    single_class = metric_modules.CategoryAUROCMetric(num_classes=4)
+    single_class.update(probabilities, torch.zeros(8, dtype=torch.long))
+    assert single_class.compute().isnan()
+
+
+def test_mean_metrics_are_not_a_number_if_a_value_is_not():
+    """The loss of a model that diverged is not a number, also if other batches have one."""
+    metric = metric_modules.SMAPEMetric()
+    metric.update(torch.ones(2, 3), torch.ones(2, 3))
+    metric.update(torch.full((2, 3), float("nan")), torch.ones(2, 3))
+    assert metric.compute().isnan()
+
+
+def test_jaccard_of_empty_sets_is_one():
+    metric = metric_modules.JaccardMetric()
+    metric.update(torch.zeros(2, 3), torch.tensor([[0, 0, 0], [1, 0, 0]]))
+    assert metric.compute().item() == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 4])
+def test_mase_is_relative_to_the_naive_error_of_all_examples(batch_size):
+    """A flat target has no naive error, which does not make the metric explode."""
+    target = torch.tensor([[1.0, 2.0, 3.0], [5.0, 5.0, 5.0], [0.0, 2.0, 0.0], [4.0, 4.0, 4.0]])
+    preds = target + torch.tensor([0.5, -0.5, 0.0])
+    metric = metric_modules.MASEMetric()
+    for start in range(0, len(target), batch_size):
+        metric.update(preds[start : start + batch_size], target[start : start + batch_size])
+    naive_errors = torch.tensor([1.0, 0.0, 2.0, 0.0])
+    assert metric.compute().item() == pytest.approx(4 * (1 / 3) / naive_errors.sum().item())

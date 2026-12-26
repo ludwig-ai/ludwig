@@ -396,8 +396,11 @@ class BinaryOutputFeature(BinaryFeatureMixin, OutputFeature):
                 **{
                     false_col: lambda x: 1 - x[probabilities_col],
                     true_col: lambda x: x[probabilities_col],
+                    # The probability of the predicted class.
                     prob_col: np.where(
-                        result[probabilities_col] > 0.5, result[probabilities_col], 1 - result[probabilities_col]
+                        result[probabilities_col] >= self.threshold,
+                        result[probabilities_col],
+                        1 - result[probabilities_col],
                     ),
                     probabilities_col: result[probabilities_col].map(lambda x: [1 - x, x]),
                 },
@@ -419,4 +422,4 @@ class BinaryOutputFeature(BinaryFeatureMixin, OutputFeature):
 
     def metric_kwargs(self) -> dict:
         """Returns arguments that are used to instantiate an instance of each metric class."""
-        return {"task": "binary"}
+        return {"task": "binary", "threshold": self.threshold}
