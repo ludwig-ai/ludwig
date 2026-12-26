@@ -2,6 +2,7 @@ import os
 from random import choice
 from string import ascii_lowercase, ascii_uppercase, digits
 
+import numpy as np
 import pandas as pd
 import pytest
 import torch
@@ -94,3 +95,19 @@ def test_add_feature_data(feature_type, tmpdir):
     )
 
     assert len(proc_df[audio_feature_config[PROC_COLUMN]]) == 10
+
+
+def test_lazy_decode_unreadable_audio(tmpdir):
+    path = os.path.join(tmpdir, "truncated.wav")
+    with open(path, "wb") as f:
+        f.write(b"RIFF")
+
+    decode = AudioFeatureMixin._make_lazy_decode_fn(
+        audio_feature_dict={"type": "fbank", "window_length_in_s": 0.04, "window_shift_in_s": 0.02},
+        feature_dim=80,
+        max_length=5,
+        padding_value=0.5,
+        normalization_type=None,
+    )
+
+    np.testing.assert_array_equal(decode(path), np.full((5, 80), 0.5, dtype=np.float32))
