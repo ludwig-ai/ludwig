@@ -138,6 +138,37 @@ def _encode_categorical_feature(raw: np.array, str2idx: dict) -> np.array:
     return str2idx[raw]
 
 
+def _merge_rare_labels(labels: np.ndarray, labels_limit: int) -> np.ndarray:
+    """Returns the encoded labels, with `labels_limit` in place of all rare labels, which are the ones above it.
+
+    Args:
+        labels: Encoded labels. They are not changed, because callers can use them for other plots as well.
+        labels_limit: The highest label to keep, or 0 to keep all labels.
+
+    Example:
+        >>> _merge_rare_labels(np.array([0, 3, 1, 2]), labels_limit=1)
+        array([0, 1, 1, 1])
+    """
+    return np.minimum(labels, labels_limit) if labels_limit > 0 else labels
+
+
+def _merge_rare_probabilities(probabilities: np.ndarray, labels_limit: int) -> np.ndarray:
+    """Returns the probabilities of the classes, with the sum of all rare classes in the column `labels_limit`.
+
+    Args:
+        probabilities: Array [N, C] of class probabilities. It is not changed, see `_merge_rare_labels`.
+        labels_limit: The highest label to keep, or 0 to keep all labels.
+
+    Example:
+        >>> _merge_rare_probabilities(np.array([[0.5, 0.25, 0.25]]), labels_limit=1)
+        array([[0.5, 0.5]])
+    """
+    if labels_limit <= 0 or probabilities.shape[1] <= labels_limit + 1:
+        return probabilities
+    rare_probabilities = probabilities[:, labels_limit:].sum(axis=1, keepdims=True)
+    return np.concatenate([probabilities[:, :labels_limit], rare_probabilities], axis=1)
+
+
 def _get_ground_truth_df(ground_truth: str) -> DataFrame:
     # determine ground truth data format and get appropriate reader
     data_format = figure_data_format_dataset(ground_truth)
