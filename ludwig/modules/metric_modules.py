@@ -633,8 +633,11 @@ class CategoryAccuracyMicro(MulticlassAccuracy, LudwigMetric):
 
 @register_metric(HITS_AT_K, [CATEGORY, CATEGORY_DISTRIBUTION], MAXIMIZE, LOGITS)
 class HitsAtKMetric(MulticlassAccuracy, LudwigMetric):
+    """Fraction of the examples whose target is among the `top_k` classes with the highest logits."""
+
     def __init__(self, num_classes: int, top_k: int, **kwargs):
-        super().__init__(num_classes=num_classes, top_k=top_k, **kwargs)
+        # By default, torchmetrics averages over the classes instead of the examples.
+        super().__init__(num_classes=num_classes, top_k=top_k, average="micro", **kwargs)
 
     def update(self, preds: Tensor, target: Tensor) -> None:
         if len(target.shape) > 1:

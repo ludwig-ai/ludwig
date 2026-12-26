@@ -346,6 +346,20 @@ def test_hits_at_k_metric(preds: torch.Tensor, target: torch.Tensor, output: tor
         assert torch.isclose(output, metric.compute(), rtol=0.0001)
 
 
+def test_hits_at_k_counts_each_example_once():
+    """The rare class 3 is never among the top 3, which concerns 1 of 10 examples."""
+    logits = torch.tensor([[3.0, 2.0, 1.0, 0.0]] * 10)
+    target = torch.tensor([0] * 9 + [3])
+
+    hits_at_k = metric_modules.HitsAtKMetric(num_classes=4, top_k=3)
+    hits_at_k.update(logits, target)
+    accuracy = metric_modules.CategoryAccuracyMicro(num_classes=4)
+    accuracy.update(logits.argmax(dim=-1), target)
+
+    assert hits_at_k.compute().item() == pytest.approx(0.9)
+    assert hits_at_k.compute() >= accuracy.compute()
+
+
 @pytest.mark.parametrize("preds", [torch.arange(6).reshape(3, 2).float()])
 @pytest.mark.parametrize("target", [torch.arange(6, 12).reshape(3, 2).float()])
 @pytest.mark.parametrize("output", [torch.tensor(6).float()])
