@@ -469,11 +469,11 @@ def image_feature(folder, **kwargs):
         "name": f"{IMAGE}_{random_string()}",
         "type": IMAGE,
         "preprocessing": {"in_memory": True, "height": 12, "width": 12, "num_channels": 3},
-        ENCODER: {
-            "type": "stacked_cnn",
-        },
         "destination_folder": folder,
     }
+    # Image output features have a decoder instead of an encoder.
+    if DECODER not in kwargs:
+        feature[ENCODER] = {"type": "stacked_cnn"}
     return _finalize_feature(feature, kwargs)
 
 

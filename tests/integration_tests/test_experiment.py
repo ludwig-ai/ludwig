@@ -494,8 +494,15 @@ def test_experiment_tied_weights(csv_filename):
     # Generate test data
     rel_path = generate_data(input_features, output_features, csv_filename)
     for encoder in ENCODERS:
-        input_features[0][ENCODER][TYPE] = encoder
-        input_features[1][ENCODER][TYPE] = encoder
+        # Build new features, so that no parameter of the previous encoder is left for one that does not accept it.
+        input_features = [
+            text_feature(name="text_feature1", encoder={"min_len": 1, "type": encoder, "reduce_output": "sum"}),
+            text_feature(
+                name="text_feature2",
+                encoder={"min_len": 1, "type": encoder, "reduce_output": "sum"},
+                tied="text_feature1",
+            ),
+        ]
         run_experiment(input_features, output_features, dataset=rel_path)
 
 
@@ -547,7 +554,7 @@ def test_sequence_tagger(enc_cell_type, attention, csv_filename):
         sequence_feature(encoder={"max_len": 10, "type": "rnn", "cell_type": enc_cell_type, "reduce_output": None})
     ]
     output_features = [
-        sequence_feature(decoder={"max_len": 10, "type": "tagger", "attention": attention}, reduce_input=None)
+        sequence_feature(decoder={"max_len": 10, "type": "tagger", "use_attention": attention}, reduce_input=None)
     ]
 
     # Generate test data

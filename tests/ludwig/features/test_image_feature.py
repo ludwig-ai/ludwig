@@ -86,6 +86,8 @@ def test_image_input_feature(image_config: dict, encoder: str, height: int, widt
 
     # pickup any other missing parameters
     defaults = ImageInputFeatureConfig(name="foo").to_dict()
+    # The default encoder parameters are those of the stacked_cnn encoder: the schema fills in the encoder ones.
+    del defaults[ENCODER]
     set_def = merge_dict(defaults, image_def)
 
     # ensure no exceptions raised during build

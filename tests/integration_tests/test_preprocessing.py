@@ -130,7 +130,7 @@ def test_sample_ratio_deterministic(backend, tmpdir, ray_cluster_2cpu):
     sample_ratio = 0.5
 
     input_features = [binary_feature()]
-    output_features = [category_feature()]
+    output_features = [category_feature(output_feature=True)]
     data_csv = generate_data(
         input_features, output_features, os.path.join(tmpdir, "dataset.csv"), num_examples=num_examples
     )
@@ -244,7 +244,7 @@ def test_sample_size_deterministic(backend, tmpdir, ray_cluster_2cpu):
     sample_size = 25
 
     input_features = [binary_feature()]
-    output_features = [category_feature()]
+    output_features = [category_feature(output_feature=True)]
     data_csv = generate_data(
         input_features, output_features, os.path.join(tmpdir, "dataset.csv"), num_examples=num_examples
     )
@@ -1208,7 +1208,7 @@ def test_handle_features_with_prompt_config_multi_col(backend, ray_cluster_2cpu)
         MODEL_TYPE: MODEL_LLM,
         BASE_MODEL: "gpt2",
         INPUT_FEATURES: [text_feature(name="question", encoder={TYPE: "passthrough"})],
-        OUTPUT_FEATURES: [text_feature(name="answer")],
+        OUTPUT_FEATURES: [text_feature(name="answer", decoder={TYPE: "text_extractor"})],
         PROMPT: {
             "template": "You are a helpful chatbot. USER: {instruction}: {country}, {year:.2f} ASSISTANT:",
         },
