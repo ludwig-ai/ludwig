@@ -1234,9 +1234,11 @@ def _handle_missing_values(
         missing_value_strategy in {FILL_WITH_CONST, FILL_WITH_MODE, FILL_WITH_MEAN, FILL_WITH_FALSE, FILL_WITH_TRUE}
         and computed_fill_value is not None
     ):
-        dataset_cols[feature[COLUMN]] = dataset_cols[feature[COLUMN]].fillna(
-            computed_fill_value,
-        )
+        column = dataset_cols[feature[COLUMN]]
+        if pd.api.types.is_float_dtype(column.dtype):
+            # pandas refuses a fill value of another float type, like the float64 mean of a float32 column.
+            computed_fill_value = column.dtype.type(computed_fill_value)
+        dataset_cols[feature[COLUMN]] = column.fillna(computed_fill_value)
     elif missing_value_strategy in {BFILL, FFILL}:
         if missing_value_strategy == BFILL:
             dataset_cols[feature[COLUMN]] = dataset_cols[feature[COLUMN]].bfill()

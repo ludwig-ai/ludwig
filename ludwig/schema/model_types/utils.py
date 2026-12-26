@@ -272,7 +272,8 @@ def set_hyperopt_defaults_(config: "ModelConfig"):
     # Disable early stopping when using a scheduler. We achieve this by setting the parameter
     # to -1, which ensures the condition to apply early stopping is never met.
     early_stop = config.trainer.early_stop
-    if early_stop is not None and early_stop != -1:
+    # Only an early stop set in the config is worth a warning, not the default one.
+    if "early_stop" in config.trainer.model_fields_set and early_stop is not None and early_stop != -1:
         warnings.warn("Can't utilize `early_stop` while using a hyperopt scheduler. Setting early stop to -1.")
     config.trainer.early_stop = -1
 

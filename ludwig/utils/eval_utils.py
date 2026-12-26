@@ -182,17 +182,18 @@ class ConfusionMatrix:
     def token_accuracy(self):
         return metrics.accuracy_score(self.conditions, self.predictions)
 
+    # Classes that are never predicted, or never true, count as 0, which is also what sklearn does by default.
     def avg_precision(self, average="macro"):
-        return metrics.precision_score(self.conditions, self.predictions, average=average)
+        return metrics.precision_score(self.conditions, self.predictions, average=average, zero_division=0)
 
     def avg_recall(self, average="macro"):
-        return metrics.recall_score(self.conditions, self.predictions, average=average)
+        return metrics.recall_score(self.conditions, self.predictions, average=average, zero_division=0)
 
     def avg_f1_score(self, average="macro"):
-        return metrics.f1_score(self.conditions, self.predictions, average=average)
+        return metrics.f1_score(self.conditions, self.predictions, average=average, zero_division=0)
 
     def avg_fbeta_score(self, beta, average="macro"):
-        return metrics.fbeta_score(self.conditions, self.predictions, beta=beta, average=average)
+        return metrics.fbeta_score(self.conditions, self.predictions, beta=beta, average=average, zero_division=0)
 
     def kappa_score(self):
         return metrics.cohen_kappa_score(self.conditions, self.predictions)

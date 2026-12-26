@@ -346,6 +346,23 @@ class BinaryOutputFeature(BinaryFeatureMixin, OutputFeature):
         overall_stats["confusion_matrix"] = confusion_matrix.cm.tolist()
         overall_stats["overall_stats"] = confusion_matrix.stats()
         overall_stats["per_class_stats"] = confusion_matrix.per_class_stats()
+        if len(np.unique(targets)) < 2:
+            # The curves need examples of both classes, so they are not defined for a data set of one class.
+            logger.warning(
+                "The ROC and precision-recall stats are not defined, since all the targets are of one class."
+            )
+            overall_stats["roc_curve"] = {"false_positive_rate": [], "true_positive_rate": []}
+            overall_stats["precision_recall_curve"] = {"precisions": [], "recalls": []}
+            for name in (
+                "roc_auc_macro",
+                "roc_auc_micro",
+                "average_precision_macro",
+                "average_precision_micro",
+                "average_precision_samples",
+            ):
+                overall_stats[name] = float("nan")
+            return overall_stats
+
         fpr, tpr, thresholds = roc_curve(targets, predictions[PROBABILITIES])
         overall_stats["roc_curve"] = {
             "false_positive_rate": fpr.tolist(),

@@ -19,7 +19,10 @@ def quantization_number_field(dtype: type[float] | type[int] = float, default=No
 
 
 def log_base_field(default: float = 10) -> FieldInfo:
-    return schema_utils.FloatRange(default=default, description="Logarithmic base.")
+    return schema_utils.FloatRange(
+        default=default,
+        description="Logarithmic base. It has no effect: log-uniform samples do not depend on the base.",
+    )
 
 
 @DeveloperAPI

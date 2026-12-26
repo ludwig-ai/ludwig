@@ -1,6 +1,7 @@
 import copy
 import gc
 import logging
+import warnings
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -434,7 +435,11 @@ def get_total_attribution(
 
         layers.append(target_layer)
 
-    explainer = LayerIntegratedGradients(explanation_model, layers)
+    with warnings.catch_warnings():
+        # The layers are the input layers of different features, copied above when features share one, so none of them
+        # depends on the outputs of another, which is what captum asks to make sure of.
+        warnings.filterwarnings("ignore", message="Multiple layers provided")
+        explainer = LayerIntegratedGradients(explanation_model, layers)
 
     feature_inputs_splits = [ipt.split(run_config.batch_size) for ipt in feature_inputs]
     baseline = [t.to(DEVICE) for t in baseline]

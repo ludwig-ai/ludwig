@@ -77,11 +77,17 @@ def load_pretrained_from_config(
 
             if hasattr(model_config, param_name):
                 if isinstance(param_value, dict):
+                    # Newer transformers keep the RoPE scaling in `rope_parameters`, `rope_scaling` is a deprecated
+                    # alias of it.
+                    if param_name == "rope_scaling" and hasattr(model_config, "rope_parameters"):
+                        param_name = "rope_parameters"
                     # For nested dict params (e.g. rope_scaling), merge with existing
                     # config values to preserve defaults like rope_theta.
                     existing = getattr(model_config, param_name, {}) or {}
                     existing.update(param_value)
                     setattr(model_config, param_name, existing)
+                    if hasattr(model_config, "standardize_rope_params") and param_name == "rope_parameters":
+                        model_config.standardize_rope_params()
                     config_modified = True
                 else:
                     load_kwargs[param_name] = param_value

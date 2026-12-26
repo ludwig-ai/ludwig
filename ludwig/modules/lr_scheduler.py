@@ -1,5 +1,6 @@
 import logging
 import math
+import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -87,7 +88,11 @@ class LRScheduler:
 
     def step(self):
         """Called every step of training."""
-        self._train_scheduler.step()
+        with warnings.catch_warnings():
+            # The schedule counts training steps, which include the batches that only accumulate gradients, so with
+            # gradient accumulation it moves before the first optimizer step, as intended.
+            warnings.filterwarnings("ignore", message=r"Detected call of `lr_scheduler.step\(\)` before")
+            self._train_scheduler.step()
 
         if self._eval_scheduler is not None:
             # We apply this scheduler every eval step, not train step, so we don't want to call step() here.

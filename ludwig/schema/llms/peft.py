@@ -299,7 +299,13 @@ class LoraConfig(BaseAdapterConfig):
 
         eva_config = None
         loftq_config = None
-        if init_weights == "eva" and self.eva_config is not None:
+        subconfigs = {}
+        if init_weights == "corda":
+            # Ludwig has no CorDA options, so the defaults of peft are chosen here, which peft otherwise warns about.
+            from peft.tuners.lora.config import CordaConfig
+
+            subconfigs["corda_config"] = CordaConfig()
+        elif init_weights == "eva" and self.eva_config is not None:
             from peft import EvaConfig as _EvaConfig
 
             eva_config = _EvaConfig(
@@ -337,6 +343,7 @@ class LoraConfig(BaseAdapterConfig):
             rank_pattern=self.rank_pattern or {},
             alpha_pattern=self.alpha_pattern or {},
             layer_replication=layer_replication,
+            **subconfigs,
         )
 
     @classmethod

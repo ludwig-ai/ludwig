@@ -142,7 +142,7 @@ def _patch_bohb_configspace_conversion():
             for path, domain in domain_vars:
                 par = "/".join(str(p) for p in path)
                 value = resolve_value(par, domain)
-                cs.add_hyperparameter(value)
+                cs.add(value)
             return cs
 
         TuneBOHB.convert_search_space = convert_search_space
@@ -288,6 +288,9 @@ class RayTuneExecutor:
             param_search_input_args = {}
             param_search_space_sig = signature(param_search_space)
             for arg in param_search_space_sig.parameters.values():
+                if arg.name == "base":
+                    # Log-uniform samples do not depend on the base of the logarithm, so Ray Tune ignores it.
+                    continue
                 if arg.name in values:
                     param_search_input_args[arg.name] = values[arg.name]
                 else:

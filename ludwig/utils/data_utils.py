@@ -52,7 +52,6 @@ from ludwig.utils.misc_utils import get_from_registry
 from ludwig.utils.types import DataFrame
 
 try:
-    import dask
     import dask.dataframe as dd
 
     DASK_DF_FORMATS = {dd.DataFrame}
@@ -147,19 +146,6 @@ def load_csv(data_fp):
     return data
 
 
-# Decorator used to encourage Dask on Ray to spread out data loading across workers
-@DeveloperAPI
-def spread(fn):
-    def wrapped_fn(*args, **kwargs):
-        if dd is None or not hasattr(dask, "annotate"):
-            return fn(*args, **kwargs)
-
-        with dask.annotate(ray_remote_args={"scheduling_strategy": "SPREAD"}):
-            return fn(*args, **kwargs)
-
-    return wrapped_fn
-
-
 def read_nrows_via_chunksize(fp, read_fn, **kwargs):
     chunksize = kwargs.pop("nrows", None)
     ret = read_fn(fp, chunksize=chunksize, **kwargs)
@@ -171,7 +157,6 @@ def read_nrows_via_chunksize(fp, read_fn, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_xsv(data_fp, df_lib=PANDAS_DF, separator=",", header=0, nrows=None, skiprows=None, dtype=object, **kwargs):
     """Helper method to read a csv file. Wraps around pd.read_csv to handle some exceptions. Can extend to cover
     cases as necessary.
@@ -218,7 +203,6 @@ read_tsv = functools.partial(read_xsv, separator="\t")
 
 
 @DeveloperAPI
-@spread
 def read_json(data_fp, df_lib, normalize=False, **kwargs):
     # Not supported unless lines=True
     kwargs.pop("nrows", None)
@@ -230,13 +214,11 @@ def read_json(data_fp, df_lib, normalize=False, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_jsonl(data_fp, df_lib, **kwargs):
     return df_lib.read_json(data_fp, lines=True, **kwargs)
 
 
 @DeveloperAPI
-@spread
 def read_excel(data_fp, df_lib, **kwargs):
     fp_split = os.path.splitext(data_fp)
     if fp_split[1] == ".xls":
@@ -252,7 +234,6 @@ def read_excel(data_fp, df_lib, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_parquet(data_fp, df_lib, nrows=None, **kwargs):
     refuse_pickled_columns(data_fp)
     if nrows is not None:
@@ -273,7 +254,6 @@ def read_parquet(data_fp, df_lib, nrows=None, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_pickle(data_fp, df_lib, **kwargs):
     # Pickle deserializes arbitrary Python objects — only load files you trust.
     # Auto-dispatch from file extension is intentionally disabled; this function
@@ -294,13 +274,11 @@ def read_pickle(data_fp, df_lib, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_fwf(data_fp, df_lib, **kwargs):
     return df_lib.read_fwf(data_fp, **kwargs)
 
 
 @DeveloperAPI
-@spread
 def read_feather(data_fp, df_lib, **kwargs):
     refuse_pickled_columns(data_fp)
 
@@ -315,7 +293,6 @@ def read_feather(data_fp, df_lib, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_html(data_fp, df_lib, **kwargs):
     # Chunking is not supported for html files:
     kwargs.pop("nrows", None)
@@ -334,7 +311,6 @@ def read_html(data_fp, df_lib, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_orc(data_fp, df_lib, **kwargs):
     # Chunking is not supported for orc files:
     kwargs.pop("nrows", None)
@@ -343,7 +319,6 @@ def read_orc(data_fp, df_lib, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_sas(data_fp, df_lib, **kwargs):
     # https://github.com/dask/dask/issues/9055
     if is_dask_lib(df_lib):
@@ -353,7 +328,6 @@ def read_sas(data_fp, df_lib, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_spss(data_fp, df_lib, **kwargs):
     # Chunking is not supported for spss files:
     kwargs.pop("nrows", None)
@@ -366,7 +340,6 @@ def read_spss(data_fp, df_lib, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_stata(data_fp, df_lib, **kwargs):
     # https://github.com/dask/dask/issues/9055
     if is_dask_lib(df_lib):
@@ -376,13 +349,11 @@ def read_stata(data_fp, df_lib, **kwargs):
 
 
 @DeveloperAPI
-@spread
 def read_hdf5(data_fp, **_kwargs):
     return load_hdf5(data_fp, clean_cols=True)
 
 
 @DeveloperAPI
-@spread
 def read_buffer(buf, fname):
     """Reads data in from a binary buffer by first writing the data to a temporary file, and then processes it
     based on its format (hdf5, csv, tsv etc).
@@ -399,7 +370,6 @@ def read_buffer(buf, fname):
 
 
 @DeveloperAPI
-@spread
 def read_fname(fname, data_format=None, df_lib=pd, **kwargs):
     """This function reads data from fname using the df_lib data processing library (defaults to pandas).
 
