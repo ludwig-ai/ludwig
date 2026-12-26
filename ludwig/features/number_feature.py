@@ -498,6 +498,13 @@ class NumberOutputFeature(NumberFeatureMixin, OutputFeature):
     ):
         self.clip = output_feature_config.clip
         super().__init__(output_feature_config, output_features, **kwargs)
+        normalization = output_feature_config.preprocessing.normalization
+        if normalization is not None:
+            logger.warning(
+                f"The output feature '{self.feature_name}' is normalized with {normalization}. Its loss and metrics, "
+                "like mean_squared_error and r2, are computed on the normalized values, while its predictions are in "
+                "the units of the data."
+            )
         self.decoder_obj = self.initialize_decoder(output_feature_config.decoder)
         self._setup_loss()
         self._setup_metrics()

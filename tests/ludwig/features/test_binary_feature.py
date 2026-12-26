@@ -89,3 +89,36 @@ def test_binary_output_feature_without_positive_class_weight():
     assert "last_hidden" in binary_output
     assert "logits" in binary_output
     assert binary_output["logits"].size() == torch.Size([BATCH_SIZE])
+
+
+def test_threshold_of_binary_output_feature_decides_the_predicted_class_everywhere():
+    """Metrics and the probability of the predicted class follow the threshold, as the predictions do."""
+    import pandas as pd
+
+    from ludwig.constants import PREDICTIONS, PROBABILITIES
+    from ludwig.distributed import init_dist_strategy
+
+    init_dist_strategy("local")
+    config, _ = load_config_with_kwargs(
+        BinaryOutputFeatureConfig,
+        {
+            "name": "label",
+            "type": "binary",
+            "input_size": 1,
+            "threshold": 0.8,
+            "decoder": {"type": "regressor", "input_size": 1},
+        },
+    )
+    feature = BinaryOutputFeature(config, {})
+    probabilities = torch.tensor([0.9, 0.7, 0.6, 0.1])
+    feature.update_metrics(
+        torch.tensor([True, True, False, False]),
+        {PREDICTIONS: probabilities >= 0.8, PROBABILITIES: probabilities, "logits": torch.logit(probabilities)},
+    )
+    metrics = feature.get_metrics()
+    assert metrics["precision"] == 1.0  # only 0.9 is positive
+    assert metrics["recall"] == 0.5
+    assert metrics["specificity"] == 1.0
+
+    result = feature.postprocess_predictions(pd.DataFrame({"label_probabilities": probabilities.tolist()}), {})
+    assert result["label_probability"].tolist() == pytest.approx([0.9, 0.3, 0.4, 0.9])
