@@ -28,7 +28,6 @@ import threading
 import time
 from collections.abc import Callable
 
-import numpy as np
 import packaging
 import pandas as pd
 import psutil
@@ -88,7 +87,7 @@ from ludwig.utils.misc_utils import set_random_seed
 from ludwig.utils.model_soup import greedy_soup, uniform_soup
 from ludwig.utils.model_utils import contains_nan_or_inf_tensors
 from ludwig.utils.output_feature_utils import get_output_feature_tensor
-from ludwig.utils.torch_utils import get_torch_device
+from ludwig.utils.torch_utils import copy_to_tensor, get_torch_device
 from ludwig.utils.trainer_utils import (
     append_metrics,
     freeze_layers_regex,
@@ -294,14 +293,17 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             ):
                 logger.warning("Gradient checkpointing is not supported by this model. Skipping...")
             elif hasattr(self.compiled_model.model, "gradient_checkpointing_enable"):
-                if _TORCH210:
-                    # https://pytorch.org/docs/stable/checkpoint.html
-                    # https://github.com/huggingface/transformers/blob/02f8738ef8c674300c314d004ba436cb5aaca165/src/transformers/modeling_utils.py#L2094
-                    self.compiled_model.model.gradient_checkpointing_enable(
-                        gradient_checkpointing_kwargs={"use_reentrant": True}
+                # https://pytorch.org/docs/stable/checkpoint.html
+                checkpoint_kwargs = {"use_reentrant": True} if _TORCH210 else None
+                if hasattr(self.compiled_model.model, "activation_checkpointing_enable"):
+                    # Newer transformers renamed the method and deprecated the old name.
+                    self.compiled_model.model.activation_checkpointing_enable(
+                        activation_checkpointing_kwargs=checkpoint_kwargs
                     )
                 else:
-                    self.compiled_model.model.gradient_checkpointing_enable()
+                    self.compiled_model.model.gradient_checkpointing_enable(
+                        gradient_checkpointing_kwargs=checkpoint_kwargs
+                    )
                 # `use_cache=True` is incompatible with gradient checkpointing.
                 self.compiled_model.model.config.use_cache = False
                 self.compiled_model.model.enable_input_require_grads()
@@ -1406,11 +1408,11 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
     def _batch_to_tensors(self, batch) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         """Convert a raw data batch to input and target tensors on the training device."""
         inputs = {
-            i_feat.feature_name: torch.from_numpy(np.array(batch[i_feat.proc_column], copy=True)).to(self.device)
+            i_feat.feature_name: copy_to_tensor(batch[i_feat.proc_column], self.device)
             for i_feat in self.model.input_features.values()
         }
         targets = {
-            o_feat.feature_name: torch.from_numpy(np.array(batch[o_feat.proc_column], copy=True)).to(self.device)
+            o_feat.feature_name: copy_to_tensor(batch[o_feat.proc_column], self.device)
             for o_feat in self.model.output_features.values()
         }
         return inputs, targets

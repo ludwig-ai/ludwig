@@ -6,6 +6,7 @@ from abc import abstractmethod
 from collections.abc import Iterator
 from functools import lru_cache
 
+import numpy as np
 import torch
 from torch import nn
 from torch.nn import Module, ModuleDict
@@ -42,6 +43,29 @@ def get_torch_device():
 
 
 DEVICE = get_torch_device()
+
+
+@DeveloperAPI
+def copy_to_tensor(values, device: torch.device | str) -> torch.Tensor:
+    """Returns a copy of the values of a batch column as a tensor on the device.
+
+    The copy shares no memory with the batch, whose arrays may be read-only, like those of Ray batches. Tensors, like
+    the augmented images, are copied by torch, since numpy cannot copy them without a deprecation warning.
+
+    Args:
+        values: A numpy array, a list of values or a tensor.
+        device: The device to put the tensor on.
+
+    Returns:
+        The tensor of the values.
+
+    Example:
+        >>> copy_to_tensor(np.array([1, 2]), "cpu")
+        tensor([1, 2])
+    """
+    if isinstance(values, torch.Tensor):
+        return values.to(device=device, copy=True)
+    return torch.from_numpy(np.array(values, copy=True)).to(device)
 
 
 @DeveloperAPI
