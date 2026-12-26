@@ -56,22 +56,19 @@ def concatenate_files(train_fname, vali_fname, test_fname, read_fn, backend):
 
 
 def concatenate_df(train_df, vali_df, test_df, backend):
-    train_size = len(train_df)
-    vali_size = len(vali_df) if vali_df is not None else 0
+    """Returns the rows of the training, validation and test sets in one data frame, with their split in a column.
 
-    concatenated_df = backend.df_engine.df_lib.concat(
-        [df for df in [train_df, vali_df, test_df] if df is not None], ignore_index=True
-    )
+    The split is set before concatenating, since Dask restarts the index of each data frame in the result.
 
-    def get_split(idx):
-        if idx < train_size:
-            return 0
-        if idx < train_size + vali_size:
-            return 1
-        return 2
-
-    concatenated_df[SPLIT] = concatenated_df.index.to_series().map(get_split).astype(np.int8)
-    return concatenated_df
+    Example:
+        >>> import pandas as pd
+        >>> concatenate_df(pd.DataFrame({"x": [1, 2]}), pd.DataFrame({"x": [3]}), None, LOCAL_BACKEND)[SPLIT].tolist()
+        [0, 0, 1]
+    """
+    data_frames = [
+        df.assign(**{SPLIT: np.int8(split)}) for split, df in enumerate([train_df, vali_df, test_df]) if df is not None
+    ]
+    return backend.df_engine.df_lib.concat(data_frames, ignore_index=True)
 
 
 def concatenate_splits(train_df, vali_df, test_df, backend):
