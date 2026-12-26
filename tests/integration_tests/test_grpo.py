@@ -4,6 +4,7 @@ They run without the `llm` marker on purpose, so CI exercises them on every PR.
 """
 
 import logging
+import math
 
 import pandas as pd
 import pytest
@@ -76,10 +77,14 @@ def test_grpo_scores_sampled_completions_and_trains_adapter(tmpdir):
     REWARD_CALLS.clear()
     model = LudwigModel(_config("record_length_reward"), logging_level=logging.WARN)
 
-    model.train(dataset=_dataset(), output_directory=str(tmpdir), skip_save_processed_input=True)
+    results = model.train(dataset=_dataset(), output_directory=str(tmpdir), skip_save_processed_input=True)
 
     # Every step scores num_generations samples for each prompt of the batch, with the row's answer as reference.
     assert len(REWARD_CALLS) >= 2 * 2 * NUM_GENERATIONS
+    # The training metrics are those of the sampled completions: their loss and their reward, here their length.
+    rewards = [float(len(completion)) for _, completion, _ in REWARD_CALLS]
+    assert min(rewards) <= results.train_stats["training"]["answer"]["reward"][-1] <= max(rewards)
+    assert all(math.isfinite(loss) for loss in results.train_stats["training"]["combined"]["loss"])
     prompts_and_references = {(prompt, reference) for prompt, _, reference in REWARD_CALLS}
     assert prompts_and_references <= {("what is two plus two", "four"), ("name a color", "red")}
     lora_b = [parameter for name, parameter in model.model.model.named_parameters() if "lora_B" in name]

@@ -24,7 +24,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 
-import numpy as np
 import torch
 from transformers import GenerationConfig
 
@@ -55,7 +54,7 @@ from ludwig.utils.llm_utils import (
     remove_left_padding,
 )
 from ludwig.utils.preference_data import get_preference_features
-from ludwig.utils.torch_utils import reg_loss
+from ludwig.utils.torch_utils import copy_to_tensor, reg_loss
 from ludwig.utils.trainer_utils import append_metrics
 
 logger = logging.getLogger(__name__)
@@ -443,9 +442,7 @@ class PreferenceTrainer(AlignmentTrainer):
                 f"The {self.config.type.upper()} trainer needs the column `{self.preference_feature[NAME]}`, but the "
                 "dataset was preprocessed without it. Preprocess it with this model's config."
             )
-        targets[self.preference_feature[NAME]] = torch.from_numpy(np.array(batch[proc_column], copy=True)).to(
-            self.device
-        )
+        targets[self.preference_feature[NAME]] = copy_to_tensor(batch[proc_column], self.device)
         return inputs, targets
 
     def _compute_batch_outcome(self, inputs, targets) -> PreferenceOutcome:
@@ -732,6 +729,29 @@ class GRPOTrainer(AlignmentTrainer):
         self.loss_type = "grpo"
         self._reward_function = None
         self._warned_low_temperature = False
+        self._training_totals = self._empty_training_totals()
+
+    @staticmethod
+    def _empty_training_totals() -> torch.Tensor:
+        """Sums of the losses of the groups of completions, of groups, of the rewards and of completions."""
+        return torch.zeros(4, dtype=torch.float64)
+
+    def train(self, *args, **kwargs):
+        self._training_totals = self._empty_training_totals()  # drop the steps run to tune the batch size
+        return super().train(*args, **kwargs)
+
+    def _pop_training_metrics(self) -> dict[str, dict[str, float]]:
+        """Returns the mean loss and reward since the last call, and resets them.
+
+        GRPO trains on sampled completions, not on the targets, so the metrics of the output feature do not describe
+        its training.
+        """
+        totals = self.distributed.allreduce(self._training_totals.to(self.device, torch.float32))
+        self._training_totals = self._empty_training_totals()
+        loss_sum, num_groups, reward_sum, num_completions = totals
+        loss = (loss_sum / num_groups).item()
+        output_name = next(iter(self.model.output_features))
+        return {output_name: {LOSS: loss, "reward": (reward_sum / num_completions).item()}, COMBINED: {LOSS: loss}}
 
     @property
     def needs_reference_model(self) -> bool:
@@ -798,6 +818,16 @@ class GRPOTrainer(AlignmentTrainer):
                 loss = torch.stack(group_losses).mean() / self.gradient_accumulation_steps
 
         logger.debug(f"GRPO step: mean reward={rewards.mean().item():.4f}, loss={loss.item():.4f}")
+        num_groups = len(group_losses)
+        self._training_totals += torch.tensor(
+            [
+                loss.item() * self.gradient_accumulation_steps * num_groups,
+                num_groups,
+                rewards.sum().item(),
+                rewards.numel(),
+            ],
+            dtype=torch.float64,
+        )
         used_tokens = outputs.get(USED_TOKENS, torch.tensor(0))
         self._backward_and_step(loss, should_step, profiler)
         return loss, {}, used_tokens
