@@ -285,6 +285,8 @@ class BinaryInputFeature(BinaryFeatureMixin, InputFeature):
 
 
 class BinaryOutputFeature(BinaryFeatureMixin, OutputFeature):
+    overall_stats_inputs = (PREDICTIONS, PROBABILITIES)
+
     def __init__(
         self,
         output_feature_config: BinaryOutputFeatureConfig | dict,

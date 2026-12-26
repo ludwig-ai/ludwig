@@ -722,3 +722,49 @@ def test_anomaly_auroc_of_large_scores():
     metric.update(scores[:3], labels[:3])
     metric.update(scores[3:], labels[3:])
     assert metric.compute().item() == pytest.approx(roc_auc_score(labels, scores))
+
+
+_METRICS_WITH_LIST_STATES = {
+    "binary_roc_auc": (lambda: metric_modules.BinaryAUROCMetric(), torch.tensor([0.2, 0.9, 0.4]), [0, 1, 1]),
+    "category_roc_auc": (
+        lambda: metric_modules.CategoryAUROCMetric(num_classes=3),
+        torch.tensor([[0.7, 0.2, 0.1], [0.1, 0.8, 0.1], [0.2, 0.2, 0.6], [0.5, 0.1, 0.4]]),
+        [0, 1, 2, 2],
+    ),
+    "anomaly_auroc": (lambda: metric_modules.AnomalyAUROCMetric(), torch.tensor([0.2, 0.9, 0.4]), [0, 1, 1]),
+}
+
+
+def _compute_with_a_worker_without_examples(rank: int, metric_name: str, port: int, values) -> None:
+    torch.distributed.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=2)
+    try:
+        from ludwig.distributed import init_dist_strategy
+
+        init_dist_strategy("local")
+        create_metric, preds, target = _METRICS_WITH_LIST_STATES[metric_name]
+        metric = create_metric()
+        if rank == 0:
+            # Batches hold the targets in the smallest integer type that fits them.
+            metric.update(preds, torch.tensor(target, dtype=torch.int8))
+        values[rank] = metric.compute().item()
+    finally:
+        torch.distributed.destroy_process_group()
+
+
+@pytest.mark.parametrize("metric_name", sorted(_METRICS_WITH_LIST_STATES))
+def test_metrics_synchronize_with_a_worker_without_examples(metric_name):
+    """A Ray worker gets no examples if there are fewer than workers, but takes part in the synchronization."""
+    import socket
+
+    import torch.multiprocessing as mp
+
+    with socket.socket() as free_socket:
+        free_socket.bind(("127.0.0.1", 0))
+        port = free_socket.getsockname()[1]
+    values = mp.Manager().dict()
+    mp.spawn(_compute_with_a_worker_without_examples, args=(metric_name, port, values), nprocs=2)
+
+    create_metric, preds, target = _METRICS_WITH_LIST_STATES[metric_name]
+    expected_metric = create_metric()
+    expected_metric.update(preds, torch.tensor(target))
+    assert values[0] == values[1] == pytest.approx(expected_metric.compute().item())

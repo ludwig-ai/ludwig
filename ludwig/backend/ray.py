@@ -33,7 +33,7 @@ import torch
 from fsspec.config import conf
 from pyarrow.fs import FSSpecHandler, PyFileSystem
 from ray import ObjectRef
-from ray.train import Checkpoint, RunConfig, ScalingConfig
+from ray.train import Checkpoint, DataConfig, RunConfig, ScalingConfig
 from ray.train.constants import TRAIN_ENABLE_WORKER_SPREAD_ENV
 from ray.train.torch import TorchConfig, TorchTrainer
 from ray.util.dask import ray_dask_get
@@ -470,6 +470,33 @@ def _build_scaling_config(trainer_kwargs: dict[str, Any]) -> ScalingConfig:
     )
 
 
+class _EvaluationDataConfig(DataConfig):
+    """Splits the training data into equal shards, and the data that is evaluated into shards that keep every row.
+
+    Workers that train together need the same number of batches, so Ray drops up to one row per worker of the training
+    data. Metrics have to cover every row, however: a worker whose shard is smaller or empty still takes part in the
+    synchronization of the metrics.
+    """
+
+    def configure(
+        self,
+        datasets: dict[str, ray.data.Dataset],
+        world_size: int,
+        worker_handles: list | None,
+        worker_node_ids: list | None,
+        **kwargs,
+    ) -> list[dict[str, ray.data.DataIterator]]:
+        training_datasets = {name: dataset for name, dataset in datasets.items() if name == "train"}
+        shards = super().configure(training_datasets, world_size, worker_handles, worker_node_ids, **kwargs)
+        for name, dataset in datasets.items():
+            if name not in training_datasets:
+                for rank, shard in enumerate(
+                    dataset.streaming_split(world_size, equal=False, locality_hints=worker_node_ids)
+                ):
+                    shards[rank][name] = shard
+        return shards
+
+
 def run_train_remote(train_loop, trainer_kwargs: dict[str, Any], callbacks=None, datasets=None, train_loop_config=None):
     """Run a distributed training function using Ray TorchTrainer."""
     resolved_kwargs = get_trainer_kwargs(**trainer_kwargs)
@@ -489,6 +516,7 @@ def run_train_remote(train_loop, trainer_kwargs: dict[str, Any], callbacks=None,
             scaling_config=scaling_config,
             run_config=RunConfig(**run_config_kwargs),
             datasets=datasets,
+            dataset_config=_EvaluationDataConfig(),
         )
         result = torch_trainer.fit()
     return result

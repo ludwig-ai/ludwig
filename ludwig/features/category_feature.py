@@ -16,6 +16,7 @@
 import logging
 from typing import Any
 
+import numpy as np
 import torch
 
 from ludwig.constants import (
@@ -402,6 +403,8 @@ class CategoryInputFeature(CategoryFeatureMixin, InputFeature):
 
 
 class CategoryOutputFeature(CategoryFeatureMixin, OutputFeature):
+    overall_stats_inputs = (PREDICTIONS,)
+
     def __init__(
         self,
         output_feature_config: CategoryOutputFeatureConfig | dict,
@@ -576,3 +579,17 @@ class CategoryDistributionOutputFeature(CategoryDistributionFeatureMixin, Catego
     @staticmethod
     def get_schema_cls():
         return CategoryDistributionOutputFeatureConfig
+
+    @staticmethod
+    def calculate_overall_stats(predictions, targets, train_set_metadata):
+        """Computes the statistics of the categories, taking the most likely category of each target distribution.
+
+        Example:
+            >>> import pandas as pd
+            >>> CategoryDistributionOutputFeature.calculate_overall_stats(
+            ...     pd.DataFrame({"predictions": [0, 1]}), pd.Series([[0.9, 0.1], [0.3, 0.7]]), {"idx2str": ["a", "b"]}
+            ... )["confusion_matrix"]
+            [[1, 0], [0, 1]]
+        """
+        most_likely = np.stack(list(targets)).argmax(axis=1)
+        return CategoryOutputFeature.calculate_overall_stats(predictions, most_likely, train_set_metadata)
