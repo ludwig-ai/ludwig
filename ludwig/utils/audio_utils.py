@@ -48,7 +48,8 @@ def get_default_audio(audio_lst: list[TorchAudioTuple]) -> TorchAudioTuple:
         return default_audio_tensor, 16000
 
     sampling_rates = [audio[1] for audio in audio_lst]
-    tensor_list = [audio[0] for audio in audio_lst]
+    # Only the first channel is used for the features, and the number of channels can differ.
+    tensor_list = [audio[0][:1] for audio in audio_lst]
 
     for i, tensor in enumerate(tensor_list):
         if tensor.shape[1] > DEFAULT_AUDIO_TENSOR_LENGTH:
