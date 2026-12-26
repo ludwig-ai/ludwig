@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timedelta, timezone, UTC
 from itertools import combinations
 from random import Random, randrange
@@ -335,6 +336,13 @@ def test_stratify_split_few_rows_per_category(df_engine, n_categories, n_rows, a
     assert [len(split) for split in splits] == pytest.approx(len(categories) * np.array([0.7, 0.1, 0.2]), abs=atol)
     assert sorted(np.concatenate(splits)) == sorted(categories)
     assert set(splits[0]) == set(categories)
+
+
+def test_stratify_split_logs_why_it_splits_without_scikit_learn(caplog):
+    with caplog.at_level(logging.INFO, logger="ludwig.data.split"):
+        _split_by_category(["a"] * 60 + ["b"] * 40, (0.8, 0.2, 0.0))
+
+    assert "without scikit-learn, which refused probabilities [0.8, 0.2, 0.0] for 100 rows" in caplog.text
 
 
 def test_stratify_split_keeps_the_splits_of_scikit_learn():

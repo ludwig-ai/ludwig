@@ -199,9 +199,13 @@ def stratify_split_dataframe(
 
         relative_frac_test = frac_test / (frac_val + frac_test)
         df_val, df_test = _safe_stratify(df_temp, column, relative_frac_test)
-    except ValueError:
+    except ValueError as error:
         # scikit-learn refuses empty splits, and splits with fewer rows than there are categories. What it can split
         # stays as it is, because otherwise models that are already trained would be tested on their training rows.
+        logger.info(
+            f"Splitting the rows by {column!r} without scikit-learn, which refused probabilities {probabilities} for "
+            f"{len(df)} rows: {error}"
+        )
         splits = stratified_split_indices(df[column].factorize()[0], probabilities, random_seed)
         df_train, df_val, df_test = df[splits == 0], df[splits == 1], df[splits == 2]
 
