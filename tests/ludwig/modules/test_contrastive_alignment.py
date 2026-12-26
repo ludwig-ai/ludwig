@@ -98,8 +98,8 @@ class TestContrastiveAlignmentLoss:
         assert learnable.log_temperature.requires_grad
         # Both should start at log(1/0.07).
         expected = math.log(1.0 / 0.07)
-        assert abs(float(fixed.log_temperature) - expected) < 1e-5
-        assert abs(float(learnable.log_temperature) - expected) < 1e-5
+        assert abs(fixed.log_temperature.detach().item() - expected) < 1e-5
+        assert abs(learnable.log_temperature.detach().item() - expected) < 1e-5
 
     def test_backward_populates_encoder_grads(self):
         """The loss gradient must flow into the per-feature encoder inputs so an upstream encoder is actually

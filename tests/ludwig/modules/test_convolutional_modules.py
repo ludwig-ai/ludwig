@@ -186,8 +186,7 @@ def test_conv1d_stack(layers: list | None, num_layers: int | None, dropout: floa
         assert out_tensor.size() == (BATCH_SIZE, output_seq_size, NUM_FILTERS + 2)
 
     # check for parameter updates
-    target = torch.randn(conv1_stack.output_shape)
-    _, tpc, upc, not_updated = check_module_parameters_updated(conv1_stack, (input,), target)
+    _, tpc, upc, not_updated = check_module_parameters_updated(conv1_stack, (input,))
     if dropout == 0:
         # all trainable parameters should be updated
         assert tpc == upc, (
@@ -313,8 +312,7 @@ def test_parallel_conv1d_stack(stacked_layers: list | None, dropout: float) -> N
     assert out_tensor.size() == (BATCH_SIZE, *parallel_conv1d_stack.output_shape)
 
     # check for parameter updates
-    target = torch.randn(parallel_conv1d_stack.output_shape)
-    _, tpc, upc, not_updated = check_module_parameters_updated(parallel_conv1d_stack, (input,), target)
+    _, tpc, upc, not_updated = check_module_parameters_updated(parallel_conv1d_stack, (input,))
     if dropout == 0:
         # all trainable parameters should be updated
         assert tpc == upc, (

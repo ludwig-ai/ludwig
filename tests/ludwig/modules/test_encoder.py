@@ -143,12 +143,8 @@ def test_image_encoders_stacked_2dcnn():
     )
 
     # test for parameter updates
-    # generate tensors for parameter update test
-    target = torch.rand(output_shape)
     image_tensor = torch.rand(input_image.shape)
-
-    # check for parameter updates
-    fpc, tpc, upc, not_updated = check_module_parameters_updated(encoder, (image_tensor,), target)
+    fpc, tpc, upc, not_updated = check_module_parameters_updated(encoder, (image_tensor,))
     assert upc == tpc, (
         f"Not all trainable parameters updated.  Parameters not updated: {not_updated}.  Module structure\n{encoder}"
     )
@@ -199,12 +195,8 @@ def test_image_encoders_mlpmixer():
     assert encoder.mlp_mixer.patch_conv.kernel_size == (5, 5)
 
     # test for parameter updates
-    # generate tensors for parameter update test
-    target = torch.rand(output_shape)
     image_tensor = torch.rand(input_image.shape)
-
-    # check for parameter updates
-    fpc, tpc, upc, not_updated = check_module_parameters_updated(encoder, (image_tensor,), target)
+    fpc, tpc, upc, not_updated = check_module_parameters_updated(encoder, (image_tensor,))
     assert upc == tpc, (
         f"Not all trainable parameters updated.  Parameters not updated: {not_updated}.  Module structure\n{encoder}"
     )

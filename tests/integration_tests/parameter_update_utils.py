@@ -16,7 +16,7 @@ class ParameterUpdateError(Exception):
 def check_module_parameters_updated(
     module: LudwigModule,
     module_input_args: tuple,
-    module_target: torch.Tensor,
+    module_target: torch.Tensor | None = None,
     loss_function: Callable | None = None,
     max_steps: int = 1,
     learning_rate: float = 0.001,
@@ -26,7 +26,8 @@ def check_module_parameters_updated(
     Args:
         module: (LudwigModel) model to be tested.
         module_input_args: (tuple) input for model
-        module_target: (Tensor) target values for computing loss and parameter updates
+        module_target: (Tensor or None) target values for computing loss and parameter updates. If None, a random
+            target with the shape of the module output is used.
         loss_function: (None or Callable) Optional for module specific loss calculation
         max_steps: (int, default=1) maximum number of steps allowed to test for parameter
             updates.
@@ -59,7 +60,6 @@ def check_module_parameters_updated(
         return arg
 
     module_input_args = tuple(_move_to_device(arg) for arg in module_input_args)
-    module_target = module_target.to(device)
 
     optimizer = torch.optim.SGD(module.parameters(), lr=learning_rate)
     module.train(True)
@@ -86,23 +86,23 @@ def check_module_parameters_updated(
             # do update of model parameters
             optimizer.zero_grad()
             if isinstance(module_output, torch.Tensor):
-                module_target = module_target.to(device=module_output.device)
-                loss = loss_function(module_output, module_target)
-            elif isinstance(module_output, dict):
-                if "logits" in module_output:
-                    module_target = module_target.to(device=module_output["logits"].device)
-                    loss = loss_function(module_output["logits"], module_target)
-                elif ENCODER_OUTPUT in module_output:
-                    module_target = module_target.to(device=module_output[ENCODER_OUTPUT].device)
-                    loss = loss_function(module_output[ENCODER_OUTPUT], module_target)
-                elif "combiner_output" in module_output:
-                    module_target = module_target.to(device=module_output["combiner_output"].device)
-                    loss = loss_function(module_output["combiner_output"], module_target)
+                loss_input = module_output
+            elif isinstance(module_output, dict) and "logits" in module_output:
+                loss_input = module_output["logits"]
+            elif isinstance(module_output, dict) and ENCODER_OUTPUT in module_output:
+                loss_input = module_output[ENCODER_OUTPUT]
+            elif isinstance(module_output, dict) and "combiner_output" in module_output:
+                loss_input = module_output["combiner_output"]
             elif isinstance(module_output, (list, tuple)):
-                module_target = module_target.to(device=module_output[0].device)
-                loss = loss_function(module_output[0], module_target)
+                loss_input = module_output[0]
             else:
                 raise ValueError(f"Unexpected output type.  Module type found is {type(module_output)}")
+
+            if module_target is None:
+                # Build the target once, so that every step pulls the output toward the same values.
+                module_target = torch.rand_like(loss_input.detach())
+            module_target = module_target.to(device=loss_input.device)
+            loss = loss_function(loss_input, module_target)
 
             loss.backward()
             optimizer.step()

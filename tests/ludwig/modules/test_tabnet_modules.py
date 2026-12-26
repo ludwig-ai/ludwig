@@ -174,8 +174,7 @@ def test_tabnet(
     assert tabnet.input_dtype == torch.float32
 
     # check for parameter updates
-    target = torch.randn([batch_size, 1])
-    fpc, tpc, upc, not_updated = check_module_parameters_updated(tabnet, (input_tensor,), target)
+    fpc, tpc, upc, not_updated = check_module_parameters_updated(tabnet, (input_tensor,))
 
     if batch_size == 1:
         # for single record batches, batchnorm layer is bypassed, only a subset of parameters are updated
