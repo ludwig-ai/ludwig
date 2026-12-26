@@ -16,11 +16,13 @@
 
 import logging
 from functools import partial
+from typing import Any
 
 import torch
 
 from ludwig.constants import (
     COLUMN,
+    IGNORE_INDEX_TOKEN_ID,
     LAST_PREDICTIONS,
     LENGTHS,
     NAME,
@@ -43,6 +45,7 @@ from ludwig.features.feature_utils import (
     compute_sequence_probability,
     compute_token_probabilities,
 )
+from ludwig.modules.loss_modules import get_padding_id
 from ludwig.schema.features.sequence_feature import SequenceInputFeatureConfig, SequenceOutputFeatureConfig
 from ludwig.types import (
     FeatureMetadataDict,
@@ -348,6 +351,24 @@ class SequenceInputFeature(SequenceFeatureMixin, InputFeature):
         return _SequencePreprocessing(metadata)
 
 
+def set_padding_id_of_loss(feature_config: SequenceOutputFeatureConfig, feature_metadata: FeatureMetadataDict) -> None:
+    """Sets the padding id of the vocabulary in the config of a loss that compares tokens, so that padding does not
+    count. Pretrained tokenizers have their own padding id.
+
+    Args:
+        feature_config: Config of a sequence or text output feature.
+        feature_metadata: Metadata of the feature.
+
+    Example:
+        >>> config = SequenceOutputFeatureConfig.from_dict({"name": "tags"})
+        >>> set_padding_id_of_loss(config, {"pad_idx": 0})
+        >>> config.loss.padding_id
+        0
+    """
+    if "padding_id" in type(feature_config.loss).model_fields and feature_metadata.get("pad_idx") is not None:
+        feature_config.loss.padding_id = feature_metadata["pad_idx"]
+
+
 class SequenceOutputFeature(SequenceFeatureMixin, OutputFeature):
     def __init__(
         self,
@@ -356,6 +377,12 @@ class SequenceOutputFeature(SequenceFeatureMixin, OutputFeature):
         **kwargs,
     ):
         super().__init__(output_feature_config, output_features, **kwargs)
+        # LLMs predict the next token, and mark the tokens of the targets that do not count with IGNORE_INDEX_TOKEN_ID.
+        # Other models pad the targets with the padding id of their vocabulary.
+        self.predicts_next_token = output_feature_config.decoder.type == "text_extractor"
+        self.target_padding_id = IGNORE_INDEX_TOKEN_ID if self.predicts_next_token else get_padding_id(self.loss)
+        if "padding_id" in type(self.loss).model_fields:
+            self.loss = self.loss.model_copy(update={"padding_id": self.target_padding_id})
         self.decoder_obj = self.initialize_decoder(output_feature_config.decoder)
         self._setup_loss()
         self._setup_metrics()
@@ -365,6 +392,9 @@ class SequenceOutputFeature(SequenceFeatureMixin, OutputFeature):
 
     def create_predict_module(self) -> PredictModule:
         return _SequencePredict(self.loss.type)
+
+    def metric_kwargs(self) -> dict[str, Any]:
+        return {"padding_id": self.target_padding_id}
 
     def get_prediction_set(self):
         return self.decoder_obj.get_prediction_set()
@@ -386,6 +416,7 @@ class SequenceOutputFeature(SequenceFeatureMixin, OutputFeature):
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
         feature_config.decoder.vocab_size = feature_metadata["vocab_size"]
         feature_config.decoder.max_sequence_length = feature_metadata["max_sequence_length"]
+        set_padding_id_of_loss(feature_config, feature_metadata)
         class_weights = getattr(feature_config.loss, "class_weights", None)  # not all losses support them
         if isinstance(class_weights, (list, tuple)):
             if len(feature_config.loss.class_weights) != feature_config.decoder.vocab_size:

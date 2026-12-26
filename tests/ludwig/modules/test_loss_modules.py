@@ -6,11 +6,12 @@ import torch
 import torch.nn.functional as F
 from pydantic import ValidationError
 
+from ludwig.distributed import init_dist_strategy
 from ludwig.features.category_feature import CategoryOutputFeature
 from ludwig.features.set_feature import SetOutputFeature
 from ludwig.features.text_feature import TextOutputFeature
 from ludwig.modules import loss_modules
-from ludwig.modules.metric_modules import SequenceSoftmaxCrossEntropyMetric
+from ludwig.modules.metric_modules import LossMetric
 from ludwig.schema.features.loss.loss import (
     BWCEWLossConfig,
     CORNLossConfig,
@@ -18,16 +19,19 @@ from ludwig.schema.features.loss.loss import (
     DROCCLossConfig,
     EntropicOpenSetLossConfig,
     HuberLossConfig,
+    LovaszSoftmaxLossConfig,
     MAELossConfig,
     MAPELossConfig,
     MSELossConfig,
     NextTokenSoftmaxCrossEntropyLossConfig,
+    NTXentLossConfig,
     ObjectosphereLossConfig,
     RMSELossConfig,
     RMSPELossConfig,
     SequenceSoftmaxCrossEntropyLossConfig,
     SigmoidCrossEntropyLossConfig,
     SoftmaxCrossEntropyLossConfig,
+    SparsemaxLossConfig,
 )
 from ludwig.schema.model_config import ModelConfig
 from ludwig.utils import strings_utils
@@ -575,10 +579,113 @@ def test_unique_tokens_of_sequences():
     expected = torch.nn.functional.cross_entropy(preds.reshape(-1, 6), first_occurrences.reshape(-1))
     assert torch.isclose(loss_modules.SequenceSoftmaxCrossEntropyLoss(config)(preds, target), expected)
     # Batches are weighted by the tokens that count.
-    assert SequenceSoftmaxCrossEntropyMetric(config).get_weight(preds, target) == 4
+    assert LossMetric(config).get_weight(preds, target) == 4
 
 
 @pytest.mark.parametrize("robust_lambda", [-0.1, 1.1])
 def test_robust_lambda_is_a_share(robust_lambda: float):
     with pytest.raises(ValueError):
         SoftmaxCrossEntropyLossConfig(robust_lambda=robust_lambda)
+
+
+def _loss_of_batches(config, preds: torch.Tensor, target: torch.Tensor, batch_size: int) -> float:
+    """Returns the loss that evaluation reports for the examples, given in batches of the given size."""
+    init_dist_strategy("local")
+    metric = LossMetric(config)
+    for start in range(0, len(target), batch_size):
+        metric.update(preds[start : start + batch_size], target[start : start + batch_size])
+    return metric.compute().item()
+
+
+_CLASS_WEIGHTS = [0.5, 1.0, 4.0]
+
+
+@pytest.mark.parametrize(
+    "config,preds,target",
+    [
+        pytest.param(
+            SoftmaxCrossEntropyLossConfig(class_weights=_CLASS_WEIGHTS),
+            torch.randn(7, 3, generator=torch.Generator().manual_seed(0)),
+            torch.tensor([0, 2, 1, 2, 0, 0, 1]),
+            id="classes",
+        ),
+        pytest.param(
+            SoftmaxCrossEntropyLossConfig(class_weights=_CLASS_WEIGHTS),
+            torch.randn(7, 3, generator=torch.Generator().manual_seed(1)),
+            torch.softmax(torch.randn(7, 3, generator=torch.Generator().manual_seed(2)), dim=-1),
+            id="distributions",
+        ),
+        pytest.param(
+            SoftmaxCrossEntropyLossConfig(class_weights=_CLASS_WEIGHTS),
+            torch.randn(7, 3, 2, 2, generator=torch.Generator().manual_seed(3)),
+            torch.randint(0, 3, (7, 2, 2), generator=torch.Generator().manual_seed(4)),
+            id="segmentation",
+        ),
+        pytest.param(
+            SequenceSoftmaxCrossEntropyLossConfig(class_weights=[1.0, 1.0, 0.0, 1.0, 3.0]),
+            torch.randn(7, 4, 5, generator=torch.Generator().manual_seed(5)),
+            torch.tensor(
+                [[4, 3, 0, 2], [3, 0, 2, 2], [4, 4, 4, 0], [0, 2, 2, 2], [3, 3, 0, 2], [4, 0, 2, 2], [3, 0, 2, 2]]
+            ),
+            id="tokens",
+        ),
+        pytest.param(
+            LovaszSoftmaxLossConfig(),
+            torch.randn(7, 3, 2, 2, generator=torch.Generator().manual_seed(6)),
+            torch.randint(0, 3, (7, 2, 2), generator=torch.Generator().manual_seed(7)),
+            id="lovasz",
+        ),
+    ],
+)
+def test_loss_of_a_dataset_does_not_depend_on_the_batch_size(config, preds, target):
+    expected = _loss_of_batches(config, preds, target, batch_size=len(target))
+    for batch_size in (1, 2, 3):
+        assert _loss_of_batches(config, preds, target, batch_size) == pytest.approx(expected, rel=1e-5)
+
+
+def test_lovasz_loss_is_the_mean_over_the_classes_in_each_image():
+    loss = loss_modules.LovaszSoftmaxLoss(LovaszSoftmaxLossConfig())
+    preds = torch.randn(2, 4, 3, 3, generator=torch.Generator().manual_seed(0))
+    target = torch.tensor([[[0, 0, 0], [0, 1, 1], [1, 1, 1]], [[3, 3, 3], [3, 3, 3], [3, 3, 3]]])
+    assert loss(preds, target) == pytest.approx(
+        ((loss(preds[:1], target[:1]) + loss(preds[1:], target[1:])) / 2).item()
+    )
+    # An image with one class has the loss of that class alone, as if there were no others.
+    single_class = loss(preds[1:], target[1:]).item()
+    assert single_class == pytest.approx(loss(preds[1:, [3, 0, 1, 2]], torch.zeros_like(target[1:])).item())
+
+
+def test_nt_xent_loss_skips_a_row_without_its_pair():
+    loss = loss_modules.NTXentLoss(NTXentLossConfig())
+    preds = torch.randn(5, 4, generator=torch.Generator().manual_seed(0))
+    target = torch.zeros(5)
+    assert loss(preds, target) == loss(preds[:4], target[:4])
+    assert loss.get_weight(preds, target) == 4
+    assert loss(preds[:1], target[:1]) == 0 and loss.get_weight(preds[:1], target[:1]) == 0
+    # The value of a batch without pairs does not count.
+    assert _loss_of_batches(NTXentLossConfig(), preds, target, batch_size=4) == loss(preds[:4], target[:4]).item()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [SequenceSoftmaxCrossEntropyLossConfig(padding_id=0), SparsemaxLossConfig(padding_id=0)],
+    ids=["softmax", "sparsemax"],
+)
+def test_token_losses_skip_the_padding_of_the_vocabulary(config):
+    """Pretrained tokenizers have their own padding id, and Ludwig's padding id 2 is a token like any other then."""
+    loss = loss_modules.create_loss(config)
+    preds = torch.randn(2, 4, 6, generator=torch.Generator().manual_seed(0))
+    target = torch.tensor([[5, 2, 0, 0], [2, 4, 3, 0]])
+    is_target = target != 0
+    assert loss(preds, target) == pytest.approx(loss(preds[is_target][None], target[is_target][None]).item())
+    assert loss.get_weight(preds, target) == 5
+
+
+def test_next_token_loss_only_skips_masked_tokens():
+    """Only LLMs predict the next token. All their tokens count, also those with the padding id of other models."""
+    loss = loss_modules.NextTokenSoftmaxCrossEntropyLoss(NextTokenSoftmaxCrossEntropyLossConfig(padding_id=0))
+    preds = torch.randn(1, 4, 6, generator=torch.Generator().manual_seed(0))
+    target = torch.tensor([[-100, 2, 0, 5]])
+    expected = F.cross_entropy(preds[0, :-1], target[0, 1:])
+    assert loss(preds, target) == pytest.approx(expected.item())
+    assert loss.get_weight(preds, target) == 3

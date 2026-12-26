@@ -37,6 +37,7 @@ from ludwig.constants import (
 )
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.metadata import LOSS_METADATA
+from ludwig.schema.metadata.parameter_metadata import INTERNAL_ONLY
 from ludwig.utils.registry import Registry
 
 ROBUST_LAMBDA_DESCRIPTION = (
@@ -72,6 +73,20 @@ CLASS_SIMILARITIES_TEMPERATURE_DESCRIPTION = (
     "provided otherwise for each datapoint. The intuition behind it is that errors between similar classes are more "
     "tolerable than errors between really different classes."
 )
+
+
+def PaddingIdField():
+    """The id that pads the target sequences of the losses that compare tokens, set from the feature's vocabulary."""
+    return schema_utils.Integer(
+        default=None,
+        allow_none=True,
+        description=(
+            "The id of the padding token of the target sequences, which does not count. It is set from the vocabulary "
+            "of the feature, or to -100 for LLMs, which mask the tokens that are not targets with it. Without it, it "
+            "is the padding id of Ludwig's own vocabularies."
+        ),
+        parameter_metadata=INTERNAL_ONLY,
+    )
 
 
 @DeveloperAPI
@@ -374,6 +389,8 @@ class SequenceSoftmaxCrossEntropyLossConfig(BaseLossConfig):
         description="If true, only the first occurrence of each token in a sequence counts.",
         parameter_metadata=LOSS_METADATA["SequenceSoftmaxCrossEntropyLoss"]["unique"],
     )
+
+    padding_id: int | None = PaddingIdField()
 
     @classmethod
     def name(self) -> str:
@@ -902,6 +919,8 @@ class SparsemaxLossConfig(BaseLossConfig):
         description="Weight of the loss.",
     )
 
+    padding_id: int | None = PaddingIdField()
+
     @classmethod
     def name(cls) -> str:
         return "Sparsemax Loss"
@@ -927,6 +946,8 @@ class Entmax15LossConfig(BaseLossConfig):
         default=1.0,
         description="Weight of the loss.",
     )
+
+    padding_id: int | None = PaddingIdField()
 
     @classmethod
     def name(cls) -> str:

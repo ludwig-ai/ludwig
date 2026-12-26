@@ -36,7 +36,7 @@ from ludwig.encoders.registry import get_encoder_cls
 from ludwig.features.feature_utils import get_input_size_with_dependencies
 from ludwig.modules.fully_connected_modules import FCStack
 from ludwig.modules.loss_modules import create_loss
-from ludwig.modules.metric_modules import LossMetric, LudwigMetric, MeanMetric
+from ludwig.modules.metric_modules import LudwigMetric
 from ludwig.modules.metric_registry import get_metric_classes, get_metric_cls, get_metric_tensor_input
 from ludwig.modules.reduction_modules import SequenceReducer
 from ludwig.schema.features.base import BaseFeatureConfig, BaseOutputFeatureConfig
@@ -421,21 +421,6 @@ class OutputFeature(BaseFeature, LudwigModule, ABC):
         prediction_key = output_feature_utils.get_feature_concat_name(feature_name, loss_class.get_loss_inputs())
         return self.train_loss_function(predictions[prediction_key], targets)
 
-    def eval_loss(self, targets: Tensor, predictions: dict[str, Tensor]) -> Tensor:
-        loss_class = type(self.train_loss_function)
-        prediction_key = loss_class.get_loss_inputs()
-        preds = predictions[prediction_key].detach()
-        if isinstance(self.eval_loss_metric, MeanMetric):
-            # MeanMetric stores the running average externally; get_current_value() computes the
-            # batch loss without touching that state (metrics are updated in update_metrics()).
-            return self.eval_loss_metric.get_current_value(preds, targets)
-        # For non-MeanMetric eval_loss_metrics (e.g. MSEMetric / MeanSquaredError), calling
-        # self.eval_loss_metric(preds, targets) would invoke forward() which updates the metric's
-        # running sum — double-counting each batch because update_metrics() already called update().
-        # Compute the batch loss directly via the stateless train_loss_function instead.
-        with torch.no_grad():
-            return self.train_loss_function(preds, targets)
-
     def _setup_loss(self) -> None:
         self.train_loss_function = create_loss(self.loss)
         self._eval_loss_metric = NonPropertyModuleWrapper(get_metric_cls(self.type(), self.loss.type)(config=self.loss))
@@ -443,9 +428,7 @@ class OutputFeature(BaseFeature, LudwigModule, ABC):
     def _setup_metrics(self) -> None:
         kwargs = {}
         for name, cls in get_metric_classes(self.type()).items():
-            if cls.can_report(self) and isinstance(cls, LossMetric):
-                kwargs[name] = cls(config=self.loss, **self.metric_kwargs())
-            elif cls.can_report(self):
+            if cls.can_report(self):
                 kwargs[name] = cls(**self.metric_kwargs())
         self._metric_functions = {
             LOSS: self.eval_loss_metric,

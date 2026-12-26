@@ -76,7 +76,26 @@ def create_loss(config: BaseLossConfig) -> nn.Module:
     return loss_impl_registry[type(config)](config)
 
 
-class LogitsInputsMixin:
+class LossMixin:
+    """What every loss has besides ``forward``."""
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
+        """Returns the total weight of what the loss of a batch is the mean of: by default, its number of examples.
+
+        Evaluation weighs the loss of each batch with it, so that the loss of a dataset does not depend on the batch size.
+
+        Args:
+            preds: The input of the loss.
+            target: The targets of the batch.
+
+        Example:
+            >>> MSELoss(MSELossConfig()).get_weight(torch.zeros(4), torch.zeros(4))
+            4
+        """
+        return target.shape[0] if target.ndim else 1
+
+
+class LogitsInputsMixin(LossMixin):
     @classmethod
     def get_loss_inputs(cls):
         """Maps loss to the desired predicted input type."""
@@ -182,6 +201,36 @@ class CrossEntropyOptions(nn.Module):
         return loss
 
 
+def get_padding_id(config: BaseLossConfig) -> int:
+    """Returns the id that pads the target sequences of a loss that compares tokens.
+
+    Models saved before the loss config had the padding id pad with the one of Ludwig's own vocabularies.
+
+    Example:
+        >>> get_padding_id(SparsemaxLossConfig(padding_id=0))
+        0
+    """
+    padding_id = getattr(config, "padding_id", None)
+    return strings_utils.SpecialSymbol.PADDING.value if padding_id is None else padding_id
+
+
+def is_target_token(target: Tensor, padding_id: int) -> Tensor:
+    """Returns which tokens of target sequences count: neither padding nor masked.
+
+    LLMs mark the tokens that are not part of the targets with ``IGNORE_INDEX_TOKEN_ID``, which is their padding id.
+    Other models pad the targets with the padding id of their vocabulary.
+
+    Args:
+        target: Integer tensor [B, S].
+        padding_id: The id that pads the sequences.
+
+    Example:
+        >>> is_target_token(torch.tensor([[5, 7, 2, 2]]), padding_id=2)
+        tensor([[ True,  True, False, False]])
+    """
+    return (target != padding_id) & (target != IGNORE_INDEX_TOKEN_ID)
+
+
 def is_first_occurrence(target: Tensor) -> Tensor:
     """Returns which elements of each sequence are not a repetition of an earlier element.
 
@@ -263,12 +312,16 @@ class SoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
             preds, target = preds.movedim(1, -1).flatten(0, -2), target.flatten()
         return self.options(preds, target, self.loss_fn.weight)
 
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
+        """With class weights, the loss is the mean weighted by the class of each target, unless the targets are
+        distributions."""
+        if self.loss_fn.weight is None or target.is_floating_point():
+            return super().get_weight(preds, target)
+        return self.loss_fn.weight.to(target.device)[target.long()].sum()
+
 
 @register_loss(SequenceSoftmaxCrossEntropyLossConfig)
 class SequenceSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
-    # Which tokens do not count, unless the targets are masked.
-    ignore_index = strings_utils.SpecialSymbol.PADDING.value
-
     def __init__(self, config: SequenceSoftmaxCrossEntropyLossConfig):
         """
         Params:
@@ -279,6 +332,7 @@ class SequenceSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
         self.loss_fn = nn.CrossEntropyLoss(weight=weight)
         self.options = CrossEntropyOptions(config)
         self.unique = config.unique
+        self.padding_id = get_padding_id(config)
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """
@@ -295,29 +349,35 @@ class SequenceSoftmaxCrossEntropyLoss(nn.Module, LogitsInputsMixin):
     def mask_target(self, target: Tensor) -> Tensor:
         """Returns the target with `IGNORE_INDEX_TOKEN_ID` in place of the tokens that do not count."""
         target = target.long()
-        # LLMs mask what is not part of the target. For them, the padding id of the other models is a token like any
-        # other, and often the one that ends a response.
-        if not (target == IGNORE_INDEX_TOKEN_ID).any():
-            target = target.masked_fill(target == self.ignore_index, IGNORE_INDEX_TOKEN_ID)
+        target = target.masked_fill(~is_target_token(target, self.padding_id), IGNORE_INDEX_TOKEN_ID)
         if self.unique and target.dim() == 2:
             target = target.masked_fill(~is_first_occurrence(target), IGNORE_INDEX_TOKEN_ID)
         return target
 
-    def count_targets(self, target: Tensor) -> Tensor:
-        """Returns the number of tokens that the loss is the mean of."""
-        return (self.mask_target(target) != IGNORE_INDEX_TOKEN_ID).sum()
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
+        """Returns the number of tokens that the loss is the mean of, or the sum of their class weights."""
+        target = self.mask_target(target)
+        is_target = target != IGNORE_INDEX_TOKEN_ID
+        if self.loss_fn.weight is None:
+            return is_target.sum()
+        return self.loss_fn.weight.to(target.device)[target[is_target]].sum()
 
 
 class TokenLoss(nn.Module, LogitsInputsMixin):
     """Base class of losses that compare classes, of whole examples or of each token of a sequence."""
 
+    def __init__(self, config: SparsemaxLossConfig | Entmax15LossConfig):
+        super().__init__()
+        self.padding_id = get_padding_id(config)
+
     def is_target(self, target: Tensor) -> Tensor:
         """Returns which elements count: all classes of examples, but not the padding of sequences."""
         if target.dim() == 1:
             return torch.ones_like(target, dtype=torch.bool)
-        # LLMs mask what is not part of the target. For them, the padding id is a token like any other.
-        is_masked = target == IGNORE_INDEX_TOKEN_ID
-        return ~is_masked if is_masked.any() else target != strings_utils.SpecialSymbol.PADDING.value
+        return is_target_token(target, self.padding_id)
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
+        return self.is_target(target).sum()
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """
@@ -336,7 +396,11 @@ class NextTokenSoftmaxCrossEntropyLoss(SequenceSoftmaxCrossEntropyLoss):
     # Compares the logits of each position with the target of the next one. Other losses need targets that are shifted
     # already if they are used for next token predictions.
     shifts_targets = True
-    ignore_index = IGNORE_INDEX_TOKEN_ID
+
+    def __init__(self, config: SequenceSoftmaxCrossEntropyLossConfig):
+        super().__init__(config)
+        # Only LLMs predict the next token, and they mask the tokens that are not part of the targets.
+        self.padding_id = IGNORE_INDEX_TOKEN_ID
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """
@@ -349,6 +413,9 @@ class NextTokenSoftmaxCrossEntropyLoss(SequenceSoftmaxCrossEntropyLoss):
         """
         # The logits at position i are for the token at position i + 1. There is no target for those of the last one.
         return super().forward(preds[:, :-1, :], target[:, 1:])
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
+        return super().get_weight(preds, target[:, 1:])
 
 
 @register_loss(SigmoidCrossEntropyLossConfig)
@@ -391,7 +458,7 @@ class CORNLoss(nn.Module, LogitsInputsMixin):
         return corn_loss(preds, target, num_classes=num_classes)
 
 
-class AnomalyScoreInputsMixin:
+class AnomalyScoreInputsMixin(LossMixin):
     """Mixin for anomaly detection losses: consume anomaly_score tensor (not logits)."""
 
     @classmethod
@@ -477,6 +544,9 @@ class DROCCLoss(nn.Module, AnomalyScoreInputsMixin):
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         return _mean_or_zero(preds[is_not_anomaly(target)])
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
+        return is_not_anomaly(target).sum()
 
 
 def _as_two_classes(logits: Tensor) -> Tensor:
@@ -668,7 +738,9 @@ class LovaszSoftmaxLoss(nn.Module, LogitsInputsMixin):
     benchmarks.
 
     Inputs are expected as class logits of shape ``[B, C, H, W]`` and integer
-    targets of shape ``[B, H, W]``.
+    targets of shape ``[B, H, W]``. The loss is the mean over the images of the
+    mean over the classes that are in each image, so that it does not depend on
+    which images are batched together.
 
     Reference:
         Berman et al., "The Lovasz-Softmax Loss: A Tractable Surrogate for
@@ -687,8 +759,10 @@ class LovaszSoftmaxLoss(nn.Module, LogitsInputsMixin):
             target: Long tensor  [B, H, W]    of integer class indices.
         """
         num_classes = preds.shape[1]
-        probas = F.softmax(preds, dim=1)  # [B, C, H, W]
-        return self._lovasz_softmax(probas, target, num_classes)
+        probas = F.softmax(preds, dim=1).movedim(1, -1).flatten(1, 2)  # [B, H * W, C]
+        labels = target.flatten(1)  # [B, H * W]
+        losses = [self._lovasz_softmax_flat(probas[i], labels[i], num_classes) for i in range(len(probas))]
+        return torch.stack(losses).mean() if losses else preds.sum() * 0.0
 
     @staticmethod
     def _lovasz_grad(gt_sorted: Tensor) -> Tensor:
@@ -704,26 +778,18 @@ class LovaszSoftmaxLoss(nn.Module, LogitsInputsMixin):
 
     def _lovasz_softmax_flat(self, probas: Tensor, labels: Tensor, num_classes: int) -> Tensor:
         """Compute the Lovasz-Softmax loss on pixel-flattened tensors."""
-        if probas.numel() == 0:
-            return probas * 0.0
-        loss = torch.zeros(1, device=probas.device, dtype=probas.dtype)
+        losses = []
         for c in range(num_classes):
             fg = (labels == c).float()  # foreground indicator for class c
             if fg.sum() == 0:
-                continue
+                continue  # the IoU of a class that is not in the image is not defined
             class_pred = probas[:, c]
             errors = (fg - class_pred).abs()
             errors_sorted, perm = torch.sort(errors, descending=True)
             gt_sorted = fg[perm]
             grad = self._lovasz_grad(gt_sorted)
-            loss += torch.dot(errors_sorted, grad)
-        return loss.squeeze(0) / num_classes
-
-    def _lovasz_softmax(self, probas: Tensor, labels: Tensor, num_classes: int) -> Tensor:
-        B, C, H, W = probas.shape
-        probas_flat = probas.permute(0, 2, 3, 1).contiguous().view(-1, C)  # [B*H*W, C]
-        labels_flat = labels.view(-1)  # [B*H*W]
-        return self._lovasz_softmax_flat(probas_flat, labels_flat, num_classes)
+            losses.append(torch.dot(errors_sorted, grad))
+        return torch.stack(losses).mean() if losses else probas.sum() * 0.0
 
 
 @register_loss(NTXentLossConfig)
@@ -760,20 +826,21 @@ class NTXentLoss(nn.Module, LogitsInputsMixin):
             preds:  Float tensor [B, D] of vector embeddings (logits output).
             target: Unused; required for interface compatibility.
         """
+        preds = preds[: self.get_weight(preds, target)]  # a last row without its pair does not count
+        if not len(preds):
+            return preds.sum() * 0.0
         z = F.normalize(preds, dim=1)  # [B, D]
         sim = torch.mm(z, z.T) / self.temperature  # [B, B]
-        B = z.shape[0]
         # Mask out self-similarities
-        mask = torch.eye(B, dtype=torch.bool, device=z.device)
-        sim.masked_fill_(mask, float("-inf"))
+        sim.fill_diagonal_(float("-inf"))
         # Positive-pair labels: pair (i, j) where j = i XOR 1
         # (even i -> i+1, odd i -> i-1) -- standard SimCLR pairing.
-        if B >= 2 and B % 2 == 0:
-            labels = torch.arange(B, device=z.device) ^ 1
-        else:
-            # Degenerate batch: use nearest non-self neighbour as positive
-            labels = sim.argmax(dim=1)
+        labels = torch.arange(len(z), device=z.device) ^ 1
         return F.cross_entropy(sim, labels)
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> int:
+        """Returns the number of rows that have their pair, which the loss is the mean of."""
+        return len(preds) // 2 * 2
 
 
 @register_loss(PolyLossConfig)
@@ -831,7 +898,7 @@ class SparsemaxLoss(TokenLoss):
     """
 
     def __init__(self, config: SparsemaxLossConfig):
-        super().__init__()
+        super().__init__(config)
         self.loss_fn = _SparsemaxLoss()
 
 
@@ -849,5 +916,5 @@ class Entmax15Loss(TokenLoss):
     """
 
     def __init__(self, config: Entmax15LossConfig):
-        super().__init__()
+        super().__init__(config)
         self.loss_fn = _Entmax15Loss()

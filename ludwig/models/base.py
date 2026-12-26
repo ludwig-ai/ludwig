@@ -16,8 +16,7 @@ from ludwig.features.base_feature import InputFeature, NonPropertyModuleWrapper,
 from ludwig.features.feature_registries import get_input_type_registry, get_output_type_registry
 from ludwig.features.feature_utils import LudwigFeatureDict
 from ludwig.features.passthrough_feature import create_passthrough_input_feature
-from ludwig.modules.metric_modules import LudwigMetric, MeanMetric
-from ludwig.modules.metric_registry import get_metric_tensor_input
+from ludwig.modules.metric_modules import LudwigMetric
 from ludwig.modules.training_hooks import TrainingHook
 from ludwig.schema.features.base import BaseInputFeatureConfig, BaseOutputFeatureConfig, FeatureCollection
 from ludwig.utils.algorithms_utils import topological_sort_feature_dependencies
@@ -55,8 +54,9 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
         self.output_features = self.create_feature_dict()
 
         # ================ Combined loss metric ================
-        self._eval_loss_metric = NonPropertyModuleWrapper(torchmetrics.MeanMetric())
-        self._eval_additional_losses_metrics = NonPropertyModuleWrapper(torchmetrics.MeanMetric())
+        # Without a check for values that are not numbers, the loss of a model that diverged is not a number either.
+        # Each batch counts once, as torchmetrics counts batches without such a check.
+        self._eval_additional_losses_metrics = NonPropertyModuleWrapper(torchmetrics.MeanMetric(nan_strategy="disable"))
 
         # ================ Training Hook Handles ================
         self._forward_hook_handles: list[TrainingHook] = []
@@ -69,7 +69,6 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
         return self.to(device)
 
     def metrics_to_device(self, device: str):
-        self._eval_loss_metric.module = self._eval_loss_metric.module.to(device)
         self._eval_additional_losses_metrics.module = self._eval_additional_losses_metrics.module.to(device)
         for feature in self.output_features.values():
             feature._eval_loss_metric.module = feature._eval_loss_metric.module.to(device)
@@ -239,52 +238,18 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
 
         return train_loss, of_train_losses
 
-    def eval_loss(self, targets, predictions):
-        """Computes all evaluation losses for the model given targets and predictions.
-
-        Args:
-            targets: A dictionary of target names to target tensors.
-            predictions: A dictionary of output names to output tensors.
-
-        Returns:
-            A tuple of loss values for eval losses and additional losses.
-        """
-        eval_loss = 0
-        for of_name, of_obj in self.output_features.items():
-            of_eval_loss = of_obj.eval_loss(targets[of_name], predictions[of_name])
-            eval_loss += of_obj.loss.weight * of_eval_loss
-
-        additional_loss = 0
-        additional_losses = self.losses()
-        if additional_losses:
-            additional_loss = torch.sum(torch.stack(additional_losses))  # other losses
-
-        return eval_loss, additional_loss
-
     def update_metrics(self, targets, predictions):
         """Updates the model's metrics given targets and predictions."""
         for of_name, of_obj in self.output_features.items():
             of_obj.update_metrics(targets[of_name], predictions[of_name])
+        self.update_additional_losses_metric()
 
-        eval_loss, additional_losses = self.eval_loss(targets, predictions)
-        # Batches count according to their size. With a single output feature, the loss is the same as that of the feature.
-        weight = len(next(iter(targets.values())))
-        if len(self.output_features) == 1:
-            of_name, of_obj = next(iter(self.output_features.items()))
-            loss_metric = of_obj.eval_loss_metric
-            if isinstance(loss_metric, MeanMetric):
-                loss_input = predictions[of_name].get(get_metric_tensor_input(of_obj.loss.type))
-                weight = loss_metric.get_weight(loss_input, targets[of_name])
-        self.eval_loss_metric.update(eval_loss, weight)
-        self.eval_additional_losses_metrics.update(additional_losses)
-
-    @property
-    def eval_loss_metric(self) -> LudwigMetric:
-        return self._eval_loss_metric.module
-
-    @eval_loss_metric.setter
-    def eval_loss_metric(self, value: LudwigMetric) -> None:
-        self._eval_loss_metric.module = value
+    def update_additional_losses_metric(self) -> None:
+        """Updates the mean of the losses that the modules of the model add to the loss of the output features."""
+        additional_losses = self.losses()
+        self.eval_additional_losses_metrics.update(
+            torch.sum(torch.stack(additional_losses)) if additional_losses else 0
+        )
 
     @property
     def eval_additional_losses_metrics(self) -> LudwigMetric:
@@ -295,16 +260,16 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
         all_of_metrics = {}
         for of_name, of_obj in self.output_features.items():
             all_of_metrics[of_name] = of_obj.get_metrics()
-        combined_loss = get_scalar_from_ludwig_metric(self.eval_loss_metric)
-        if any(not isinstance(of_obj.eval_loss_metric, MeanMetric) for of_obj in self.output_features.values()):
-            # The loss of all examples is not the mean of the losses of the batches.
-            losses = [
-                of_obj.loss.weight * all_of_metrics[of_name][LOSS]
-                for of_name, of_obj in self.output_features.items()
-                # Without normal examples, there is no loss of an anomaly feature, but there is one of the other features.
-                if not (of_obj.type() == ANOMALY and math.isnan(all_of_metrics[of_name][LOSS]))
-            ]
-            combined_loss = sum(losses) if losses else math.nan
+        # Like the loss that the model is trained with, each output feature counts according to the weight of its loss.
+        # A batch weighs in the loss of a feature with what the loss is the mean of, which is not the same for all of
+        # them: examples, tokens or the weights of their classes, for instance.
+        losses = [
+            of_obj.loss.weight * all_of_metrics[of_name][LOSS]
+            for of_name, of_obj in self.output_features.items()
+            # Without normal examples, there is no loss of an anomaly feature, but there is one of the other features.
+            if not (of_obj.type() == ANOMALY and math.isnan(all_of_metrics[of_name][LOSS]))
+        ]
+        combined_loss = sum(losses) if losses else math.nan
         all_of_metrics[COMBINED] = {
             LOSS: combined_loss + get_scalar_from_ludwig_metric(self.eval_additional_losses_metrics)
         }
@@ -314,7 +279,6 @@ class BaseModel(LudwigModule, metaclass=ABCMeta):
         """Resets the model's metrics."""
         for of_obj in self.output_features.values():
             of_obj.reset_metrics()
-        self.eval_loss_metric.reset()
         self.eval_additional_losses_metrics.reset()
 
     def collect_weights(self, tensor_names=None, **kwargs):

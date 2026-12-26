@@ -52,6 +52,7 @@ from ludwig.features.sequence_feature import (
     _SequencePreprocessing,
     SequenceInputFeature,
     SequenceOutputFeature,
+    set_padding_id_of_loss,
 )
 from ludwig.modules.metric_registry import get_metric_tensor_input
 from ludwig.schema.features.text_feature import TextInputFeatureConfig, TextOutputFeatureConfig
@@ -398,6 +399,7 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
         feature_config.decoder.vocab_size = feature_metadata["vocab_size"]
         feature_config.decoder.max_sequence_length = feature_metadata["max_sequence_length"]
+        set_padding_id_of_loss(feature_config, feature_metadata)
         class_weights = getattr(feature_config.loss, "class_weights", None)  # not all losses support them
         if isinstance(class_weights, (list, tuple)):
             # [0, 0] for UNK and PAD

@@ -133,7 +133,7 @@ def test_r2_score_single_sample():
 @pytest.mark.parametrize("target", [torch.arange(6, 12).reshape(3, 2).float()])
 @pytest.mark.parametrize("output", [torch.tensor(-21.4655).float()])
 def test_bwcewl_metric(preds: torch.Tensor, target: torch.Tensor, output: torch.Tensor):
-    metric = metric_modules.BWCEWLMetric(BWCEWLossConfig())
+    metric = metric_modules.LossMetric(BWCEWLossConfig())
     with metric.sync_context():
         metric.update(preds, target)
         assert torch.isclose(output, metric.compute(), rtol=0.0001)
@@ -143,7 +143,7 @@ def test_bwcewl_metric(preds: torch.Tensor, target: torch.Tensor, output: torch.
 @pytest.mark.parametrize("target", [torch.tensor([1, 1, 0])])
 @pytest.mark.parametrize("output", [torch.tensor(0.5763)])
 def test_softmax_cross_entropy_metric(preds: torch.Tensor, target: torch.Tensor, output: torch.Tensor):
-    metric = metric_modules.SoftmaxCrossEntropyMetric(SoftmaxCrossEntropyLossConfig())
+    metric = metric_modules.LossMetric(SoftmaxCrossEntropyLossConfig())
     with metric.sync_context():
         metric.update(preds, target)
         assert torch.isclose(output, metric.compute(), rtol=0.0001)
@@ -153,7 +153,7 @@ def test_softmax_cross_entropy_metric(preds: torch.Tensor, target: torch.Tensor,
 @pytest.mark.parametrize("target", [torch.arange(6, 12).reshape(3, 2).float()])
 @pytest.mark.parametrize("output", [torch.tensor(-21.4655).float()])
 def test_sigmoid_cross_entropy_metric(preds: torch.Tensor, target: torch.Tensor, output: torch.Tensor):
-    metric = metric_modules.SigmoidCrossEntropyMetric(SigmoidCrossEntropyLossConfig())
+    metric = metric_modules.LossMetric(SigmoidCrossEntropyLossConfig())
     with metric.sync_context():
         metric.update(preds, target)
         assert torch.isclose(output, metric.compute(), rtol=0.0001)
@@ -229,7 +229,7 @@ def test_perplexity_ignores_masked_targets():
     logits = torch.randn(2, 6, 10)
     target = torch.randint(1, 10, (2, 6))
     target[:, 4:] = IGNORE_INDEX_TOKEN_ID
-    metric = metric_modules.get_metric_cls("perplexity")()
+    metric = metric_modules.get_metric_cls("perplexity")(padding_id=IGNORE_INDEX_TOKEN_ID)
     metric.update(logits, target)
     expected = torch.nn.functional.cross_entropy(logits[:, :4].flatten(0, 1), target[:, :4].flatten()).exp()
     assert metric.compute().item() == pytest.approx(expected.item(), rel=1e-3)
@@ -645,9 +645,9 @@ def test_token_metrics_skip_masked_targets():
     target = torch.tensor([[-100, 0, 2], [5, 6, -100], [-100, -100, -100]])
     preds = torch.tensor([[7, 0, 2], [5, 9, 9], [1, 1, 1]])
 
-    token_accuracy = metric_modules.TokenAccuracyMetric()
+    token_accuracy = metric_modules.TokenAccuracyMetric(padding_id=IGNORE_INDEX_TOKEN_ID)
     token_accuracy.update(preds, target)
-    sequence_accuracy = metric_modules.SequenceAccuracyMetric()
+    sequence_accuracy = metric_modules.SequenceAccuracyMetric(padding_id=IGNORE_INDEX_TOKEN_ID)
     sequence_accuracy.update(preds, target)
 
     assert token_accuracy.compute() == 0.75
@@ -667,8 +667,8 @@ def test_token_metrics_do_not_depend_on_the_batch_size(batch_size):
     next_loss = torch.nn.functional.cross_entropy(logits[:, :-1].flatten(0, 1), target[:, 1:].flatten())
     assert has_next_target.any()
 
-    token_accuracy = metric_modules.TokenAccuracyMetric()
-    sequence_accuracy = metric_modules.SequenceAccuracyMetric()
+    token_accuracy = metric_modules.TokenAccuracyMetric(padding_id=IGNORE_INDEX_TOKEN_ID)
+    sequence_accuracy = metric_modules.SequenceAccuracyMetric(padding_id=IGNORE_INDEX_TOKEN_ID)
     next_token_perplexity = metric_modules.NextTokenPerplexityMetric()
     for start in range(0, 5, batch_size):
         batch = slice(start, start + batch_size)
