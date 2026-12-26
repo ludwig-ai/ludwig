@@ -10,13 +10,15 @@ from ludwig.constants import (
     LENGTHS,
     LOGITS,
     MODEL_ECD,
+    MODEL_LLM,
     PREDICTIONS,
     PREPROCESSING,
     PROBABILITIES,
     TEXT,
 )
 from ludwig.features import text_feature
-from ludwig.schema.features.utils import get_input_feature_cls
+from ludwig.schema.features.utils import get_input_feature_cls, get_output_feature_cls
+from ludwig.utils.strings_utils import SpecialSymbol
 
 TEST_MODEL_NAME = "hf-internal-testing/tiny-random-OPTForCausalLM"
 
@@ -205,3 +207,35 @@ def test_mask_of_text_input_feature():
         feature(inputs)
     assert masks[0] == [[True, True, True, False], [True] * 4]  # an empty text is not masked
     assert masks[1] == [[True, False, True, True], [True] * 4]
+
+
+@pytest.mark.parametrize("model_type", [MODEL_ECD, MODEL_LLM])
+@pytest.mark.parametrize("pad_idx", [0, None])
+def test_padding_of_text_targets_does_not_count(model_type, pad_idx):
+    """ECD models pad targets with the padding id of the tokenizer, and models saved without it with the one of Ludwig.
+
+    LLMs mask the tokens that are not targets with -100 instead, and only they predict the next token.
+    """
+    decoder = {"type": "text_extractor", "pretrained_model_name_or_path": TEST_MODEL_NAME}
+    feature_cls = get_output_feature_cls(model_type, TEXT)
+    config = feature_cls.from_dict(
+        {"name": "text", "type": TEXT, "input_size": 8, **({"decoder": decoder} if model_type == MODEL_LLM else {})}
+    )
+    metadata = {
+        "vocab_size": 20,
+        "max_sequence_length": 8,
+        "pad_idx": pad_idx,
+        "idx2str": [str(i) for i in range(20)],
+        "str2idx": {str(i): i for i in range(20)},
+    }
+    text_feature.TextOutputFeature.update_config_with_metadata(config, metadata)
+    feature = text_feature.TextOutputFeature(feature_cls.from_dict(config.to_dict()), {})
+
+    if model_type == MODEL_LLM:
+        expected_padding_id = IGNORE_INDEX_TOKEN_ID
+    else:
+        expected_padding_id = SpecialSymbol.PADDING.value if pad_idx is None else pad_idx
+    assert feature.train_loss_function.padding_id == expected_padding_id
+    for name in ("token_accuracy", "sequence_accuracy", "perplexity"):
+        assert feature.get_metric_function(name).padding_id == expected_padding_id
+    assert ("next_token_perplexity" in feature.metric_names) == (model_type == MODEL_LLM)

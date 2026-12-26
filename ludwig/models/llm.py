@@ -658,7 +658,6 @@ class LLM(BaseModel):
         for of_name, of_obj in self.output_features.items():
             if not isinstance(of_obj, TextOutputFeature):
                 of_obj.update_metrics(targets[of_name], predictions[of_name])
-                self._update_without_loss(predictions[of_name][LOGITS].device)
                 continue
 
             compares_logits = {name for name in of_obj.metric_names if get_metric_tensor_input(name) == LOGITS}
@@ -680,7 +679,7 @@ class LLM(BaseModel):
             )
             self._update_next_token_metrics(next_token_predictions, of_name, compares_logits)
 
-        self._update_additional_losses()
+        self.update_additional_losses_metric()
 
     def update_metrics(self, targets, predictions):
         """Updates the metrics given the targets and the output of ``forward`` for the prompts and these targets."""
@@ -689,9 +688,8 @@ class LLM(BaseModel):
                 self._update_next_token_metrics(predictions, of_name, set(of_obj.metric_names))
             else:
                 of_obj.update_metrics(targets[of_name], predictions[of_name])
-                self._update_without_loss(predictions[of_name][LOGITS].device)
 
-        self._update_additional_losses()
+        self.update_additional_losses_metric()
 
     def _update_next_token_metrics(self, predictions, of_name: str, metric_names: set[str]) -> None:
         """Updates the loss of the model and the given metrics of a text feature from the output of ``forward``."""
@@ -718,24 +716,6 @@ class LLM(BaseModel):
             )
             remaining -= comparing_tokens
         of_obj.update_metrics(next_target_ids, predictions[of_name], self.tokenizer, remaining)
-
-        loss_targets = target_ids if of_obj.eval_loss_metric.shifts_targets else next_target_ids
-        loss = of_obj.eval_loss(loss_targets, predictions[of_name])
-        weight = of_obj.eval_loss_metric.get_weight(predictions[of_name][LOGITS], loss_targets)
-        self.eval_loss_metric = self.eval_loss_metric.to(loss.device)
-        if weight > 0:  # without any target, the loss is not a number
-            self.eval_loss_metric.update(of_obj.loss.weight * loss, weight.to(loss.device))
-
-    def _update_without_loss(self, device: torch.device) -> None:
-        # HACK(geoffrey): we need a non-empty loss, so we just fill it with zeros
-        self.eval_loss_metric = self.eval_loss_metric.to(device)
-        self.eval_loss_metric.update(torch.tensor(0.0, device=device))
-
-    def _update_additional_losses(self) -> None:
-        additional_losses = self.losses()
-        self.eval_additional_losses_metrics.update(
-            torch.sum(torch.stack(additional_losses)) if additional_losses else 0
-        )
 
     def train_loss(
         self,

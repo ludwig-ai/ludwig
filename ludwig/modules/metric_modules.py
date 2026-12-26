@@ -46,16 +46,12 @@ from ludwig.constants import (  # RESPONSE,
     ANOMALY_AUROC,
     ANOMALY_SCORE,
     BINARY,
-    BINARY_WEIGHTED_CROSS_ENTROPY,
     CATEGORY,
     CATEGORY_DISTRIBUTION,
-    CORN,
     DEEP_SVDD,
     F1_MAX,
     HITS_AT_K,
-    HUBER,
     IGNORE_INDEX_TOKEN_ID,
-    IMAGE,
     JACCARD,
     LOGITS,
     LOSS,
@@ -79,6 +75,7 @@ from ludwig.constants import (  # RESPONSE,
     SEQUENCE,
     SEQUENCE_ACCURACY,
     SET,
+    SOFTMAX_CROSS_ENTROPY,
     SPECIFICITY,
     SYMMETRIC_MEAN_ABSOLUTE_PERCENTAGE_ERROR,
     TEXT,
@@ -88,18 +85,12 @@ from ludwig.constants import (  # RESPONSE,
 )
 from ludwig.distributed import get_current_dist_strategy
 from ludwig.modules.loss_modules import (
-    BWCEWLoss,
-    CORNLoss,
     create_loss,
     DROCCLoss,
-    HuberLoss,
     is_not_anomaly,
+    is_target_token,
     loss_impl_registry,
     NextTokenSoftmaxCrossEntropyLoss,
-    SequenceSoftmaxCrossEntropyLoss,
-    SigmoidCrossEntropyLoss,
-    SoftmaxCrossEntropyLoss,
-    TokenLoss,
 )
 from ludwig.modules.metric_registry import (
     get_metric_feature_type_registry,
@@ -109,19 +100,12 @@ from ludwig.modules.metric_registry import (
 )
 from ludwig.schema.features.loss.loss import (
     BaseLossConfig,
-    BWCEWLossConfig,
-    CORNLossConfig,
     DeepSVDDLossConfig,
     get_loss_feature_registry,
-    HuberLossConfig,
     NextTokenSoftmaxCrossEntropyLossConfig,
-    SequenceSoftmaxCrossEntropyLossConfig,
-    SigmoidCrossEntropyLossConfig,
-    SoftmaxCrossEntropyLossConfig,
 )
 from ludwig.utils.loss_utils import squared_percentage_errors
-from ludwig.utils.metric_utils import masked_correct_predictions
-from ludwig.utils.torch_utils import sequence_length_2D
+from ludwig.utils.strings_utils import SpecialSymbol
 
 logger = logging.getLogger(__name__)
 
@@ -393,14 +377,6 @@ class MeanMetric(LudwigMetric):
         raise NotImplementedError()
 
 
-def _count_targets(target: Tensor, padding_id: int | None = None) -> Tensor:
-    """Counts the tokens of sequences that have a target: LLMs mask the others, other models pad them."""
-    is_ignored = target == IGNORE_INDEX_TOKEN_ID
-    if padding_id is not None and not is_ignored.any():
-        is_ignored = target == padding_id
-    return (~is_ignored).sum()
-
-
 @register_metric(ROOT_MEAN_SQUARED_PERCENTAGE_ERROR, [NUMBER], MINIMIZE, PREDICTIONS)
 class RMSPEMetric(LudwigMetric):
     """Root mean squared percentage error of all examples.
@@ -496,112 +472,104 @@ class R2Score(LudwigMetric):
 
 
 @register_metric(LOSS, [], MINIMIZE, LOGITS)
-class LossMetric(MeanMetric, ABC):
+class LossMetric(MeanMetric):
+    """Reports the value of a loss function: the loss that an output feature is trained with is its `loss`.
+
+    Args:
+        config: The config of the loss.
+
+    Example:
+        >>> from ludwig.schema.features.loss.loss import MSELossConfig
+        >>> from ludwig.distributed import init_dist_strategy
+        >>> _ = init_dist_strategy("local")
+        >>> metric = LossMetric(MSELossConfig())
+        >>> metric.update(torch.tensor([1.0, 3.0]), torch.tensor([1.0, 1.0]))
+        >>> metric.compute()
+        tensor(2.)
+    """
+
     is_loss = True
 
-    def __init__(self):
+    def __init__(self, config: BaseLossConfig | None = None, **kwargs):
         super().__init__()
+        # Subclasses that compute the loss themselves, like custom metrics of custom losses, may pass no config.
+        self.loss_function = create_loss(config) if config is not None else None
 
-    @abstractmethod
-    def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        raise NotImplementedError()
-
-
-@register_metric(BINARY_WEIGHTED_CROSS_ENTROPY, [BINARY], MINIMIZE, LOGITS)
-class BWCEWLMetric(LossMetric):
-    """Binary Weighted Cross Entropy Weighted Logits Score Metric."""
-
-    def __init__(self, config: BWCEWLossConfig, **kwargs):
-        super().__init__()
-        self.loss_function = BWCEWLoss(config)
+    @property
+    def shifts_targets(self) -> bool:
+        return getattr(self.loss_function, "shifts_targets", False)
 
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        return self.loss_function(preds, target)
+        if self.loss_function is None:
+            raise NotImplementedError(
+                f"{type(self).__name__} was created without a loss config, so it has to compute the loss itself in "
+                "get_current_value."
+            )
+        loss = self.loss_function(preds, target)
+        return _replace_nan_by_inf(loss) if isinstance(self.loss_function, DROCCLoss) else loss
+
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
+        # Custom losses that do not tell what they average are means over the examples, like most losses.
+        get_loss_weight = getattr(self.loss_function, "get_weight", None)
+        return get_loss_weight(preds, target) if get_loss_weight is not None else super().get_weight(preds, target)
 
 
-@register_metric("softmax_cross_entropy", [CATEGORY, CATEGORY_DISTRIBUTION, IMAGE], MINIMIZE, LOGITS)
-class SoftmaxCrossEntropyMetric(LossMetric):
-    def __init__(self, config: SoftmaxCrossEntropyLossConfig, **kwargs):
+class _TokenMetric(LudwigMetric):
+    """Base class of metrics that compare target sequences token by token.
+
+    Args:
+        padding_id: The id that pads the target sequences. Tokens with this id, or masked ones, do not count.
+    """
+
+    def __init__(self, padding_id: int = SpecialSymbol.PADDING.value, **kwargs):
         super().__init__()
-        self.softmax_cross_entropy_function = SoftmaxCrossEntropyLoss(config)
+        self.padding_id = padding_id
 
-    def get_current_value(self, preds: Tensor, target: Tensor):
-        return self.softmax_cross_entropy_function(preds, target)
-
-
-@register_metric("sequence_softmax_cross_entropy", [SEQUENCE, TEXT], MINIMIZE, LOGITS)
-class SequenceSoftmaxCrossEntropyMetric(LossMetric):
-    def __init__(self, config: SequenceSoftmaxCrossEntropyLossConfig, **kwargs):
-        super().__init__()
-        self.sequence_softmax_cross_entropy_function = SequenceSoftmaxCrossEntropyLoss(config)
-
-    def get_current_value(self, preds: Tensor, target: Tensor):
-        return self.sequence_softmax_cross_entropy_function(preds, target)
-
-    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
-        return self.sequence_softmax_cross_entropy_function.count_targets(target)
-
-
-@register_metric("next_token_softmax_cross_entropy", [SEQUENCE, TEXT], MINIMIZE, LOGITS)
-class NextTokenSoftmaxCrossEntropyMetric(LossMetric):
-    shifts_targets = True
-
-    def __init__(self, config: SequenceSoftmaxCrossEntropyLossConfig, **kwargs):
-        super().__init__()
-        self.next_token_softmax_cross_entropy_function = NextTokenSoftmaxCrossEntropyLoss(config)
-
-    def get_current_value(self, preds: Tensor, target: Tensor):
-        return self.next_token_softmax_cross_entropy_function(preds, target)
-
-    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
-        return self.next_token_softmax_cross_entropy_function.count_targets(target[:, 1:])
-
-
-@register_metric("sigmoid_cross_entropy", [SET], MINIMIZE, LOGITS)
-class SigmoidCrossEntropyMetric(LossMetric):
-    def __init__(self, config: SigmoidCrossEntropyLossConfig, **kwargs):
-        super().__init__()
-        self.sigmoid_cross_entropy_function = SigmoidCrossEntropyLoss(config)
-
-    def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        return self.sigmoid_cross_entropy_function(preds, target)
+    def is_target(self, target: Tensor) -> Tensor:
+        return is_target_token(target, self.padding_id)
 
 
 @register_metric(TOKEN_ACCURACY, [SEQUENCE, TEXT], MAXIMIZE, PREDICTIONS)
-class TokenAccuracyMetric(MeanMetric):
-    def __init__(self, **kwargs):
-        super().__init__()
+class TokenAccuracyMetric(_TokenMetric, MeanMetric):
+    """The share of target tokens that are predicted right.
+
+    Example:
+        >>> from ludwig.distributed import init_dist_strategy
+        >>> _ = init_dist_strategy("local")
+        >>> metric = TokenAccuracyMetric(padding_id=2)
+        >>> metric.update(torch.tensor([[5, 6, 2]]), torch.tensor([[5, 7, 2]]))
+        >>> metric.compute()
+        tensor(0.5000)
+    """
 
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        target = target.type(preds.dtype)
-        is_ignored = target == IGNORE_INDEX_TOKEN_ID
-        if is_ignored.any():
-            # LLMs mask what is not part of the target, on any side. For them, the padding id of the other models is a
-            # token like any other.
-            return (preds == target)[~is_ignored].float().mean()
-        target_sequence_length = sequence_length_2D(target)
-        masked_correct_preds = masked_correct_predictions(target, preds, target_sequence_length)
-        return torch.mean(masked_correct_preds)
+        return (preds == target)[self.is_target(target)].float().mean()
 
     def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
-        if (target == IGNORE_INDEX_TOKEN_ID).any():
-            return _count_targets(target)
-        return sequence_length_2D(target).sum()
+        return self.is_target(target).sum()
 
 
 @register_metric(SEQUENCE_ACCURACY, [SEQUENCE, TEXT], MAXIMIZE, PREDICTIONS)
-class SequenceAccuracyMetric(MeanMetric):
-    def __init__(self, **kwargs):
-        super().__init__()
+class SequenceAccuracyMetric(_TokenMetric, MeanMetric):
+    """The share of target sequences of which all tokens are predicted right.
+
+    Example:
+        >>> from ludwig.distributed import init_dist_strategy
+        >>> _ = init_dist_strategy("local")
+        >>> metric = SequenceAccuracyMetric(padding_id=2)
+        >>> metric.update(torch.tensor([[5, 6, 9], [5, 7, 9]]), torch.tensor([[5, 7, 2], [5, 7, 2]]))
+        >>> metric.compute()
+        tensor(0.5000)
+    """
 
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        is_ignored = target == IGNORE_INDEX_TOKEN_ID
-        is_correct = torch.all((preds == target) | is_ignored, dim=1)
+        is_target = self.is_target(target)
+        is_correct = torch.all((preds == target) | ~is_target, dim=1)
         # A sequence without any target, because the prompt filled the whole input, is neither right nor wrong.
-        return is_correct[~is_ignored.all(dim=1)].float().mean()
+        return is_correct[is_target.any(dim=1)].float().mean()
 
     def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
-        return (target != IGNORE_INDEX_TOKEN_ID).any(dim=1).sum()
+        return self.is_target(target).any(dim=1).sum()
 
 
 def _exp_of_loss(loss: Tensor) -> Tensor:
@@ -614,13 +582,11 @@ def _exp_of_loss(loss: Tensor) -> Tensor:
 
 
 @register_metric(PERPLEXITY, [SEQUENCE, TEXT], MINIMIZE, LOGITS)
-class PerplexityMetric(Perplexity, LudwigMetric):
-    def __init__(self, **kwargs):
-        super().__init__(ignore_index=IGNORE_INDEX_TOKEN_ID)
-
+class PerplexityMetric(_TokenMetric, Perplexity):
     def update(self, preds: Tensor, target: Tensor) -> None:
         # torchmetrics takes the log of a softmax, which is minus infinity when the probability rounds to 0.
         target = target.long().flatten()
+        target = target.masked_fill(~self.is_target(target), IGNORE_INDEX_TOKEN_ID)
         self.total_log_probs += nn.functional.cross_entropy(
             preds.flatten(0, 1).float(), target, ignore_index=IGNORE_INDEX_TOKEN_ID, reduction="sum"
         )
@@ -640,13 +606,17 @@ class NextTokenPerplexityMetric(MeanMetric):
             NextTokenSoftmaxCrossEntropyLossConfig()
         )
 
+    @classmethod
+    def can_report(cls, feature: "OutputFeature") -> bool:  # noqa: F821
+        return getattr(feature, "predicts_next_token", False)
+
     def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
         # We can't use torchmetrics perplexity because it calculates normal cross-entropy
         # loss as opposed to shifted cross entropy loss.
         return self.next_token_softmax_cross_entropy_function(preds.float(), target)
 
     def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
-        return _count_targets(target[:, 1:])
+        return self.next_token_softmax_cross_entropy_function.get_weight(preds, target)
 
     def compute(self) -> Tensor:
         # The mean of the perplexities of the batches would be dominated by the worst batch.
@@ -809,34 +779,6 @@ class JaccardMetric(MeanMetric):
         return intersection / union  # shape [b]
 
 
-@register_metric(HUBER, [NUMBER, VECTOR, TIMESERIES], MINIMIZE, PREDICTIONS)
-class HuberMetric(LossMetric):
-    def __init__(
-        self,
-        config: HuberLossConfig,
-        **kwargs,
-    ):
-        super().__init__()
-        self.loss_function = HuberLoss(config=config)
-
-    def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        return self.loss_function(preds, target)
-
-
-@register_metric(CORN, [CATEGORY], MINIMIZE, LOGITS)
-class CORNMetric(LossMetric):
-    def __init__(
-        self,
-        config: CORNLossConfig,
-        **kwargs,
-    ):
-        super().__init__()
-        self.loss_function = CORNLoss(config=config)
-
-    def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        return self.loss_function(preds, target)
-
-
 def get_metric_cls(metric_name: str) -> type[LudwigMetric]:
     return get_metric_registry()[metric_name]
 
@@ -960,34 +902,18 @@ class DeepSVDDMetric(_AnomalyScoresMetric):
         return _replace_nan_by_inf(self.loss_function(scores, labels))
 
 
-class TrainingLossMetric(LossMetric):
-    """Reports the value of the loss function that the output feature is trained with."""
-
-    def __init__(self, config: BaseLossConfig, **kwargs):
-        super().__init__()
-        self.loss_function = create_loss(config)
-
-    def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        loss = self.loss_function(preds, target)
-        return _replace_nan_by_inf(loss) if isinstance(self.loss_function, DROCCLoss) else loss
-
-    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor | int:
-        if isinstance(self.loss_function, TokenLoss):
-            return self.loss_function.is_target(target).sum()
-        if isinstance(self.loss_function, DROCCLoss):
-            return is_not_anomaly(target).sum()
-        return super().get_weight(preds, target)
-
-
 def _register_metrics_of_losses() -> None:
     """Registers a metric for each loss that has no own one, because evaluation reports the loss as well."""
     for feature_type, loss_configs in get_loss_feature_registry().items():
         for loss_type, config_cls in loss_configs.items():
             if loss_type in get_metric_feature_type_registry().get(feature_type, {}):
                 continue
-            metric_cls = get_metric_registry().get(loss_type, TrainingLossMetric)
+            metric_cls = get_metric_registry().get(loss_type, LossMetric)
             loss_input = loss_impl_registry[config_cls].get_loss_inputs()
             register_metric(loss_type, feature_type, MINIMIZE, loss_input)(metric_cls)
+    # Category distribution features are configured with the losses of category features. Of those, softmax cross
+    # entropy is the one that compares distributions.
+    register_metric(SOFTMAX_CROSS_ENTROPY, CATEGORY_DISTRIBUTION, MINIMIZE, LOGITS)(LossMetric)
 
 
 _register_metrics_of_losses()

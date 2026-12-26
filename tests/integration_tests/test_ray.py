@@ -1056,7 +1056,7 @@ def test_tune_batch_size_ray_non_mean_metric_output(tmpdir, ray_cluster_2cpu):
     """Regression: tune_batch_size_fn must call init_dist_strategy("local") before running.
 
     The existing test_tune_batch_size_lr_cpu uses category output, whose eval_loss_metric
-    (SoftmaxCrossEntropyMetric) inherits MeanMetric and takes a shortcut path that bypasses
+    (LossMetric) inherits MeanMetric and takes a shortcut path that bypasses
     TorchMetrics forward() → sync_context(). This test uses number output (MSEMetric), which
     is NOT a MeanMetric and goes through the full TorchMetrics forward() → sync_context() →
     get_current_dist_strategy() path. Without init_dist_strategy("local") in tune_batch_size_fn
