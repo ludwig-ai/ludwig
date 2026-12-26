@@ -22,7 +22,6 @@ from io import BytesIO
 import numpy as np
 import torch
 import torchvision.transforms.functional as F
-from torchvision.io import decode_image, ImageReadMode
 from torchvision.models._api import WeightsEnum
 
 from ludwig.api_annotations import DeveloperAPI
@@ -30,6 +29,17 @@ from ludwig.constants import CROP_OR_PAD, IMAGE_MAX_CLASSES, INTERPOLATE
 from ludwig.utils.data_utils import get_abs_path
 from ludwig.utils.fs_utils import get_bytes_obj_from_path
 from ludwig.utils.registry import Registry
+
+try:
+    # torchvision deprecated its image decoders and encoders in 0.29, for those of TorchCodec 0.16, which the
+    # TorchCodec built for older torch versions does not have yet.
+    from torchcodec.decoders import decode_image, ImageReadMode
+    from torchcodec.encoders import PngEncoder
+except ImportError:
+    from torchvision.io import decode_image, ImageReadMode
+    from torchvision.io import write_png as _torchvision_write_png
+
+    PngEncoder = None
 
 
 @dataclass
@@ -119,13 +129,52 @@ def is_image(src_path: str, img_entry: bytes | str, column: str) -> bool:
 
 
 @DeveloperAPI
+def decode_image_bytes(encoded_image: torch.Tensor, mode: ImageReadMode = ImageReadMode.UNCHANGED) -> torch.Tensor:
+    """Returns the image encoded in a tensor of bytes, as a tensor of shape (channels, height, width).
+
+    Animated images have the frames as their first dimension.
+
+    Args:
+        encoded_image: The bytes of a JPEG, PNG, GIF or WebP file, as a 1-D uint8 tensor.
+        mode: The channels to decode, as they are stored by default.
+
+    Returns:
+        The uint8 tensor of the image.
+
+    Raises:
+        RuntimeError or ValueError: if the bytes are not an image of a supported format.
+
+    Example:
+        >>> image = decode_image_bytes(torch.frombuffer(bytearray(png_bytes), dtype=torch.uint8), ImageReadMode.RGB)
+    """
+    return decode_image(encoded_image, mode=mode)
+
+
+@DeveloperAPI
+def write_png(image: torch.Tensor, path: str) -> None:
+    """Writes an image to a PNG file.
+
+    Args:
+        image: The uint8 tensor of shape (channels, height, width) of the image, with 1 or 3 channels.
+        path: The path of the file.
+
+    Example:
+        >>> write_png(torch.zeros(3, 28, 28, dtype=torch.uint8), "image.png")
+    """
+    if PngEncoder is None:
+        _torchvision_write_png(image, path)
+    else:
+        PngEncoder(image).to_file(path)
+
+
+@DeveloperAPI
 def is_image_score(path):
     return int(isinstance(path, str) and path.lower().endswith(IMAGE_EXTENSIONS))
 
 
 @DeveloperAPI
 def get_image_read_mode_from_num_channels(num_channels: int) -> ImageReadMode:
-    """Returns the torchvision.io.ImageReadMode corresponding to the number of channels.
+    """Returns the ImageReadMode corresponding to the number of channels.
 
     If num_channels is not recognized, returns ImageReadMode.UNCHANGED.
     """
@@ -191,7 +240,7 @@ def read_image_as_png(bytes_obj: bytes, mode: ImageReadMode = ImageReadMode.UNCH
             if len(buffer_view) == 0:
                 del buffer_view
                 raise Exception("Bytes object is empty. This could be due to a failed load from storage.")
-            image = decode_image(torch.frombuffer(buffer_view, dtype=torch.uint8), mode=mode)
+            image = decode_image_bytes(torch.frombuffer(buffer_view, dtype=torch.uint8), mode)
             del buffer_view
             return image
     except Exception:
