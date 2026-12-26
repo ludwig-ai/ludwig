@@ -49,7 +49,7 @@ def _train(input_features, output_features, data_csv, **kwargs):
     }
 
     model = LudwigModel(config)
-    _, _, output_dir = model.train(dataset=data_csv, **kwargs)
+    output_dir = model.train(dataset=data_csv, **kwargs).output_directory
     return model, output_dir
 
 

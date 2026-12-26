@@ -1020,13 +1020,9 @@ def test_forecasting_column_major(csv_filename):
 
     input_df = pd.read_csv(csv_filename)
 
-    model, eval_stats, train_stats, preprocessed_data, output_directory = run_experiment(
-        input_features, output_features, dataset=csv_filename
-    )
-    train_set, val_set, test_set, _ = preprocessed_data
+    model, _, _, _, _ = run_experiment(input_features, output_features, dataset=csv_filename)
 
     print(input_df)
-    # print(train_set.to_df())
 
     horizon_df = model.forecast(input_df, horizon=5)
     print(horizon_df)

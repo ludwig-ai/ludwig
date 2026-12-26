@@ -90,9 +90,9 @@ def test_remote_training_set(csv_filename, fs_protocol, bucket, creds, backend, 
 
             output_directory = os.path.join(tmpdir, "output")
             model = LudwigModel(config_path, backend=backend)
-            _, _, output_run_directory = model.train(
+            output_run_directory = model.train(
                 training_set=train_csv, validation_set=val_csv, test_set=test_csv, output_directory=output_directory
-            )
+            ).output_directory
 
             assert os.path.join(output_directory, "api_experiment_run") == output_run_directory
             assert fs_utils.path_exists(os.path.join(output_run_directory, DESCRIPTION_FILE_NAME))

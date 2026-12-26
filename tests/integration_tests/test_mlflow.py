@@ -166,7 +166,9 @@ def test_export_mlflow_local(tmpdir):
     exp_name = "mlflow_test"
     output_dir = os.path.join(tmpdir, "output")
     model = LudwigModel(config, backend=FakeRemoteBackend())
-    _, _, output_directory = model.train(training_set=data_csv, experiment_name=exp_name, output_directory=output_dir)
+    output_directory = model.train(
+        training_set=data_csv, experiment_name=exp_name, output_directory=output_dir
+    ).output_directory
 
     model_path = os.path.join(output_directory, MODEL_FILE_NAME)
     output_path = os.path.join(tmpdir, "data/results/mlflow")
@@ -198,4 +200,4 @@ def test_mlflow_ray(tmpdir, ray_cluster_2cpu):
     exp_name = "mlflow_test"
     output_dir = os.path.join(tmpdir, "output")
     model = LudwigModel(config, callbacks=[MlflowCallback()], backend="ray")
-    _, _, output_directory = model.train(training_set=data_csv, experiment_name=exp_name, output_directory=output_dir)
+    model.train(training_set=data_csv, experiment_name=exp_name, output_directory=output_dir)

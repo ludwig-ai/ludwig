@@ -64,12 +64,12 @@ def test_model_load_from_checkpoint(tmpdir, csv_filename, tmp_path):
     splitter = get_splitter("random")
     training_set, validation_set, test_set = splitter.split(data_df, backend)
     ludwig_model1 = LudwigModel(config, backend=backend)
-    _, _, output_dir = ludwig_model1.train(
+    output_dir = ludwig_model1.train(
         training_set=training_set,
         validation_set=validation_set,
         test_set=test_set,
         output_directory="results",  # results_dir
-    )
+    ).output_directory
 
     model_dir = os.path.join(output_dir, MODEL_FILE_NAME)
     ludwig_model_loaded = LudwigModel.load(model_dir, backend=backend, from_checkpoint=True)
@@ -166,12 +166,12 @@ def test_model_save_reload_api(tmpdir, csv_filename, tmp_path):
     # perform initial model training
     backend = LocalTestBackend()
     ludwig_model1 = LudwigModel(config, backend=backend)
-    _, _, output_dir = ludwig_model1.train(
+    output_dir = ludwig_model1.train(
         training_set=training_set,
         validation_set=validation_set,
         test_set=test_set,
         output_directory="results",  # results_dir
-    )
+    ).output_directory
 
     preds_1, _ = ludwig_model1.predict(dataset=validation_set)
 
@@ -236,7 +236,7 @@ def test_model_weights_match_training(tmpdir, csv_filename):
         config=config,
     )
 
-    training_stats, _, _ = model.train(training_set=data_csv_path, random_seed=1919)
+    training_stats = model.train(training_set=data_csv_path, random_seed=1919).train_stats
 
     # generate predicitons from training data
     df = pd.read_csv(data_csv_path)
@@ -304,12 +304,12 @@ def test_model_save_reload_tv_model(torch_encoder, variant, tmpdir, csv_filename
     # perform initial model training
     backend = LocalTestBackend()
     ludwig_model1 = LudwigModel(config, backend=backend)
-    _, _, output_dir = ludwig_model1.train(
+    output_dir = ludwig_model1.train(
         training_set=training_set,
         validation_set=validation_set,
         test_set=test_set,
         output_directory="results",  # results_dir
-    )
+    ).output_directory
 
     preds_1, _ = ludwig_model1.predict(dataset=validation_set)
 
@@ -396,12 +396,12 @@ def test_model_save_reload_hf_model(tmpdir, csv_filename, tmp_path):
     # perform initial model training
     backend = LocalTestBackend()
     ludwig_model1 = LudwigModel(config, backend=backend)
-    _, _, output_dir = ludwig_model1.train(
+    output_dir = ludwig_model1.train(
         training_set=training_set,
         validation_set=validation_set,
         test_set=test_set,
         output_directory="results",  # results_dir
-    )
+    ).output_directory
 
     preds_1, _ = ludwig_model1.predict(dataset=validation_set)
 

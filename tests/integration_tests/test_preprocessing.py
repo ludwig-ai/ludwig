@@ -21,7 +21,6 @@ from ludwig.constants import (
     BASE_MODEL,
     BATCH_SIZE,
     COLUMN,
-    DECODER,
     EPOCHS,
     FULL,
     INPUT_FEATURES,
@@ -87,10 +86,14 @@ def test_sample_ratio(backend, tmpdir, ray_cluster_2cpu):
     }
 
     model = LudwigModel(config, backend=backend)
-    train_set, val_set, test_set, training_set_metadata = model.preprocess(
+    preprocessed_data = model.preprocess(
         data_csv,
         skip_save_processed_input=True,
     )
+    train_set = preprocessed_data.training_set
+    val_set = preprocessed_data.validation_set
+    test_set = preprocessed_data.test_set
+    training_set_metadata = preprocessed_data.training_set_metadata
 
     sample_size = num_examples * sample_ratio
     count = len(train_set) + len(val_set) + len(test_set)
@@ -138,16 +141,22 @@ def test_sample_ratio_deterministic(backend, tmpdir, ray_cluster_2cpu):
     }
 
     model1 = LudwigModel(config, backend=backend)
-    train_set_1, val_set_1, test_set_1, _ = model1.preprocess(
+    preprocessed_data = model1.preprocess(
         data_csv,
         skip_save_processed_input=True,
     )
+    train_set_1 = preprocessed_data.training_set
+    val_set_1 = preprocessed_data.validation_set
+    test_set_1 = preprocessed_data.test_set
 
     model2 = LudwigModel(config, backend=backend)
-    train_set_2, val_set_2, test_set_2, _ = model2.preprocess(
+    preprocessed_data = model2.preprocess(
         data_csv,
         skip_save_processed_input=True,
     )
+    train_set_2 = preprocessed_data.training_set
+    val_set_2 = preprocessed_data.validation_set
+    test_set_2 = preprocessed_data.test_set
 
     sample_size = num_examples * sample_ratio
 
@@ -192,10 +201,14 @@ def test_sample_size(backend, tmpdir, ray_cluster_2cpu):
     }
 
     model = LudwigModel(config, backend=backend)
-    train_set, val_set, test_set, training_set_metadata = model.preprocess(
+    preprocessed_data = model.preprocess(
         data_csv,
         skip_save_processed_input=True,
     )
+    train_set = preprocessed_data.training_set
+    val_set = preprocessed_data.validation_set
+    test_set = preprocessed_data.test_set
+    training_set_metadata = preprocessed_data.training_set_metadata
 
     count = len(train_set) + len(val_set) + len(test_set)
     assert sample_size == count
@@ -242,16 +255,22 @@ def test_sample_size_deterministic(backend, tmpdir, ray_cluster_2cpu):
     }
 
     model1 = LudwigModel(config, backend=backend)
-    train_set_1, val_set_1, test_set_1, _ = model1.preprocess(
+    preprocessed_data = model1.preprocess(
         data_csv,
         skip_save_processed_input=True,
     )
+    train_set_1 = preprocessed_data.training_set
+    val_set_1 = preprocessed_data.validation_set
+    test_set_1 = preprocessed_data.test_set
 
     model2 = LudwigModel(config, backend=backend)
-    train_set_2, val_set_2, test_set_2, _ = model2.preprocess(
+    preprocessed_data = model2.preprocess(
         data_csv,
         skip_save_processed_input=True,
     )
+    train_set_2 = preprocessed_data.training_set
+    val_set_2 = preprocessed_data.validation_set
+    test_set_2 = preprocessed_data.test_set
 
     # Ensure sizes are the same
     assert sample_size == len(train_set_1) + len(val_set_1) + len(test_set_1)
@@ -285,7 +304,7 @@ def test_strip_whitespace_category(csv_filename, tmpdir):
 
     # run preprocessing
     ludwig_model = LudwigModel(config, backend=backend)
-    train_ds, _, _, metadata = ludwig_model.preprocess(dataset=df)
+    train_ds = ludwig_model.preprocess(dataset=df).training_set
 
     # expect values containing whitespaces to be properly mapped to vocab_size unique values
     assert len(np.unique(train_ds.dataset[cat_feat[PROC_COLUMN]])) == cat_feat[DECODER]["vocab_size"]
@@ -322,10 +341,13 @@ def test_with_split(backend, csv_filename, tmpdir, ray_cluster_2cpu):
     }
 
     model = LudwigModel(config, backend=backend)
-    train_set, val_set, test_set, _ = model.preprocess(
+    preprocessed_data = model.preprocess(
         data_csv,
         skip_save_processed_input=False,
     )
+    train_set = preprocessed_data.training_set
+    val_set = preprocessed_data.validation_set
+    test_set = preprocessed_data.test_set
     assert len(train_set) == train_set_size
     assert len(val_set) == val_set_size
     assert len(test_set) == test_set_size
@@ -353,7 +375,7 @@ def test_dask_known_divisions(feature_fn, csv_filename, tmpdir, ray_cluster_2cpu
 
     backend = "ray"
     model = LudwigModel(config, backend=backend)
-    train_set, val_set, test_set, _ = model.preprocess(
+    model.preprocess(
         data_df,
         skip_save_processed_input=False,
     )
@@ -381,10 +403,13 @@ def test_drop_empty_partitions(csv_filename, tmpdir, ray_cluster_2cpu):
 
     backend = "ray"
     model = LudwigModel(config, backend=backend)
-    train_set, val_set, test_set, _ = model.preprocess(
+    preprocessed_data = model.preprocess(
         data_df,
         skip_save_processed_input=True,
     )
+    train_set = preprocessed_data.training_set
+    val_set = preprocessed_data.validation_set
+    test_set = preprocessed_data.test_set
     for dataset in [train_set, val_set, test_set]:
         df = dataset.ds.to_dask()
         for partition in df.partitions:
@@ -506,7 +531,10 @@ def test_number_feature_wrong_dtype(csv_filename, tmpdir):
     # run preprocessing
     backend = LocalTestBackend()
     ludwig_model = LudwigModel(config, backend=backend)
-    train_ds, val_ds, test_ds, _ = ludwig_model.preprocess(dataset=df)
+    preprocessed_data = ludwig_model.preprocess(dataset=df)
+    train_ds = preprocessed_data.training_set
+    val_ds = preprocessed_data.validation_set
+    test_ds = preprocessed_data.test_set
 
     concatenated_df = concatenate_df(train_ds.to_df(), val_ds.to_df(), test_ds.to_df(), backend)
 
@@ -563,7 +591,10 @@ def test_seq_features_max_sequence_length(
 
     backend = LocalTestBackend()
     ludwig_model = LudwigModel(config, backend=backend, callbacks=[CheckTrainingSetMetadataCallback()])
-    train_ds, val_ds, test_ds, _ = ludwig_model.preprocess(dataset=df)
+    preprocessed_data = ludwig_model.preprocess(dataset=df)
+    train_ds = preprocessed_data.training_set
+    val_ds = preprocessed_data.validation_set
+    test_ds = preprocessed_data.test_set
 
     all_df = concatenate_df(train_ds.to_df(), val_ds.to_df(), test_ds.to_df(), backend)
     proc_column_name = feat[PROC_COLUMN]
@@ -590,7 +621,7 @@ def test_column_feature_type_mismatch_fill():
     # run preprocessing
     backend = LocalTestBackend()
     ludwig_model = LudwigModel(config, backend=backend)
-    train_ds, val_ds, test_ds, _ = ludwig_model.preprocess(dataset=df)
+    ludwig_model.preprocess(dataset=df)
 
 
 @pytest.mark.parametrize("format", ["file", "df"])
@@ -635,9 +666,10 @@ def test_presplit_override(format, tmpdir):
     }
 
     model = LudwigModel(config, backend=LocalTestBackend())
-    train_set, val_set, test_set, _ = model.preprocess(
-        training_set=train_data, validation_set=val_data, test_set=test_data
-    )
+    preprocessed_data = model.preprocess(training_set=train_data, validation_set=val_data, test_set=test_data)
+    train_set = preprocessed_data.training_set
+    val_set = preprocessed_data.validation_set
+    test_set = preprocessed_data.test_set
 
     assert len(train_set) == len(train_df)
     assert len(val_set) == len(val_df)
@@ -697,7 +729,10 @@ def test_in_memory_dataset_size(backend, tmpdir, ray_cluster_2cpu):
     df = pd.read_csv(training_data_csv_path)
 
     ludwig_model = LudwigModel(config, backend=backend)
-    training_dataset, validation_dataset, test_dataset, _ = ludwig_model.preprocess(dataset=df)
+    preprocessed_data = ludwig_model.preprocess(dataset=df)
+    training_dataset = preprocessed_data.training_set
+    validation_dataset = preprocessed_data.validation_set
+    test_dataset = preprocessed_data.test_set
 
     assert training_dataset.in_memory_size_bytes > 0
     assert validation_dataset.in_memory_size_bytes > 0
@@ -768,7 +803,7 @@ def test_non_conventional_bool_with_fallback(binary_as_input, expected_preproces
 
     # Preprocess the data.
     ludwig_model = LudwigModel(config)
-    _, _, _, training_set_metadata = ludwig_model.preprocess(dataset=df)
+    training_set_metadata = ludwig_model.preprocess(dataset=df).training_set_metadata
 
     # Check that true/false labels are set correctly.
     assert training_set_metadata[bin_feature[NAME]] == {
@@ -1026,11 +1061,11 @@ def test_prompt_template(input_features, expected, model_type, backend, tmpdir, 
         }
 
     model = LudwigModel(config, backend=backend)
-    train_set, _, _, _ = model.preprocess(
+    train_set = model.preprocess(
         training_set=data_csv,
         skip_save_processed_input=True,
         output_directory=os.path.join(tmpdir, "processed"),
-    )
+    ).training_set
 
     train_df = model.backend.df_engine.compute(train_set.to_df())
     encoded_values = train_df[input_features[0][PROC_COLUMN]].values.tolist()

@@ -737,9 +737,9 @@ def run_api_experiment(input_features, output_features, data_csv):
 
     try:
         # Training with csv
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             dataset=data_csv, skip_save_processed_input=True, skip_save_progress=True, skip_save_unprocessed_output=True
-        )
+        ).output_directory
         model.predict(dataset=data_csv)
 
         model_dir = os.path.join(output_dir, MODEL_FILE_NAME)
@@ -759,9 +759,9 @@ def run_api_experiment(input_features, output_features, data_csv):
     try:
         # Training with dataframe
         data_df = read_csv(data_csv)
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             dataset=data_df, skip_save_processed_input=True, skip_save_progress=True, skip_save_unprocessed_output=True
-        )
+        ).output_directory
         model.predict(dataset=data_df)
     finally:
         shutil.rmtree(output_dir, ignore_errors=True)
@@ -929,7 +929,7 @@ def train_with_backend(
 ):
     model = LudwigModel(config, backend=backend, callbacks=callbacks)
     with tempfile.TemporaryDirectory() as output_directory:
-        _, _, _ = model.train(
+        model.train(
             dataset=dataset,
             training_set=training_set,
             validation_set=validation_set,
@@ -1180,7 +1180,7 @@ def clear_huggingface_cache():
 def run_test_suite(config, dataset, backend):
     with tempfile.TemporaryDirectory() as tmpdir:
         model = LudwigModel(config, backend=backend)
-        _, _, output_dir = model.train(dataset=dataset, output_directory=tmpdir)
+        output_dir = model.train(dataset=dataset, output_directory=tmpdir).output_directory
 
         model_dir = os.path.join(output_dir, MODEL_FILE_NAME)
         loaded_model = LudwigModel.load(model_dir, backend=backend)

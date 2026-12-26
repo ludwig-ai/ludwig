@@ -80,9 +80,12 @@ class Experiment:
         data_csv = generate_data(self.input_features, self.output_features, self.csv_file)
         self.model = self._create_model()
         test_df, train_df, val_df = obtain_df_splits(data_csv)
-        self.train_stats, self.preprocessed_data, self.output_dir = self.model.train(
+        train_results = self.model.train(
             training_set=train_df, validation_set=val_df, output_directory=os.path.join(tmpdir, "results")
         )
+        self.train_stats = train_results.train_stats
+        self.preprocessed_data = train_results.preprocessed_data
+        self.output_dir = train_results.output_directory
         self.test_stats_full, predictions, self.output_dir = self.model.evaluate(
             dataset=test_df,
             collect_overall_stats=True,
@@ -91,7 +94,7 @@ class Experiment:
             return_type="dict",
         )
         self.output_feature_name = self.output_features[0][NAME]
-        self.ground_truth_metadata = self.preprocessed_data[3]
+        self.ground_truth_metadata = self.preprocessed_data.training_set_metadata
         self.ground_truth = test_df[self.output_feature_name]
         # probabilities need to be list of lists containing each row data
         # from the probability columns
@@ -496,9 +499,9 @@ def test_confidence_thresholding_2thresholds_2d_vis_api(csv_filename):
         input_features[0][ENCODER][TYPE] = encoder
         model = run_api_experiment(input_features, output_features)
         test_df, train_df, val_df = obtain_df_splits(data_csv)
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             training_set=train_df, validation_set=val_df, output_directory=os.path.join(tmpvizdir, "results")
-        )
+        ).output_directory
         test_stats, predictions, _ = model.evaluate(dataset=test_df, collect_predictions=True, output_dir=output_dir)
 
         output_feature_name1 = output_features[0]["name"]
@@ -568,9 +571,9 @@ def test_confidence_thresholding_2thresholds_3d_vis_api(csv_filename):
         input_features[0][ENCODER][TYPE] = encoder
         model = run_api_experiment(input_features, output_features)
         test_df, train_df, val_df = obtain_df_splits(data_csv)
-        _, _, output_dir = model.train(
+        output_dir = model.train(
             training_set=train_df, validation_set=val_df, output_directory=os.path.join(tmpvizdir, "results")
-        )
+        ).output_directory
         test_stats, predictions, _ = model.evaluate(
             dataset=test_df, collect_predictions=True, output_directory=output_dir
         )
@@ -691,7 +694,7 @@ def test_precision_recall_curves_from_test_statistics_vis_api(csv_filename):
 
         model = run_api_experiment(input_features, output_features)
         data_df = read_csv(data_csv)
-        _, _, output_dir = model.train(dataset=data_df, output_directory=os.path.join(tmpvizdir, "results"))
+        output_dir = model.train(dataset=data_df, output_directory=os.path.join(tmpvizdir, "results")).output_directory
         test_stats, _, _ = model.evaluate(dataset=data_df, collect_overall_stats=True, output_directory=output_dir)
         viz_outputs = ("pdf", "png")
         for viz_output in viz_outputs:
@@ -750,7 +753,7 @@ def test_roc_curves_from_test_statistics_vis_api(csv_filename):
 
         model = run_api_experiment(input_features, output_features)
         data_df = read_csv(data_csv)
-        _, _, output_dir = model.train(dataset=data_df, output_directory=os.path.join(tmpvizdir, "results"))
+        output_dir = model.train(dataset=data_df, output_directory=os.path.join(tmpvizdir, "results")).output_directory
         # extract test metrics
         test_stats, _, _ = model.evaluate(dataset=data_df, collect_overall_stats=True, output_directory=output_dir)
         test_stats = test_stats

@@ -61,7 +61,9 @@ def _train_dataset_process(dataset_name, results_queue):
         # Train model on config
         train_start_time = time.time()
         model = LudwigModel(config)
-        train_stats, _, output_directory = model.train(dataset=df, model_name=dataset_name)
+        train_results = model.train(dataset=df, model_name=dataset_name)
+        train_stats = train_results.train_stats
+        output_directory = train_results.output_directory
 
         # If dataset has a test split with labels, evaluate on test set.  If not, evaluate on training set.
         evaluate_start_time = time.time()

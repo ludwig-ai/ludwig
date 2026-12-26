@@ -55,7 +55,7 @@ def run_test_imbalance_ray(
         output_dir = None
 
         try:
-            _, output_dataset, output_dir = model.train(
+            train_results = model.train(
                 dataset=dataset_parquet,
                 training_set=None,
                 validation_set=None,
@@ -65,14 +65,16 @@ def run_test_imbalance_ray(
                 skip_save_unprocessed_output=True,
                 skip_save_log=True,
             )
+            training_set = train_results.preprocessed_data.training_set
+            output_dir = train_results.output_directory
         finally:
             # Remove results/intermediate data saved to disk
             shutil.rmtree(output_dir, ignore_errors=True)
 
         input_train_set = input_df.sample(frac=0.7, replace=False)
-        processed_len = output_dataset[0].ds.count()
-        processed_target_pos = output_dataset[0].ds.sum(on="Label_mZFLky")
-        processed_target_neg = output_dataset[0].ds.count() - output_dataset[0].ds.sum(on="Label_mZFLky")
+        processed_len = training_set.ds.count()
+        processed_target_pos = training_set.ds.sum(on="Label_mZFLky")
+        processed_target_neg = training_set.ds.count() - training_set.ds.sum(on="Label_mZFLky")
         assert len(input_train_set) == 140
         assert 0.05 <= len(input_train_set[input_train_set["Label"] == 1]) / len(input_train_set) <= 0.15
         assert round(processed_target_pos / processed_target_neg, 1) == 0.5
@@ -92,7 +94,7 @@ def run_test_imbalance_local(
     balance,
 ):
     model = LudwigModel(config)
-    _, output_dataset, output_dir = model.train(
+    training_set = model.train(
         input_df,
         skip_save_model=True,
         skip_save_log=True,
@@ -100,12 +102,12 @@ def run_test_imbalance_local(
         skip_save_processed_input=True,
         skip_save_training_description=True,
         skip_save_training_statistics=True,
-    )
+    ).preprocessed_data.training_set
 
     input_train_set = input_df.sample(frac=0.7, replace=False)
-    processed_len = output_dataset[0].size
-    processed_target_pos = sum(output_dataset[0].dataset["Label_2Xl8CP"])
-    processed_target_neg = len(output_dataset[0].dataset["Label_2Xl8CP"]) - processed_target_pos
+    processed_len = training_set.size
+    processed_target_pos = sum(training_set.dataset["Label_2Xl8CP"])
+    processed_target_neg = len(training_set.dataset["Label_2Xl8CP"]) - processed_target_pos
     assert len(input_train_set) == 140
     assert 0.05 <= len(input_train_set[input_train_set["Label"] == 1]) / len(input_train_set) <= 0.15
     assert round(processed_target_pos / processed_target_neg, 1) == 0.5

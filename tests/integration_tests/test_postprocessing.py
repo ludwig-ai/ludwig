@@ -23,7 +23,7 @@ import pytest
 import torch
 
 from ludwig.api import LudwigModel
-from ludwig.constants import BATCH_SIZE, DECODER, NAME, TRAINER
+from ludwig.constants import BATCH_SIZE, NAME, TRAINER
 from ludwig.globals import MODEL_FILE_NAME
 from tests.integration_tests.utils import (
     binary_feature,
@@ -239,10 +239,10 @@ def predict_with_backend(tmpdir, config, data_csv_path, backend, patch_args=None
         backend["processor"]["type"] = "dask"
 
     ludwig_model = LudwigModel(config, backend=backend)
-    _, _, output_directory = ludwig_model.train(
+    output_directory = ludwig_model.train(
         dataset=data_csv_path,
         output_directory=os.path.join(tmpdir, "output"),
-    )
+    ).output_directory
     # Check that metadata JSON saves and loads correctly
     ludwig_model = LudwigModel.load(os.path.join(output_directory, MODEL_FILE_NAME))
 
