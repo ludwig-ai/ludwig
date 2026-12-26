@@ -176,14 +176,5 @@ def test_tabnet(
     # check for parameter updates
     fpc, tpc, upc, not_updated = check_module_parameters_updated(tabnet, (input_tensor,))
 
-    if batch_size == 1:
-        # for single record batches, batchnorm layer is bypassed, only a subset of parameters are updated
-        assert upc == 17, (
-            f"Updated parameter count not expected value. Parameters not updated: {not_updated}"
-            f"\nModule structure:\n{tabnet}"
-        )
-    else:
-        # update count should equal trainable number of parameters
-        assert tpc == upc, (
-            f"All parameter not updated. Parameters not updated: {not_updated}\nModule structure:\n{tabnet}"
-        )
+    # All parameters are updated, also with a batch of one example, as distributed data parallel training needs.
+    assert tpc == upc, f"All parameter not updated. Parameters not updated: {not_updated}\nModule structure:\n{tabnet}"
