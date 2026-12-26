@@ -38,7 +38,7 @@ from unittest.mock import patch
 import pytest
 import torch
 import torch.distributed
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import r2_score, roc_auc_score
 from torchmetrics.utilities.exceptions import TorchMetricsUserError
 
 from ludwig.constants import IGNORE_INDEX_TOKEN_ID, LOGITS, PROBABILITIES
@@ -120,6 +120,18 @@ def test_r2_score(preds: torch.Tensor, target: torch.Tensor, num_outputs: int, o
     with metric.sync_context():
         metric.update(preds, target)
         assert metric.compute() == output
+
+
+def test_r2_score_of_large_targets():
+    generator = torch.Generator().manual_seed(0)
+    target = 43_000 + 30 * torch.randn(10_000, generator=generator)  # e.g. dates of a spreadsheet
+    preds = target + 15 * torch.randn(10_000, generator=generator)
+
+    metric = metric_modules.R2Score()
+    for preds_batch, target_batch in zip(preds.split(128), target.split(128)):
+        metric.update(preds_batch, target_batch)
+
+    assert metric.compute().item() == pytest.approx(r2_score(target.numpy(), preds.numpy()), abs=1e-4)
 
 
 def test_r2_score_single_sample():
