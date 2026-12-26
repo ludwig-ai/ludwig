@@ -26,6 +26,7 @@ from ludwig.data.cache.types import CacheableDataframe
 from ludwig.data.dataset_synthesizer import build_synthetic_dataset_df
 from ludwig.utils.data_utils import (
     add_sequence_feature_column,
+    apportion_partitions,
     figure_data_format_dataset,
     get_abs_path,
     hash_dict,
@@ -255,3 +256,40 @@ def test_sanitize_column_names():
 def test_numbers_without_decimal_point_are_numbers_in_yaml():
     config = parse_yaml("a: 1e-08\nb: 1E+16\nc: 1.5e-3\nd: 12e34\ne: '1e-08'\nf: 3\n")
     assert config == {"a": 1e-08, "b": 1e16, "c": 0.0015, "d": "12e34", "e": "1e-08", "f": 3}
+
+
+@pytest.mark.parametrize(
+    ("n", "probabilities", "sizes"),
+    [
+        # Rounding down would give 9, 1 and 4.
+        (14, [0.7, 0.1, 0.2], [10, 1, 3]),
+        (20, [0.33, 0.33, 0.34], [7, 6, 7]),
+        # 0.29 * 100 is 28.999999999999996.
+        (100, [0.29, 0.42, 0.29], [29, 42, 29]),
+        (10, [0.8, 0.0, 0.2], [8, 0, 2]),
+        (12, [0.8, 0.2, 1 - 0.8 - 0.2], [10, 2, 0]),
+        # Each split to fill gets a partition, even if its share is less than one.
+        (5, [0.98, 0.01, 0.01], [3, 1, 1]),
+        (3, [0.98, 0.01, 0.01], [1, 1, 1]),
+        # The probabilities are relative to their sum.
+        (10, [70, 10, 20], [7, 1, 2]),
+        (1, [1.0, 0.0, 0.0], [1, 0, 0]),
+    ],
+)
+def test_apportion_partitions_comes_as_close_to_the_probabilities_as_whole_partitions_allow(n, probabilities, sizes):
+    splits = apportion_partitions(n, probabilities)
+
+    assert [len(split) for split in splits] == sizes
+    assert [index for split in splits for index in split] == list(range(n))
+
+
+@pytest.mark.parametrize(
+    ("n", "probabilities", "message"),
+    [
+        (2, [0.0, 0.0, 0.0], "At least one split probability has to be above 0"),
+        (2, [0.7, 0.1, 0.2], "2 partitions cannot be divided into 3 splits"),
+    ],
+)
+def test_apportion_partitions_names_what_it_cannot_divide(n, probabilities, message):
+    with pytest.raises(ValueError, match=message):
+        apportion_partitions(n, probabilities)

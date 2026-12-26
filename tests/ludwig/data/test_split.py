@@ -540,15 +540,18 @@ def test_datetime_split_keeps_the_newest_rows(nrows, probabilities, sizes):
     ("nrows", "npartitions", "probabilities", "sizes"),
     [
         (120, 12, (0.7, 0.1, 0.2), [80, 10, 30]),
-        (140, 14, (0.7, 0.1, 0.2), [90, 10, 40]),
+        (140, 14, (0.7, 0.1, 0.2), [100, 10, 30]),
         (100, 10, (0.8, 0.2, 0.0), [80, 20, 0]),
         (100, 10, (0.8, 0.0, 0.2), [80, 0, 20]),
-        (120, 12, (0.8, 0.2, 1 - 0.8 - 0.2), [90, 30, 0]),
+        (120, 12, (0.8, 0.2, 1 - 0.8 - 0.2), [100, 20, 0]),
         (100, 1, (0.7, 0.15, 0.15), [70, 15, 15]),
     ],
 )
 def test_datetime_split_keeps_the_newest_partitions(nrows, npartitions, probabilities, sizes, ray_cluster_2cpu):
-    """Dask splits by partition. If there are too few partitions for the probabilities, they are divided first."""
+    """Dask splits by partition, as close to the probabilities as whole partitions allow.
+
+    If there are too few partitions for the probabilities, they are divided first.
+    """
     df = pd.DataFrame({"date_col": pd.date_range("2023-01-01", periods=nrows), "rank": range(nrows)})
     df_engine = DaskEngine(_use_ray=False)
 
