@@ -250,7 +250,11 @@ def test_merge_with_defaults():
         },
     }
 
-    updated_config = upgrade_config_dict_to_latest_version(legacy_config_format)
+    with pytest.warns(DeprecationWarning) as record:
+        updated_config = upgrade_config_dict_to_latest_version(legacy_config_format)
+    deprecation_messages = " ".join(str(warning.message) for warning in record)
+    for upgrade in ['"training" renamed to "trainer"', '"numerical" renamed to "number"', '"conv_bias" renamed']:
+        assert upgrade in deprecation_messages
     merged_config = ModelConfig.from_dict(updated_config).to_dict()
 
     assert len(merged_config[DEFAULTS]) == 13

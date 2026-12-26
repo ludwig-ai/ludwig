@@ -1,3 +1,4 @@
+import contextlib
 import os
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -726,7 +727,13 @@ def test_preprocessing_max_sequence_length(sequence_length, max_sequence_length,
             },
         ],
     }
-    config_obj = ModelConfig.from_dict(config)
+    is_corrected = sequence_length is not None and sequence_length > max_sequence_length
+    with (
+        pytest.warns(UserWarning, match="`max_sequence_length` must be greater than or equal to `sequence_length`")
+        if is_corrected
+        else contextlib.nullcontext()
+    ):
+        config_obj = ModelConfig.from_dict(config)
     assert config_obj.input_features[0].preprocessing.max_sequence_length == max_sequence_length_expected
     assert config_obj.input_features[1].preprocessing.max_sequence_length == max_sequence_length_expected
 

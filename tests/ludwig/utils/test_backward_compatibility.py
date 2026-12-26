@@ -1,5 +1,7 @@
+import contextlib
 import copy
 import math
+import re
 from typing import Any
 
 import pytest
@@ -45,6 +47,24 @@ from ludwig.utils.trainer_utils import TrainerMetric
 from ludwig.utils.version_transformation import VersionTransformation, VersionTransformationRegistry
 
 
+@contextlib.contextmanager
+def expect_deprecation_warnings(*messages: str):
+    """Asserts that the block emits a DeprecationWarning matching each of `messages` (regular expressions).
+
+    The upgrades tested here warn about every deprecated parameter they rewrite; checking the warnings both tests
+    them and keeps them out of the test output.
+
+    Example:
+        >>> with expect_deprecation_warnings("renamed `backend.credentials.cache`"):
+        ...     _update_backend_cache_credentials({"cache_credentials": {}})
+    """
+    with pytest.warns(DeprecationWarning) as record:
+        yield
+    warned = [str(warning.message) for warning in record if issubclass(warning.category, DeprecationWarning)]
+    for message in messages:
+        assert any(re.search(message, w) for w in warned), f"No deprecation warning matches {message!r}: {warned}"
+
+
 def test_preprocessing_backward_compatibility():
     # From v0.5.3.
     preprocessing_config = {
@@ -53,7 +73,8 @@ def test_preprocessing_backward_compatibility():
         "stratify": None,
     }
 
-    _upgrade_preprocessing_split(preprocessing_config)
+    with expect_deprecation_warnings("`preprocessing.split_probabilities`", "`preprocessing.force_split`"):
+        _upgrade_preprocessing_split(preprocessing_config)
 
     assert preprocessing_config == {
         "split": {"probabilities": [0.7, 0.1, 0.2], "type": "random"},
@@ -101,8 +122,10 @@ def test_audio_feature_backward_compatibility():
         },
     }
 
-    _upgrade_feature(audio_feature_preprocessing_config)
-    _upgrade_preprocessing_split(global_preprocessing_config)
+    with expect_deprecation_warnings("`audio_feature`"):
+        _upgrade_feature(audio_feature_preprocessing_config)
+    with expect_deprecation_warnings("`audio_feature`"):
+        _upgrade_preprocessing_split(global_preprocessing_config)
 
     assert global_preprocessing_config == {
         "audio": {
@@ -215,10 +238,12 @@ def test_encoder_decoder_backwards_compatibility():
     }
 
     for feature in old_config[INPUT_FEATURES]:
-        _upgrade_encoder_decoder_params(feature, True)
+        with expect_deprecation_warnings("encoder specific parameters should now be nested"):
+            _upgrade_encoder_decoder_params(feature, True)
 
     for feature in old_config[OUTPUT_FEATURES]:
-        _upgrade_encoder_decoder_params(feature, False)
+        with expect_deprecation_warnings("decoder specific parameters should now be nested"):
+            _upgrade_encoder_decoder_params(feature, False)
 
     assert old_config == {
         "input_features": [
@@ -347,7 +372,19 @@ def test_deprecated_field_aliases():
         },
     }
 
-    updated_config = upgrade_config_dict_to_latest_version(config)
+    with expect_deprecation_warnings(
+        'Feature type "numerical" renamed to "number"',
+        'Config section "training" renamed to "trainer"',
+        'executor type "grid" not supported',
+        '"sampler" is no longer supported',
+        'Moved "num_samples" from "sampler" to "executor"',
+        'Moved "scheduler" from "sampler" to "executor"',
+        "`trainer.eval_batch_size` value `0` changed to `None`",
+        "preprocessing configuration for `numerical` feature type",
+        "`trainer.reduce_learning_rate_on_plateau` has been moved",
+        "`trainer.learning_rate_warmup_epochs` has been moved",
+    ):
+        updated_config = upgrade_config_dict_to_latest_version(config)
 
     assert updated_config["input_features"][0][TYPE] == NUMBER
     assert updated_config["output_features"][0][TYPE] == NUMBER
@@ -394,7 +431,13 @@ def test_deprecated_split_aliases(stratify, force_split):
         },
     }
 
-    updated_config = upgrade_config_dict_to_latest_version(config)
+    expected_warnings = ["`preprocessing.split_probabilities`"]
+    if force_split is not None:
+        expected_warnings.append("`preprocessing.force_split`")
+    if stratify is not None:
+        expected_warnings.append("`preprocessing.stratify`")
+    with expect_deprecation_warnings(*expected_warnings):
+        updated_config = upgrade_config_dict_to_latest_version(config)
 
     assert "force_split" not in updated_config[PREPROCESSING]
     assert "split_probabilities" not in updated_config[PREPROCESSING]
@@ -465,7 +508,11 @@ def test_deprecated_hyperopt_sampler_early_stopping(use_scheduler):
         },
     }
 
-    updated_config = upgrade_config_dict_to_latest_version(config)
+    expected_warnings = ['"sampler" is no longer supported', 'Moved "num_samples" from "sampler" to "executor"']
+    if use_scheduler:
+        expected_warnings.append('Moved "scheduler" from "sampler" to "executor"')
+    with expect_deprecation_warnings(*expected_warnings):
+        updated_config = upgrade_config_dict_to_latest_version(config)
     if use_scheduler:
         assert SCHEDULER in updated_config[HYPEROPT][EXECUTOR]
 
@@ -498,9 +545,10 @@ def test_validate_old_model_config():
         ],
     }
 
-    ModelConfig.from_dict(old_valid_config)
+    with expect_deprecation_warnings("encoder specific parameters should now be nested"):
+        ModelConfig.from_dict(old_valid_config)
 
-    with pytest.raises(Exception):
+    with pytest.raises(Exception), expect_deprecation_warnings("encoder specific parameters should now be nested"):
         ModelConfig.from_dict(old_invalid_config)
 
 
@@ -519,7 +567,8 @@ def test_update_missing_value_strategy(missing_value_strategy: str):
         ],
     }
 
-    updated_config = upgrade_missing_value_strategy(old_valid_config)
+    with expect_deprecation_warnings(f"instead of `{missing_value_strategy}` as the missing value strategy"):
+        updated_config = upgrade_missing_value_strategy(old_valid_config)
 
     expected_config = copy.deepcopy(old_valid_config)
     if missing_value_strategy == "backfill":
@@ -539,7 +588,11 @@ def test_update_increase_batch_size_on_plateau_max():
         },
     }
 
-    updated_config = upgrade_config_dict_to_latest_version(old_valid_config)
+    with (
+        expect_deprecation_warnings('"increase_batch_size_on_plateau_max" renamed to "max_batch_size"'),
+        pytest.warns(UserWarning, match='Setting "max_batch_size" config param'),
+    ):
+        updated_config = upgrade_config_dict_to_latest_version(old_valid_config)
     del updated_config["ludwig_version"]
 
     expected_config = copy.deepcopy(old_valid_config)
@@ -784,7 +837,8 @@ def test_cache_credentials_backward_compatibility():
     creds = {"s3": {"client_kwargs": {}}}
     backend = {"type": "local", "cache_dir": "/foo/bar", "cache_credentials": creds}
 
-    _update_backend_cache_credentials(backend)
+    with expect_deprecation_warnings("`backend.cache_credentials` has been renamed"):
+        _update_backend_cache_credentials(backend)
 
     assert backend == {"type": "local", "cache_dir": "/foo/bar", "credentials": {"cache": creds}}
 
@@ -805,7 +859,9 @@ def test_legacy_image_encoders(encoder: dict[str, Any], upgraded_type: str):
         "output_features": [{"name": "binary1", "type": "binary"}],
     }
 
-    updated_config = upgrade_config_dict_to_latest_version(config)
+    is_legacy = encoder["type"] != upgraded_type
+    with expect_deprecation_warnings("has been removed") if is_legacy else contextlib.nullcontext():
+        updated_config = upgrade_config_dict_to_latest_version(config)
 
     expected_encoder = {
         **encoder,
@@ -828,7 +884,8 @@ def test_load_config_missing_hyperopt():
         "hyperopt": {},
     }
 
-    config_obj = ModelConfig.from_dict(old_valid_config)
+    with expect_deprecation_warnings(r"Config section `hyperopt: \{\}` is deprecated"):
+        config_obj = ModelConfig.from_dict(old_valid_config)
     assert config_obj.hyperopt is None
     assert config_obj.to_dict()[HYPEROPT] is None
 
