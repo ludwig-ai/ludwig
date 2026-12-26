@@ -1607,6 +1607,19 @@ class RoBERTaConfig(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["RoBERTa"]["eos_token_id"],
     )
 
+    max_position_embeddings: int = schema_utils.PositiveInteger(
+        default=514,
+        description="The size of the table of position embeddings, which bounds the length of the inputs. Used only "
+        "when the model is not pretrained.",
+        parameter_metadata=ENCODER_METADATA["RoBERTa"]["max_position_embeddings"],
+    )
+
+    type_vocab_size: int = schema_utils.PositiveInteger(
+        default=1,
+        description="The vocabulary size of the token_type_ids passed in. Used only when the model is not pretrained.",
+        parameter_metadata=ENCODER_METADATA["RoBERTa"]["type_vocab_size"],
+    )
+
     pretrained_kwargs: dict = schema_utils.Dict(
         default=None,
         description="Additional kwargs to pass to the pretrained model.",

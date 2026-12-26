@@ -238,11 +238,11 @@ def _update_backend_cache_credentials(backend: dict[str, Any]) -> dict[str, Any]
 
 @register_config_transformation("0.6", ["output_features"])
 def update_class_weights_in_features(feature: FeatureConfigDict) -> FeatureConfigDict:
-    if LOSS in feature:
-        class_weights = feature[LOSS].get(CLASS_WEIGHTS, None)
-        if not isinstance(class_weights, (list, dict)):
-            class_weights = None
-        feature[LOSS][CLASS_WEIGHTS] = class_weights
+    # Old configs gave a number, like 1, for no weights. Only the losses that set them are changed, since most losses
+    # do not take class weights.
+    loss = feature.get(LOSS)
+    if isinstance(loss, dict) and CLASS_WEIGHTS in loss and not isinstance(loss[CLASS_WEIGHTS], (list, dict)):
+        loss[CLASS_WEIGHTS] = None
 
     return feature
 
@@ -346,16 +346,16 @@ def _upgrade_feature(feature: FeatureConfigDict) -> FeatureConfigDict:
     if feature.get(TYPE) == AUDIO:
         if PREPROCESSING in feature:
             feature[PREPROCESSING] = upgrade_audio_preprocessing(feature[PREPROCESSING])
-        warnings.warn(
-            "Parameters specified at the `audio_feature` parameter level have been unnested and should now "
-            "be specified at the preprocessing level. Support for `audio_feature` will be removed in a future version",
-            DeprecationWarning,
-        )
     return feature
 
 
 def upgrade_audio_preprocessing(preproc_dict: PreprocessingConfigDict) -> PreprocessingConfigDict:
     if "audio_feature" in preproc_dict:
+        warnings.warn(
+            "Parameters specified at the `audio_feature` parameter level have been unnested and should now "
+            "be specified at the preprocessing level. Support for `audio_feature` will be removed in a future version",
+            DeprecationWarning,
+        )
         for k, v in preproc_dict["audio_feature"].items():
             preproc_dict[k] = v
         del preproc_dict["audio_feature"]
@@ -517,13 +517,8 @@ def _upgrade_hyperopt(hyperopt: HyperoptConfigDict) -> HyperoptConfigDict:
         del hyperopt[SAMPLER]
 
     if SEARCH_ALG not in hyperopt:
-        # make top-level as search_alg, if missing put in default value
+        # The default of the schema, which the optuna executor does not use, so leaving it out is fine.
         hyperopt[SEARCH_ALG] = {TYPE: "variant_generator"}
-        warnings.warn(
-            'Missing "search_alg" at hyperopt top-level, adding in default value, will be flagged as error '
-            "in a future version",
-            DeprecationWarning,
-        )
     return hyperopt
 
 

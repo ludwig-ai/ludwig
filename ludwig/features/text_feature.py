@@ -298,12 +298,14 @@ class TextInputFeature(TextFeatureMixin, SequenceInputFeature):
     @staticmethod
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
         feature_config.encoder.vocab = feature_metadata["idx2str"]
-        feature_config.encoder.vocab_size = len(feature_metadata["idx2str"])
         feature_config.encoder.max_sequence_length = feature_metadata["max_sequence_length"]
         feature_config.encoder.pad_idx = feature_metadata["pad_idx"]
-        feature_config.encoder.num_tokens = len(feature_metadata["idx2str"])
-        feature_config.encoder.str2freq = feature_metadata["str2freq"]
-        feature_config.encoder.str2idf = feature_metadata["str2idf"]
+        feature_config.encoder.set_declared_parameters(
+            vocab_size=len(feature_metadata["idx2str"]),
+            num_tokens=len(feature_metadata["idx2str"]),
+            str2freq=feature_metadata["str2freq"],
+            str2idf=feature_metadata["str2idf"],
+        )
         feature_config.encoder.skip = feature_metadata[PREPROCESSING].get("cache_encoder_embeddings", False)
 
     @staticmethod

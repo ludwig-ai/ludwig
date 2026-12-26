@@ -165,14 +165,13 @@ def get_proc_features_from_lists(*args):
 
 @DeveloperAPI
 def set_saved_weights_in_checkpoint_flag(config_obj: "ModelConfig"):
-    """Adds a flag to all input feature encoder configs indicating that the weights are saved in the checkpoint.
+    """Adds a flag to the input feature encoder configs that take it, saying that the weights are in the checkpoint.
 
     Next time the model is loaded we will restore pre-trained encoder weights from ludwig model (and not load from cache
     or model hub).
     """
     for input_feature in config_obj.input_features:
-        encoder_obj = input_feature.encoder
-        encoder_obj.saved_weights_in_checkpoint = True
+        input_feature.encoder.set_declared_parameters(saved_weights_in_checkpoint=True)
 
 
 @DeveloperAPI

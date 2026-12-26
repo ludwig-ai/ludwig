@@ -331,7 +331,7 @@ class SequenceInputFeature(SequenceFeatureMixin, InputFeature):
     @staticmethod
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
         feature_config.encoder.vocab = feature_metadata["idx2str"]
-        feature_config.encoder.vocab_size = len(feature_metadata["idx2str"])
+        feature_config.encoder.set_declared_parameters(vocab_size=len(feature_metadata["idx2str"]))
         feature_config.encoder.max_sequence_length = feature_metadata["max_sequence_length"]
 
     @staticmethod

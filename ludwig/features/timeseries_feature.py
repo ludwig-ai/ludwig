@@ -305,7 +305,7 @@ class TimeseriesInputFeature(TimeseriesFeatureMixin, SequenceInputFeature):
 
     @staticmethod
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
-        feature_config.encoder.input_size = feature_metadata["max_timeseries_length"]
+        feature_config.encoder.set_declared_parameters(input_size=feature_metadata["max_timeseries_length"])
         feature_config.encoder.max_sequence_length = feature_metadata["max_timeseries_length"]
 
     @staticmethod

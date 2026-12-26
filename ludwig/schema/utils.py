@@ -476,6 +476,23 @@ class LudwigBaseConfig(BaseModel, metaclass=_LudwigModelMeta):
             # Attribute not in model fields - allow it anyway (dataclass behavior)
             object.__setattr__(self, name, value)
 
+    def set_declared_parameters(self, **parameters: Any) -> None:
+        """Sets the parameters that the schema declares, and skips the others.
+
+        Ludwig sets parameters derived from the data or the training, like the size of a vocabulary, on the configs of
+        all the encoders of a feature, though only some encoders take each parameter. Set on the others, they would be
+        saved with the model and ignored with a warning when the config is loaded again.
+
+        Args:
+            **parameters: The values of the parameters by name.
+
+        Example:
+            >>> encoder_config.set_declared_parameters(vocab_size=len(vocabulary), saved_weights_in_checkpoint=True)
+        """
+        for name, value in parameters.items():
+            if name in type(self).model_fields:
+                setattr(self, name, value)
+
     def model_post_init(self, __context: Any) -> None:
         """Bridge: call __post_init__ if defined by subclass (dataclass convention)."""
         super().model_post_init(__context)

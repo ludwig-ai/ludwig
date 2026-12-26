@@ -1,7 +1,11 @@
 import pytest
 
 from ludwig.constants import INPUT_FEATURES, NAME, OUTPUT_FEATURES, TYPE
-from ludwig.hyperopt.utils import log_warning_if_all_grid_type_parameters, substitute_parameters
+from ludwig.hyperopt.utils import (
+    get_num_duplicate_trials,
+    log_warning_if_all_grid_type_parameters,
+    substitute_parameters,
+)
 from ludwig.schema.model_config import ModelConfig
 
 BASE_CONFIG = {
@@ -118,6 +122,27 @@ def test_grid_search_more_than_one_sample():
                 "executor": {"num_samples": 2},
             }
         )
+
+
+@pytest.mark.parametrize(
+    "parameters, expected_num_duplicate_trials",
+    [
+        ({"trainer.learning_rate": {"space": "grid_search", "values": [0.001, 0.1]}}, 2),
+        (
+            {
+                "trainer.learning_rate": {"space": "grid_search", "values": [0.001, 0.1]},
+                "trainer.batch_size": {"space": "choice", "categories": [32, 64]},
+            },
+            0,
+        ),
+        ({"trainer.learning_rate": {"space": "loguniform", "lower": 0.001, "upper": 0.1}}, 0),
+    ],
+    ids=["all_grid", "mixed", "no_grid"],
+)
+def test_duplicate_trials_need_all_parameters_on_a_grid(parameters, expected_num_duplicate_trials):
+    """With any parameter sampled from a space other than a grid, each repetition of the grid differs."""
+    hyperopt_config = {"parameters": parameters, "executor": {"num_samples": 2}}
+    assert get_num_duplicate_trials(hyperopt_config) == expected_num_duplicate_trials
 
 
 @pytest.mark.parametrize(
