@@ -344,18 +344,36 @@ def _count_targets(target: Tensor, padding_id: int | None = None) -> Tensor:
 
 
 @register_metric(ROOT_MEAN_SQUARED_PERCENTAGE_ERROR, [NUMBER], MINIMIZE, PREDICTIONS)
-class RMSPEMetric(MeanMetric):
-    """Root mean squared percentage error metric."""
+class RMSPEMetric(LudwigMetric):
+    """Root mean squared percentage error of all examples.
+
+    The root is taken once, of the mean over all examples: the mean of the roots of the batches would depend on the batch
+    size. Since the value is not a mean over batches, this is not a `MeanMetric`, so that the combined loss of a model
+    trained with this loss is the value of this metric too.
+
+    Example:
+        >>> from ludwig.distributed import init_dist_strategy
+        >>> _ = init_dist_strategy("local")
+        >>> metric = RMSPEMetric()
+        >>> metric.update(torch.tensor([1.0, 2.0]), torch.tensor([1.0, 2.0]))
+        >>> metric.update(torch.tensor([4.0, 15.0]), torch.tensor([4.0, 5.0]))
+        >>> metric.compute()
+        tensor(1.)
+    """
 
     def __init__(self, **kwargs):
         super().__init__()
+        self.add_state("sum_squared_percentage_errors", default=torch.tensor(0.0), dist_reduce_fx="sum")
+        self.add_state("total", default=torch.tensor(0), dist_reduce_fx="sum")
 
-    def get_current_value(self, preds: Tensor, target: Tensor) -> Tensor:
-        return squared_percentage_errors(target, preds)
+    def update(self, preds: Tensor, target: Tensor) -> None:
+        errors = squared_percentage_errors(target, preds)
+        self.sum_squared_percentage_errors += errors.sum()
+        self.total += errors.numel()
 
     def compute(self) -> Tensor:
-        # The mean of the roots of the batches would depend on the batch size.
-        return super().compute().sqrt()
+        # Without examples, the mean is not a number, as for the other metrics.
+        return (self.sum_squared_percentage_errors / self.total).sqrt()
 
 
 @register_metric(R2, [NUMBER, VECTOR, TIMESERIES], MAXIMIZE, PREDICTIONS)
