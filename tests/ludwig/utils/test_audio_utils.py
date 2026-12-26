@@ -1,6 +1,13 @@
 import pytest
+import torch
 
-from ludwig.utils.audio_utils import is_audio_score
+from ludwig.utils.audio_utils import (
+    get_fbank,
+    get_group_delay,
+    get_phase_stft_magnitude,
+    get_stft_magnitude,
+    is_audio_score,
+)
 
 
 @pytest.mark.parametrize(
@@ -21,3 +28,24 @@ from ludwig.utils.audio_utils import is_audio_score
 )
 def test_is_audio_score(path: str, score: int):
     assert is_audio_score(path) == score
+
+
+@pytest.mark.parametrize("num_samples", [1, 100, 639, 640])
+@pytest.mark.parametrize(
+    "get_feature,kwargs",
+    [
+        (get_stft_magnitude, {}),
+        (get_phase_stft_magnitude, {}),
+        (get_group_delay, {}),
+        (get_fbank, {"num_filter_bands": 80}),
+    ],
+)
+def test_audio_up_to_one_window_gives_one_frame(get_feature, kwargs, num_samples):
+    # The window has 640 samples, and the shift has 160.
+    params = {"window_length_in_s": 0.04, "window_shift_in_s": 0.01, "num_fft_points": 640, "window_type": "hamming"}
+    audio = torch.rand(1, num_samples, generator=torch.Generator().manual_seed(0))
+
+    feature = get_feature(audio, 16000, **params, **kwargs)
+
+    assert feature.shape[1] == 1
+    assert feature.isfinite().all()
