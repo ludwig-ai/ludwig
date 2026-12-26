@@ -270,8 +270,9 @@ class ECD(BaseModel):
 
         weights_save_path = os.path.join(save_path, MODEL_WEIGHTS_SAFETENSORS_FILE_NAME)
         save_model(_FlatWeightsCleaned(self), weights_save_path)
-        # Ensure the file is fully flushed to disk before any other process reads it
-        with open(weights_save_path, "rb") as f:
+        # Ensure the file is fully flushed to disk before any other process reads it. Windows can only do that for a
+        # file that is open for writing.
+        with open(weights_save_path, "r+b") as f:
             os.fsync(f.fileno())
 
     def load(self, save_path):
