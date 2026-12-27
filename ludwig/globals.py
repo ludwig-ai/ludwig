@@ -14,7 +14,7 @@
 # limitations under the License.
 # ==============================================================================
 
-LUDWIG_VERSION = "0.18.9"
+LUDWIG_VERSION = "0.18.10"
 
 MODEL_FILE_NAME = "model"
 STARTING_WEIGHTS_DIR_NAME = "starting_weights"
