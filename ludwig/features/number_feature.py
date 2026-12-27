@@ -497,9 +497,10 @@ class NumberOutputFeature(NumberFeatureMixin, OutputFeature):
         **kwargs,
     ):
         self.clip = output_feature_config.clip
-        super().__init__(output_feature_config, output_features, **kwargs)
         normalization = output_feature_config.preprocessing.normalization
-        if normalization is not None:
+        self.is_normalized = normalization is not None
+        super().__init__(output_feature_config, output_features, **kwargs)
+        if self.is_normalized:
             logger.warning(
                 f"The output feature '{self.feature_name}' is normalized with {normalization}. Its loss and metrics, "
                 "like mean_squared_error and r2, are computed on the normalized values, while its predictions are in "
@@ -518,7 +519,8 @@ class NumberOutputFeature(NumberFeatureMixin, OutputFeature):
             raise ValueError(
                 f"The clip parameter of {self.feature_name} is {self.clip}. It must be a list or a tuple of length 2."
             )
-        return _NumberPredict(getattr(self, "clip", None))
+        # Predictions of a normalized feature are clipped in postprocess_predictions, in the units of the data.
+        return _NumberPredict(None if self.is_normalized else getattr(self, "clip", None))
 
     def get_prediction_set(self):
         return {PREDICTIONS, LOGITS}
@@ -559,6 +561,8 @@ class NumberOutputFeature(NumberFeatureMixin, OutputFeature):
             predictions[predictions_col] = predictions[predictions_col].map(
                 lambda pred: numeric_transformer.inverse_transform(pred)
             )
+            if self.clip:
+                predictions[predictions_col] = predictions[predictions_col].clip(*self.clip)
 
         return predictions
 

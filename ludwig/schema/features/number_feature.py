@@ -77,7 +77,7 @@ class NumberOutputFeatureConfig(NumberOutputFeatureConfigMixin, BaseOutputFeatur
         allow_none=True,
         min=0,
         max=999999999,
-        description="Clip the predicted output to the specified range.",
+        description="Clip the predicted output to the specified range, in the units of the data (after denormalization).",
         parameter_metadata=FEATURE_METADATA[NUMBER]["clip"],
     )
 

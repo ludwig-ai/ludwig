@@ -1,11 +1,18 @@
 from copy import deepcopy
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
+from ludwig.backend import LOCAL_BACKEND
 from ludwig.constants import ENCODER_OUTPUT
-from ludwig.features.number_feature import _OutlierReplacer, MinMaxTransformer, NumberInputFeature
+from ludwig.features.number_feature import (
+    _OutlierReplacer,
+    MinMaxTransformer,
+    NumberInputFeature,
+    numeric_transformation_registry,
+)
 from ludwig.schema.features.number_feature import ECDNumberInputFeatureConfig
 from ludwig.schema.utils import load_config_with_kwargs
 from ludwig.utils.misc_utils import merge_dict
@@ -94,3 +101,33 @@ def test_normalized_output_feature_warns_about_the_scale_of_its_metrics(normaliz
     with caplog.at_level("WARNING", logger="ludwig.features.number_feature"):
         NumberOutputFeature(config, {})
     assert ("computed on the normalized values" in caplog.text) == (normalization is not None)
+
+
+@pytest.mark.parametrize("normalization", [None, "zscore", "minmax", "log1p", "iq"])
+def test_output_feature_clips_in_the_units_of_the_data(normalization):
+    from ludwig.features.number_feature import NumberOutputFeature
+    from ludwig.schema.features.number_feature import NumberOutputFeatureConfig
+
+    config = {
+        "name": "price",
+        "type": "number",
+        "input_size": 4,
+        "decoder": {"type": "regressor"},
+        "preprocessing": {"normalization": normalization},
+        "clip": [1100, 1400],
+    }
+    config, _ = load_config_with_kwargs(NumberOutputFeatureConfig, config)
+    feature = NumberOutputFeature(config, {})
+
+    column = np.array([1000, 1200, 1500], dtype=np.float32)
+    transformer = numeric_transformation_registry[normalization]
+    metadata = {
+        "preprocessing": {"normalization": normalization},
+        **transformer.fit_transform_params(column, LOCAL_BACKEND),
+    }
+    logits = torch.from_numpy(transformer(**metadata).transform(column))
+
+    predictions = feature.predictions({"price::logits": logits}, "price")["predictions"]
+    predictions = feature.postprocess_predictions(pd.DataFrame({"price_predictions": predictions.numpy()}), metadata)
+
+    np.testing.assert_allclose(predictions["price_predictions"], [1100, 1200, 1400], rtol=1e-5)
