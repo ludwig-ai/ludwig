@@ -1163,6 +1163,28 @@ def test_ray_distributed_predict(use_placement_group, ray_cluster_2cpu):
 @pytest.mark.integration_tests_b
 @pytest.mark.distributed_b
 @pytest.mark.distributed
+def test_ray_preprocessing_runs_in_placement_group(ray_cluster_2cpu):
+    import dask.dataframe as dd
+
+    def placement_group_ids(partition: pd.DataFrame) -> pd.Series:
+        placement_group = ray.util.get_current_placement_group()
+        return pd.Series([placement_group.id.hex() if placement_group else None] * len(partition), dtype=object)
+
+    backend = initialize_backend({"type": "ray", "preprocessor_kwargs": {"num_cpu": 1}})
+    df = dd.from_pandas(pd.DataFrame({"x": range(4)}), npartitions=2)
+
+    with backend.provision_preprocessing_workers():
+        expected_id = backend._preprocessor_pg.id.hex()
+        ids_inside = set(df.map_partitions(placement_group_ids, meta=(None, object)).compute())
+    ids_outside = set(df.map_partitions(placement_group_ids, meta=(None, object)).compute())
+
+    assert ids_inside == {expected_id}
+    assert ids_outside == {None}
+
+
+@pytest.mark.integration_tests_b
+@pytest.mark.distributed_b
+@pytest.mark.distributed
 def test_ray_group_split(tmpdir, ray_cluster_2cpu):
     """Every group is in one split, and evaluating a split uses the rows that training put there."""
     num_groups, group_size = 40, 5

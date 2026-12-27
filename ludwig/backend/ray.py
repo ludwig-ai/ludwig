@@ -38,6 +38,7 @@ from ray.train.constants import TRAIN_ENABLE_WORKER_SPREAD_ENV
 from ray.train.torch import TorchConfig, TorchTrainer
 from ray.util.dask import ray_dask_get
 from ray.util.placement_group import placement_group, remove_placement_group
+from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 if TYPE_CHECKING:
     from ludwig.api import LudwigModel
@@ -977,8 +978,6 @@ class RayBackend(RemoteTrainingMixin, Backend):
         initialize_ray()
 
         dask.config.set(scheduler=ray_dask_get)
-        # Disable placement groups on dask
-        dask.config.set(annotations={"ray_remote_args": {"placement_group": None}})
         # Prevent Dask from converting object-dtype columns to PyArrow strings,
         # which corrupts binary data, numpy arrays, and complex Python objects.
         dask.config.set({"dataframe.convert-string": False})
@@ -1016,8 +1015,12 @@ class RayBackend(RemoteTrainingMixin, Backend):
                 )
 
             logger.info("%s CPUs were requested and successfully provisioned", num_cpu)
+            # The Ray scheduler of Dask takes the options of its tasks from its arguments or from `dask.annotate`, not
+            # from the Dask config.
+            scheduling_strategy = PlacementGroupSchedulingStrategy(self._preprocessor_pg)
+            scheduler = partial(ray_dask_get, ray_remote_args={"scheduling_strategy": scheduling_strategy})
             try:
-                with dask.config.set(annotations={"ray_remote_args": {"placement_group": self._preprocessor_pg}}):
+                with dask.config.set(scheduler=scheduler):
                     yield
             finally:
                 self._release_preprocessing_workers()
