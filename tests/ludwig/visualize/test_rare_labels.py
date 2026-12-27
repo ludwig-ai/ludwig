@@ -37,6 +37,7 @@ def test_rare_labels_do_not_change_arguments(function, plot, kwargs):
     with (
         mock.patch(f"ludwig.utils.visualization_utils.{plot}"),
         mock.patch("ludwig.utils.visualization_utils.brier_plot"),
+        mock.patch("ludwig.utils.visualization_utils.compare_classifiers_plot"),
         mock.patch("ludwig.utils.visualization_utils.predictions_distribution_plot"),
     ):
         getattr(visualize, function)(
