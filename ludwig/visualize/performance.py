@@ -513,6 +513,7 @@ def compare_classifiers_performance_subset(
     probs = probabilities_per_model
     accuracies = []
     hits_at_ks = []
+    subset_model_names = []
 
     for i, prob in enumerate(probs):
         if labels_limit > 0 and prob.shape[1] > labels_limit + 1:
@@ -523,12 +524,10 @@ def compare_classifiers_performance_subset(
         if subset == PREDICTIONS:
             subset_indices = np.argmax(prob, axis=1) < k
             gt_subset = ground_truth[subset_indices]
-            logger.info(
-                f"Subset for model_name {model_names[i] if model_names and i < len(model_names) else i} is {len(gt_subset) / len(ground_truth) * 100:.2f}% of the data"
-            )
-            model_names[i] = (
-                f"{model_names[i] if model_names and i < len(model_names) else i} ({len(gt_subset) / len(ground_truth) * 100:.2f}%)"
-            )
+            model_name = model_names_list[i] if model_names_list and i < len(model_names_list) else i
+            subset_percentage = f"{len(gt_subset) / len(ground_truth) * 100:.2f}%"
+            logger.info(f"Subset for model_name {model_name} is {subset_percentage} of the data")
+            subset_model_names.append(f"{model_name} ({subset_percentage})")
 
         prob_subset = prob[subset_indices]
 
@@ -540,7 +539,7 @@ def compare_classifiers_performance_subset(
 
         hits_at_k = 0
         for j in range(len(gt_subset)):
-            hits_at_k += np.isin(gt_subset[j], top3_subset[i, :])
+            hits_at_k += np.isin(gt_subset[j], top3_subset[j, :])
         hits_at_ks.append(hits_at_k.item() / len(gt_subset))
 
     title = None
@@ -550,6 +549,7 @@ def compare_classifiers_performance_subset(
         )
     elif subset == PREDICTIONS:
         title = "Classifier performance on first {} class{}".format(k, "es" if k > 1 else "")
+        model_names_list = subset_model_names
 
     filename = None
     if output_directory:
