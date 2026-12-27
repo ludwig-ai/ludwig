@@ -426,10 +426,11 @@ class AudioFeatureMixin(FeaturePreprocessingMixin):
         """
 
         def decode(path: str) -> np.ndarray:
-            audio, sr = read_audio_from_path(path)
-            if not is_torch_audio_tuple((audio, sr)):
-                default_audio, default_sr = get_default_audio([(audio, sr)])
-                audio, sr = default_audio, default_sr
+            audio_and_sampling_rate = read_audio_from_path(path)
+            if audio_and_sampling_rate is None:
+                # The file could not be read. As for images, use an empty one, because the others are not loaded here.
+                return np.full((max_length, feature_dim), padding_value, dtype=np.float32)
+            audio, sr = audio_and_sampling_rate
             return AudioFeatureMixin._transform_to_feature(
                 audio=audio,
                 sampling_rate_in_hz=sr,
