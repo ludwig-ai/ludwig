@@ -316,7 +316,8 @@ def _preprocess_to_padded_matrix(
 @DeveloperAPI
 def get_num_output_padded_to_fit_input(num_input: int, window_length_in_samp: int, window_shift_in_samp: int) -> int:
     num_output_valid = torch.tensor((num_input - window_length_in_samp) / window_shift_in_samp + 1)
-    return int(torch.ceil(num_output_valid))
+    # Audio that is shorter than a window still gives one, which is padded.
+    return max(1, int(torch.ceil(num_output_valid)))
 
 
 @DeveloperAPI
