@@ -242,7 +242,7 @@ def test_padding_of_text_targets_does_not_count(model_type, pad_idx):
 
 
 def test_metadata_sets_only_the_parameters_that_the_decoder_takes():
-    """The decoder of LLMs takes neither the vocabulary size nor the sequence length, so a saved config loads cleanly."""
+    """The decoder of LLMs takes the sequence length but not the vocabulary size, so a saved config loads cleanly."""
     import warnings
 
     decoder = {"type": "text_extractor", "pretrained_model_name_or_path": TEST_MODEL_NAME}
@@ -251,6 +251,8 @@ def test_metadata_sets_only_the_parameters_that_the_decoder_takes():
     metadata = {"vocab_size": 20, "max_sequence_length": 8, "pad_idx": 0, "str2idx": {}, "idx2str": []}
 
     text_feature.TextOutputFeature.update_config_with_metadata(config, metadata)
+    assert config.decoder.max_sequence_length == 8
+    assert "vocab_size" not in config.decoder.to_dict()
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)

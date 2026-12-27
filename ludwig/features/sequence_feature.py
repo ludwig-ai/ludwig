@@ -416,7 +416,7 @@ class SequenceOutputFeature(SequenceFeatureMixin, OutputFeature):
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
         vocab_size = feature_metadata["vocab_size"]
         feature_config.decoder.set_declared_parameters(
-            vocab_size=vocab_size, max_sequence_length=feature_metadata["max_sequence_length"]
+            vocab_size=vocab_size, max_sequence_length=int(feature_metadata["max_sequence_length"])
         )
         set_padding_id_of_loss(feature_config, feature_metadata)
         class_weights = getattr(feature_config.loss, "class_weights", None)  # not all losses support them

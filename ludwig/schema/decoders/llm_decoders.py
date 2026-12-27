@@ -58,6 +58,12 @@ class TextExtractorDecoderConfig(BaseExtractorDecoderConfig, BaseDecoderConfig):
 
     type: str = schema_utils.ProtectedString("text_extractor")
 
+    max_sequence_length: int = schema_utils.PositiveInteger(
+        default=None,
+        allow_none=True,
+        description="Length of the longest target sequence. Set from the training data during preprocessing.",
+    )
+
 
 @DeveloperAPI
 @register_decoder_config("category_extractor", [CATEGORY], model_types=[MODEL_LLM])
