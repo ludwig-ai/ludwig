@@ -109,7 +109,24 @@ def test_visualizations_find_lowercase_labels():
     ground_truth = pd.Series(["Red", "BLUE", "red"])
     label_indices = _get_label_indices({"str2idx": str2idx, "preprocessing": {"lowercase": True}})
     assert _vectorize_ground_truth(ground_truth, label_indices).tolist() == [0, 1, 0]
-    assert _get_label_indices({"str2idx": str2idx, "preprocessing": {"lowercase": False}}) is str2idx
+    with pytest.raises(KeyError):
+        _get_label_indices({"str2idx": str2idx, "preprocessing": {"lowercase": False}})["Red"]
+
+
+@pytest.mark.parametrize(
+    "ground_truth",
+    [["1", "2", "3"], [1, 2, 3], [1.0, 2.0, 3.0], [" 1", "2.0", 3]],
+    ids=["strings", "integers", "floats", "mixed"],
+)
+def test_visualizations_find_number_labels(ground_truth: list):
+    # The vocabulary is ordered by frequency, so the indices of the labels aren't the labels.
+    str2idx = {UNKNOWN_SYMBOL: 0, "3": 1, "1": 2, "2": 3}
+    label_indices = _get_label_indices({"str2idx": str2idx, "preprocessing": {"lowercase": False}})
+    assert _vectorize_ground_truth(pd.Series(ground_truth), label_indices).tolist() == [2, 3, 1]
+
+    # Labels of a feature trained on floats, because its column had a missing value.
+    label_indices = _get_label_indices({"str2idx": {"3.0": 0, "1.0": 1, "2.0": 2}})
+    assert _vectorize_ground_truth(pd.Series(ground_truth), label_indices).tolist() == [1, 2, 0]
 
 
 @pytest.mark.parametrize(

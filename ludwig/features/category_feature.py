@@ -68,10 +68,23 @@ from ludwig.utils.types import PreprocessingInput
 logger = logging.getLogger(__name__)
 
 
-def _match_number_label(label: str, str2idx: dict[str, int]) -> str:
+def match_number_label(label: str, str2idx: dict[str, int]) -> str:
     """Returns the label, or its other form if only that one is in the vocabulary: "3" for "3.0", and "3.0" for "3".
 
     pandas reads an integer column with a missing value as floats, so the same label can have both forms.
+
+    Args:
+        label: A label as a string, stripped of whitespace.
+        str2idx: The vocabulary of the feature.
+
+    Returns:
+        The label if it's in the vocabulary or isn't an integer, otherwise its other form if that one is.
+
+    Example:
+        >>> match_number_label("3.0", {"3": 0})
+        '3'
+        >>> match_number_label("red", {"3": 0})
+        'red'
     """
     if label in str2idx:
         return label
@@ -100,7 +113,7 @@ class _CategoryPreprocessing(BasePreprocessingModule):
 
         indices: list[int] = []
         for s in v:
-            symbol = _match_number_label(s.strip(), self.str2idx)
+            symbol = match_number_label(s.strip(), self.str2idx)
             if self.lowercase and symbol not in self.str2idx:
                 symbol = symbol.lower()
             indices.append(self.str2idx.get(symbol, self.unk))
@@ -280,7 +293,7 @@ class CategoryFeatureMixin(FeaturePreprocessingMixin):
         has_lowercase_labels = (preprocessing_parameters or {}).get("lowercase", False)
 
         def get_symbol(value: str) -> str:
-            symbol = _match_number_label(value.strip(), metadata["str2idx"])
+            symbol = match_number_label(value.strip(), metadata["str2idx"])
             # Models of earlier versions have labels with capital letters, because they ignored `lowercase`.
             if has_lowercase_labels and symbol not in metadata["str2idx"]:
                 return symbol.lower()
