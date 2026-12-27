@@ -1614,6 +1614,33 @@ class RoBERTaConfig(HFEncoderConfig):
         parameter_metadata=ENCODER_METADATA["RoBERTa"]["max_position_embeddings"],
     )
 
+    hidden_size: int = schema_utils.PositiveInteger(
+        default=768,
+        description="Dimensionality of the encoder layers and the pooler layer. Used only when the model is not "
+        "pretrained.",
+        parameter_metadata=ENCODER_METADATA["RoBERTa"]["hidden_size"],
+    )
+
+    num_hidden_layers: int = schema_utils.PositiveInteger(
+        default=12,
+        description="Number of hidden layers in the Transformer encoder. Used only when the model is not pretrained.",
+        parameter_metadata=ENCODER_METADATA["RoBERTa"]["num_hidden_layers"],
+    )
+
+    num_attention_heads: int = schema_utils.PositiveInteger(
+        default=12,
+        description="Number of attention heads for each attention layer in the Transformer encoder. Used only when "
+        "the model is not pretrained.",
+        parameter_metadata=ENCODER_METADATA["RoBERTa"]["num_attention_heads"],
+    )
+
+    intermediate_size: int = schema_utils.PositiveInteger(
+        default=3072,
+        description="Dimensionality of the intermediate (feed-forward) layer in the Transformer encoder. Used only "
+        "when the model is not pretrained.",
+        parameter_metadata=ENCODER_METADATA["RoBERTa"]["intermediate_size"],
+    )
+
     type_vocab_size: int = schema_utils.PositiveInteger(
         default=1,
         description="The vocabulary size of the token_type_ids passed in. Used only when the model is not pretrained.",
