@@ -5053,6 +5053,12 @@ RoBERTa:
             - Default value used in pre-trained HF encoder.
         expected_impact: 1
         ui_display_name: null
+    hidden_size:
+        expected_impact: 2
+        ui_display_name: Hidden Size
+    intermediate_size:
+        expected_impact: 1
+        ui_display_name: Intermediate Size
     max_position_embeddings:
         default_value_reasoning: Taken from huggingface.
         description_implications:
@@ -5067,6 +5073,12 @@ RoBERTa:
             inputs, so input/output shapes are computed accurately.
         internal_only: true
         ui_display_name: null
+    num_attention_heads:
+        expected_impact: 1
+        ui_display_name: Number of Attention Heads
+    num_hidden_layers:
+        expected_impact: 2
+        ui_display_name: Number of Hidden Layers
     pad_token_id:
         ui_display_name: null
     pretrained_kwargs:
