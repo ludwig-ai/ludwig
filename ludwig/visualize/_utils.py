@@ -29,6 +29,7 @@ from ludwig.api_annotations import DeveloperAPI
 from ludwig.backend import LOCAL_BACKEND
 from ludwig.constants import SPLIT
 from ludwig.features.binary_feature import BinaryFeatureMixin
+from ludwig.features.category_feature import match_number_label
 from ludwig.utils import visualization_utils  # noqa: F401  (re-exported for submodules)
 from ludwig.utils.arrow_utils import refuse_pickled_columns
 from ludwig.utils.data_utils import (
@@ -87,14 +88,24 @@ def _convert_ground_truth(ground_truth, feature_metadata, ground_truth_apply_idx
     return ground_truth.astype(int), positive_label
 
 
-class _LowercaseLabels(dict):
-    """Indices of lowercase labels, which can also be looked up with labels that have capital letters."""
+class _LabelIndices(dict):
+    """Indices of the labels, which can also be looked up with the values of a ground truth that isn't preprocessed.
 
-    def __missing__(self, label: str) -> int:
-        lowercase_label = label.strip().lower()
-        if lowercase_label not in self:
-            raise KeyError(label)
-        return self[lowercase_label]
+    Such values can be numbers instead of strings, "3.0" instead of "3", or have capital letters when the feature
+    lowercases its labels. They're looked up the way preprocessing reads them.
+    """
+
+    def __init__(self, str2idx: dict[str, int], lowercase: bool):
+        super().__init__(str2idx)
+        self.lowercase = lowercase
+
+    def __missing__(self, value: Any) -> int:
+        label = match_number_label(str(value).strip(), self)
+        if self.lowercase and label not in self:
+            label = label.lower()
+        if label not in self:
+            raise KeyError(value)
+        return dict.__getitem__(self, label)
 
 
 def _get_label_indices(feature_metadata: dict) -> dict[str, int]:
@@ -106,10 +117,11 @@ def _get_label_indices(feature_metadata: dict) -> dict[str, int]:
     Example:
         >>> _get_label_indices({"str2idx": {"red": 0}, "preprocessing": {"lowercase": True}})["Red"]
         0
+        >>> _get_label_indices({"str2idx": {"3": 0}})[3.0]
+        0
     """
-    if feature_metadata.get("preprocessing", {}).get("lowercase", False):
-        return _LowercaseLabels(feature_metadata["str2idx"])
-    return feature_metadata["str2idx"]
+    lowercase = feature_metadata.get("preprocessing", {}).get("lowercase", False)
+    return _LabelIndices(feature_metadata["str2idx"], lowercase)
 
 
 def _vectorize_ground_truth(
