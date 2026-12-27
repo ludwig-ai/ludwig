@@ -3,7 +3,7 @@ name: test results
 # Post a clean check-run summary per test suite after the pytest workflow finishes.
 #
 # Replaces the older EnricoMi/publish-unit-test-result-action bot that posted busy
-# emoji-table PR comments accumulating across runs. dorny/test-reporter@v2 instead
+# emoji-table PR comments accumulating across runs. dorny/test-reporter@v3 instead
 # posts a single well-formatted check run per suite with a table of passed / failed
 # tests, collapsible stack traces for failures, and source-line annotations. No
 # PR-comment spam; the result lives in the checks UI and on the "Details" page.
@@ -31,7 +31,7 @@ jobs:
 
     steps:
       - name: Unit Tests report
-        uses: dorny/test-reporter@v2
+        uses: dorny/test-reporter@v3
         with:
           artifact: Unit Test Results
           name: Unit Tests
@@ -43,7 +43,7 @@ jobs:
           max-annotations: 50
 
       - name: Integration Tests report
-        uses: dorny/test-reporter@v2
+        uses: dorny/test-reporter@v3
         with:
           # Six matrix jobs upload artifacts named
           # "Integration Test Results (integration_tests_a)" .. _f. Match them all with
@@ -58,7 +58,7 @@ jobs:
           max-annotations: 50
 
       - name: Distributed Tests report
-        uses: dorny/test-reporter@v2
+        uses: dorny/test-reporter@v3
         with:
           artifact: /Distributed Test Results .*/
           name: Distributed Tests
