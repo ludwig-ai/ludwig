@@ -478,9 +478,11 @@ class R2Score(LudwigMetric):
             )
         self.multioutput = multioutput
 
-        self.add_state("sum_squared_error", default=torch.zeros(self.num_outputs), dist_reduce_fx="sum")
-        self.add_state("sum_error", default=torch.zeros(self.num_outputs), dist_reduce_fx="sum")
-        self.add_state("residual", default=torch.zeros(self.num_outputs), dist_reduce_fx="sum")
+        # The variance is the small difference of two large sums if the targets are far from 0, as years or prices are.
+        zeros = torch.zeros(self.num_outputs, dtype=torch.float64)
+        self.add_state("sum_squared_error", default=zeros, dist_reduce_fx="sum")
+        self.add_state("sum_error", default=zeros.clone(), dist_reduce_fx="sum")
+        self.add_state("residual", default=zeros.clone(), dist_reduce_fx="sum")
         self.add_state("total", default=tensor(0), dist_reduce_fx="sum")
 
     def update(self, preds: Tensor, target: Tensor) -> None:
@@ -490,7 +492,7 @@ class R2Score(LudwigMetric):
             preds: Predictions from model
             target: Ground truth values
         """
-        sum_squared_error, sum_error, residual, n_obs = _r2_score_update(preds, target)
+        sum_squared_error, sum_error, residual, n_obs = _r2_score_update(preds.double(), target.double())
 
         self.sum_squared_error += sum_squared_error
         self.sum_error += sum_error
@@ -509,7 +511,7 @@ class R2Score(LudwigMetric):
 
         return _r2_score_compute(
             self.sum_squared_error, self.sum_error, self.residual, self.total, self.adjusted, self.multioutput
-        )
+        ).float()
 
 
 @register_metric(LOSS, [], MINIMIZE, LOGITS)
