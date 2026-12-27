@@ -239,3 +239,19 @@ def test_padding_of_text_targets_does_not_count(model_type, pad_idx):
     for name in ("token_accuracy", "sequence_accuracy", "perplexity"):
         assert feature.get_metric_function(name).padding_id == expected_padding_id
     assert ("next_token_perplexity" in feature.metric_names) == (model_type == MODEL_LLM)
+
+
+def test_metadata_sets_only_the_parameters_that_the_decoder_takes():
+    """The decoder of LLMs takes neither the vocabulary size nor the sequence length, so a saved config loads cleanly."""
+    import warnings
+
+    decoder = {"type": "text_extractor", "pretrained_model_name_or_path": TEST_MODEL_NAME}
+    feature_cls = get_output_feature_cls(MODEL_LLM, TEXT)
+    config = feature_cls.from_dict({"name": "text", "type": TEXT, "decoder": decoder})
+    metadata = {"vocab_size": 20, "max_sequence_length": 8, "pad_idx": 0, "str2idx": {}, "idx2str": []}
+
+    text_feature.TextOutputFeature.update_config_with_metadata(config, metadata)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        feature_cls.from_dict(config.to_dict())

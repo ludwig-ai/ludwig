@@ -399,17 +399,19 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
 
     @staticmethod
     def update_config_with_metadata(feature_config, feature_metadata, *args, **kwargs):
-        feature_config.decoder.vocab_size = feature_metadata["vocab_size"]
-        feature_config.decoder.max_sequence_length = feature_metadata["max_sequence_length"]
+        vocab_size = feature_metadata["vocab_size"]
+        feature_config.decoder.set_declared_parameters(
+            vocab_size=vocab_size, max_sequence_length=feature_metadata["max_sequence_length"]
+        )
         set_padding_id_of_loss(feature_config, feature_metadata)
         class_weights = getattr(feature_config.loss, "class_weights", None)  # not all losses support them
         if isinstance(class_weights, (list, tuple)):
             # [0, 0] for UNK and PAD
             feature_config.loss.class_weights = [0, 0] + feature_config.loss.class_weights
-            if len(feature_config.loss.class_weights) != feature_config.decoder.vocab_size:
+            if len(feature_config.loss.class_weights) != vocab_size:
                 raise ValueError(
                     f"The length of class_weights ({len(feature_config.loss.class_weights)}) is not compatible with "
-                    f"the number of classes ({feature_config.decoder.vocab_size})"
+                    f"the number of classes ({vocab_size})"
                 )
 
         if isinstance(class_weights, dict):
@@ -427,7 +429,7 @@ class TextOutputFeature(TextFeatureMixin, SequenceOutputFeature):
                 class_weights_list = [class_weights[s] for s in idx2str]
                 feature_config.loss.class_weights = class_weights_list
 
-        check_class_similarities(feature_config.loss, feature_config.decoder.vocab_size, feature_config.column)
+        check_class_similarities(feature_config.loss, vocab_size, feature_config.column)
 
     @staticmethod
     def calculate_overall_stats(

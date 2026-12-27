@@ -342,11 +342,12 @@ def set_llm_parameters(config: "ModelConfig") -> None:
     if config.model_type != MODEL_LLM:
         return
 
+    # Set max_new_tokens in generation config to the max sequence length of the output features. This goes first,
+    # because the text decoders take max_new_tokens from it.
+    _set_generation_max_new_tokens(config)
+
     # Set preprocessing parameters for text features for LLM model type
     _set_llm_tokenizers(config)
-
-    # Set max_new_tokens in generation config to the max sequence length of the output features
-    _set_generation_max_new_tokens(config)
 
     # HACK(Arnav): Set Mixtral target modules when using LoRA
     # GitHub issue: https://github.com/ludwig-ai/ludwig/issues/3853
