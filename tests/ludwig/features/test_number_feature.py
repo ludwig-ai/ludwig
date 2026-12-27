@@ -87,7 +87,7 @@ def test_normalized_output_feature_warns_about_the_scale_of_its_metrics(normaliz
         "name": "price",
         "type": "number",
         "input_size": 4,
-        "decoder": {"type": "regressor", "input_size": 4},
+        "decoder": {"type": "regressor"},
         "preprocessing": {"normalization": normalization},
     }
     config, _ = load_config_with_kwargs(NumberOutputFeatureConfig, config)

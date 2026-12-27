@@ -1,3 +1,5 @@
+import copy
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -16,7 +18,6 @@ from ludwig.utils.torch_utils import get_torch_device
 
 SEQ_SIZE = 2
 TIMESERIES_W_SIZE = 1
-MAX_LEN = 7
 EMBEDDING_SIZE = 5
 DEVICE = get_torch_device()
 
@@ -27,20 +28,25 @@ def timeseries_config():
         "name": "timeseries_12",
         "type": "timeseries",
         "encoder": {
-            "max_len": MAX_LEN,
             "embedding_size": EMBEDDING_SIZE,
             "max_sequence_length": SEQ_SIZE,
             "output_size": 8,
-            "state_size": 8,
-            "num_filters": 8,
-            "hidden_size": 8,
         },
     }
 
 
+# The parameters that only some of the encoders take.
+ENCODER_PARAMETERS = {
+    "rnn": {"state_size": 8},
+    "stacked_cnn": {"num_filters": 8},
+    "parallel_cnn": {"num_filters": 8},
+}
+
+
 @pytest.mark.parametrize("encoder", ["rnn", "stacked_cnn", "parallel_cnn"])
 def test_timeseries_input_feature(timeseries_config: dict, encoder: str) -> None:
-    timeseries_config[ENCODER][TYPE] = encoder
+    timeseries_config = copy.deepcopy(timeseries_config)
+    timeseries_config[ENCODER].update({TYPE: encoder, **ENCODER_PARAMETERS[encoder]})
 
     timeseries_config, _ = load_config_with_kwargs(TimeseriesInputFeatureConfig, timeseries_config)
     timeseries_input_feature = TimeseriesInputFeature(timeseries_config).to(DEVICE)

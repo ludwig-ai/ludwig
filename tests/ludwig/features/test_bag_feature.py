@@ -28,8 +28,6 @@ def bag_config():
         "name": "bag_feature",
         "type": "bag",
         "encoder": {
-            "max_len": 5,
-            "vocab_size": 10,
             "embedding_size": EMBEDDING_SIZE,
             "vocab": VOCAB,
         },

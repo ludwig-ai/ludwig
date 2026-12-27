@@ -77,7 +77,7 @@ def test_config_object():
                 "encoder": {
                     "type": "stacked_cnn",
                     "num_channels": 4,
-                    "dropout": 0.1,
+                    "fc_dropout": 0.1,
                 },
             },
         ],
@@ -590,10 +590,8 @@ def test_initializer_recursion():
                 "type": "category",
                 "encoder": {
                     "type": "dense",
-                    "vocab_size": 2,
                     "embedding_size": 5,
                 },
-                "reduce_input": "sum",
                 "column": "category_B9834",
                 "proc_column": "category_B9834_mZFLky",
             },
