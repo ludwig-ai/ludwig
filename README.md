@@ -70,6 +70,7 @@ ______________________________________________________________________
 | **Datetime split**         | Sorts dates in any format, timestamps and time zones the way date features read them (0.18.6)                          |
 | **Stratified split**       | Works on small datasets and with a probability of 0 for validation or test (0.18.7)                                    |
 | **Reliable metrics**       | Metrics don't depend on batch size, padding, workers or backend, and are NaN when undefined (0.18.8)                   |
+| **Messy data**             | Mono and stereo audio mix, `-1`/`1` binary labels work, and `clip` applies in the units of the data (0.18.9)           |
 | **LLM reliability**        | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
 | **torchao backend**        | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
 
