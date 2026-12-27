@@ -187,6 +187,9 @@ class ECDTextDefaultsConfig(TextInputFeatureConfigMixin, TextOutputFeatureConfig
 @DeveloperAPI
 @llm_defaults_config_registry.register(TEXT)
 class LLMTextDefaultsConfig(TextInputFeatureConfigMixin, TextOutputFeatureConfigMixin):
+    # As for the input features of LLMs, whose prompt is at the top level.
+    preprocessing: BasePreprocessingConfig = PreprocessingDataclassField(feature_type="text_llm_input")
+
     encoder: BaseEncoderConfig = EncoderDataclassField(
         MODEL_LLM,
         feature_type=TEXT,

@@ -32,6 +32,7 @@ from ludwig.constants import (
     PROC_COLUMN,
     REDUCE_DEPENDENCIES,
     REDUCE_INPUT,
+    TEXT,
     TIED,
     TRAINER,
     TYPE,
@@ -1085,3 +1086,23 @@ class TestMaxNewTokensOverride:
         # Base model context length is 2048 tokens by default
         # Since we fallback to setting max_new_tokens to the model context length / 2, we expect it to be 1024 tokens
         assert config_obj.generation.max_new_tokens == 1024
+
+
+def test_saved_llm_config_loads_back_unchanged():
+    """A saved LLM config loads without warnings about its parameters and gives the same config."""
+    import warnings
+
+    config = ModelConfig.from_dict(
+        {
+            MODEL_TYPE: MODEL_LLM,
+            BASE_MODEL: "hf-internal-testing/tiny-random-GPTJForCausalLM",
+            INPUT_FEATURES: [{NAME: "prompt", TYPE: TEXT}],
+            OUTPUT_FEATURES: [{NAME: "response", TYPE: TEXT}],
+        }
+    ).to_dict()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        reloaded = ModelConfig.from_dict(config).to_dict()
+
+    assert reloaded == config
