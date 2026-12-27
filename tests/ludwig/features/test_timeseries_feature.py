@@ -1,8 +1,15 @@
+import numpy as np
+import pandas as pd
 import pytest
 import torch
 
+from ludwig.backend import LOCAL_BACKEND
 from ludwig.constants import ENCODER, ENCODER_OUTPUT, TYPE
-from ludwig.features.timeseries_feature import TimeseriesInputFeature
+from ludwig.features.timeseries_feature import (
+    create_time_delay_embedding,
+    incremental_time_delay_embedding,
+    TimeseriesInputFeature,
+)
 from ludwig.schema.features.timeseries_feature import TimeseriesInputFeatureConfig
 from ludwig.schema.utils import load_config_with_kwargs
 from ludwig.utils.torch_utils import get_torch_device
@@ -40,3 +47,14 @@ def test_timeseries_input_feature(timeseries_config: dict, encoder: str) -> None
     timeseries_tensor = torch.randn([SEQ_SIZE, TIMESERIES_W_SIZE], dtype=torch.float32).to(DEVICE)
     encoder_output = timeseries_input_feature(timeseries_tensor)
     assert encoder_output[ENCODER_OUTPUT].shape[1:] == timeseries_input_feature.output_shape
+
+
+@pytest.mark.parametrize("size, chunk", [(1, 0.0), (2, [4, 5, 6]), (5, [4, 5])])
+def test_incremental_embedding_matches_full_window(size, chunk):
+    history = np.array([1, 2, 3], dtype=np.float32)
+    actual = incremental_time_delay_embedding(
+        np.asarray(chunk) if isinstance(chunk, list) else chunk, history[-size:], size, -1.0
+    )
+    expected = create_time_delay_embedding(pd.Series(np.append(history, chunk)), size, 0, -1, LOCAL_BACKEND)
+    np.testing.assert_array_equal(actual, expected.iloc[-1])
+    assert actual.dtype == np.float32

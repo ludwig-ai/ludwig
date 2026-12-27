@@ -1260,9 +1260,9 @@ class LudwigModel:
     ) -> DataFrame:
         """Forecast `horizon` steps ahead using an iterative single-pass strategy.
 
-        Preprocessing is performed once for the initial lookback window. Each subsequent horizon step slides the window
-        by one position using incremental_time_delay_embedding, reducing preprocessing complexity from O(horizon ×
-        window_size) to O(window_size + horizon).
+        Preprocess the initial lookback once. Each prediction advances the input windows by the number of
+        rows it produces. Input-only columns and shorter output columns use the input padding value for
+        missing steps in the next lookback.
         """
         self._check_initialization()
 
@@ -1283,9 +1283,6 @@ class LudwigModel:
             return pd.DataFrame({col: pd.Series(dtype=float) for col in return_cols})
 
         max_window_size = max(f.preprocessing.window_size for f in ts_input_features)
-
-        # Build a mapping from ts output column name → ts output feature config
-        ts_output_by_col = {f.column: f for f in ts_output_features}
 
         # Step 1: Preprocess the initial lookback window once
         initial_df = df.tail(max_window_size)
@@ -1318,7 +1315,7 @@ class LudwigModel:
                     )
                 )
 
-        # Step 2: Incremental prediction loop — O(horizon) steps, each O(1) preprocessing
+        # Step 2: Predict one chunk at a time
         predicted_rows: list[pd.DataFrame] = []
         total_forecasted = 0
 
@@ -1344,17 +1341,22 @@ class LudwigModel:
                     next_series[feat.column] = pd.Series(postproc_preds[key].iloc[0])
 
                 next_preds = pd.DataFrame(next_series)
+                if next_preds.empty:
+                    raise ValueError("Forecast produced no timeseries predictions.")
                 predicted_rows.append(next_preds)
                 total_forecasted += len(next_preds)
 
-                # Step 3: Update embeddings incrementally for the next step.
-                # For each timeseries input feature, slide the window by one position.
+                if total_forecasted >= horizon:
+                    break
+
+                # Step 3: Advance by the entire chunk, including gaps aligned by the DataFrame.
                 for ts_col, proc_col, window_size, padding_value in ts_input_info:
-                    # Use the predicted value if this ts input is also an output, else padding_value
-                    # (matches the NaN-fill behavior of the original full-reprocessing path).
-                    new_val = float(next_preds[ts_col].iloc[-1]) if ts_col in ts_output_by_col else padding_value
+                    if ts_col in next_preds:
+                        values = next_preds[ts_col].to_numpy(dtype=np.float32, na_value=padding_value)
+                    else:
+                        values = np.full(len(next_preds), padding_value, dtype=np.float32)
                     last_embeddings[proc_col] = incremental_time_delay_embedding(
-                        new_val, last_embeddings[proc_col], window_size, padding_value
+                        values, last_embeddings[proc_col], window_size, padding_value
                     )
 
         results_df = pd.concat(predicted_rows, ignore_index=True).head(horizon)

@@ -40,31 +40,34 @@ logger = logging.getLogger(__name__)
 
 
 def incremental_time_delay_embedding(
-    new_value: float,
+    new_value: float | np.ndarray,
     previous_embedding: np.ndarray,
     window_size: int,
     padding_value: float,
 ) -> np.ndarray:
-    """Compute the next time-delay embedding incrementally given the previous one.
+    """Append a scalar or a one-dimensional prediction chunk and retain the latest window.
 
-    The new embedding is: previous_embedding[1:] concatenated with [new_value], padded if needed.
-    This avoids re-running create_time_delay_embedding over the full window for a single new observation.
+    This avoids re-running create_time_delay_embedding over the full window for each prediction.
 
     Args:
-        new_value: The new scalar observation to append.
-        previous_embedding: The embedding from the previous step, shape [window_size].
-        window_size: Expected length of the output embedding.
-        padding_value: Fill value used when previous_embedding is shorter than window_size - 1.
+        new_value: The new observation, or the chunk of new observations, to append.
+        previous_embedding: The embedding from the previous step.
+        window_size: Length of the output embedding, or 0 to keep the length of `previous_embedding` (prewindowed
+            rows).
+        padding_value: Fill value on the left when the history is shorter than the window.
 
     Returns:
-        New embedding of shape [window_size] as float32.
+        The latest window as float32.
+
+    Example:
+        >>> incremental_time_delay_embedding(np.array([4.0, 5.0]), np.array([1.0, 2.0, 3.0]), 3, 0.0)
+        array([3., 4., 5.], dtype=float32)
     """
-    if len(previous_embedding) >= window_size - 1:
-        window = np.concatenate([previous_embedding[-(window_size - 1) :], [new_value]])
-    else:
-        pad = np.full(window_size - 1 - len(previous_embedding), padding_value)
-        window = np.concatenate([pad, previous_embedding, [new_value]])
-    return window.astype(np.float32)
+    width = window_size or len(previous_embedding)
+    window = np.concatenate((previous_embedding, np.atleast_1d(new_value)), dtype=np.float32)
+    if len(window) < width:
+        return np.pad(window, (width - len(window), 0), constant_values=padding_value)
+    return window[len(window) - width :]
 
 
 def _to_strings(column: Series, backend: "Backend") -> Series:
