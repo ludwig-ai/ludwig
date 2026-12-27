@@ -4,6 +4,7 @@ import torch
 from ludwig.modules.attention_modules import (
     FeedForwardAttentionReducer,
     MultiHeadSelfAttention,
+    RotaryEmbedding,
     TransformerBlock,
     TransformerStack,
 )
@@ -39,6 +40,31 @@ def test_feed_forward_attention_reducer(input_batch_size: int, input_seq_size: i
         target,
     )
     assert upc == tpc, f"Some parameters not updated.  These parameters not updated: {not_updated}"
+
+
+def test_rope_training_after_inference():
+    set_random_seed(RANDOM_SEED)
+    layer = MultiHeadSelfAttention(16, 16, num_heads=4, use_rope=True)
+    inputs = torch.randn(2, 5, 16)
+    with torch.inference_mode():
+        expected = layer.eval()(inputs)
+
+    output = layer.train()(inputs)
+    torch.testing.assert_close(output, expected)
+    output.square().mean().backward()
+    assert torch.isfinite(layer.query_dense.weight.grad).all()
+    assert torch.isfinite(layer.key_dense.weight.grad).all()
+
+
+def test_rotary_embedding_after_device_change():
+    # Use the meta device to exercise a device change on CPU-only runners.
+    layer = RotaryEmbedding(8)
+    x = torch.randn(2, 4, 5, 8)
+    layer(x, x)
+    layer.to("meta")
+    shorter = x[:, :, :3].to("meta")
+    query, key = layer(shorter, shorter)
+    assert query.device == key.device == shorter.device
 
 
 @pytest.mark.parametrize("input_hidden_size", [128, 256])

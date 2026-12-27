@@ -45,13 +45,15 @@ class RotaryEmbedding(nn.Module):
         self._sin_cached = None
 
     def _build_cache(self, seq_len, device):
-        if self._cos_cached is not None and seq_len <= self._cos_cached.shape[2]:
+        if self._cos_cached is not None and self._cos_cached.device == device and seq_len <= self._cos_cached.shape[2]:
             return
-        t = torch.arange(seq_len, device=device, dtype=torch.float32)
-        freqs = torch.outer(t, self.inv_freq.to(device))
-        emb = torch.cat([freqs, freqs], dim=-1)
-        self._cos_cached = emb.cos()[None, None, :, :]  # [1, 1, seq, dim]
-        self._sin_cached = emb.sin()[None, None, :, :]
+        # A cache populated during inference must still be usable by autograd in later training steps.
+        with torch.inference_mode(False):
+            t = torch.arange(seq_len, device=device, dtype=torch.float32)
+            freqs = torch.outer(t, self.inv_freq.to(device))
+            emb = torch.cat([freqs, freqs], dim=-1)
+            self._cos_cached = emb.cos()[None, None, :, :]  # [1, 1, seq, dim]
+            self._sin_cached = emb.sin()[None, None, :, :]
 
     def forward(self, q, k):
         seq_len = q.shape[-2]
