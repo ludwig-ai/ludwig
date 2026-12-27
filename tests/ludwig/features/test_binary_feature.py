@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from ludwig.constants import ENCODER, ENCODER_OUTPUT
-from ludwig.features.binary_feature import BinaryInputFeature, BinaryOutputFeature
+from ludwig.features.binary_feature import BinaryFeatureMixin, BinaryInputFeature, BinaryOutputFeature
 from ludwig.schema.features.binary_feature import BinaryInputFeatureConfig, BinaryOutputFeatureConfig
 from ludwig.schema.utils import load_config_with_kwargs
 from ludwig.utils.torch_utils import get_torch_device
@@ -116,3 +116,21 @@ def test_threshold_of_binary_output_feature_decides_the_predicted_class_everywhe
 
     result = feature.postprocess_predictions(pd.DataFrame({"label_probabilities": probabilities.tolist()}), {})
     assert result["label_probability"].tolist() == pytest.approx([0.9, 0.3, 0.4, 0.9])
+
+
+@pytest.mark.parametrize("labels", [[-1, 1], [-1.0, 1.0], ["-1", "1"], [0, -1], [0, 1], [0, 5], [False, True]])
+def test_number_labels_of_binary_feature(labels):
+    """-1 is False, as it is for str2bool and for the type inference of AutoML, unless the other label is 0."""
+    import pandas as pd
+
+    from ludwig.backend import LOCAL_BACKEND
+
+    column = BinaryFeatureMixin.cast_column(pd.Series(labels * 2), LOCAL_BACKEND)
+
+    assert column.tolist() == [False, True, False, True]
+
+
+def test_scripted_preprocessing_of_binary_feature_reads_minus_one_as_false():
+    preprocessing = torch.jit.script(BinaryInputFeature.create_preproc_module({}))
+
+    assert preprocessing(torch.tensor([-1, 0, 1])).tolist() == [0.0, 0.0, 1.0]

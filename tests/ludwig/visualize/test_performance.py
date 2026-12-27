@@ -1,9 +1,11 @@
 from unittest import mock
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from ludwig.visualize import compare_classifiers_performance_subset
+from ludwig.visualize._utils import _convert_ground_truth
 
 LABELS = ["a", "b", "c", "d"]
 METADATA = {"label": {"str2idx": {label: idx for idx, label in enumerate(LABELS)}, "idx2str": LABELS}}
@@ -43,3 +45,11 @@ def test_performance_subset_predictions_model_names(model_names, expected_names)
 
     assert names == expected_names
     assert model_names in (None, "m1", ["m1"])  # the list of the caller is not changed
+
+
+@pytest.mark.parametrize("labels", [[-1, 1], [0, -1], [0, 1], [False, True]])
+def test_ground_truth_of_binary_feature_with_number_labels(labels):
+    ground_truth, positive_label = _convert_ground_truth(pd.Series(labels), {}, None, 1)
+
+    assert ground_truth.tolist() == [0, 1]
+    assert positive_label == 1
