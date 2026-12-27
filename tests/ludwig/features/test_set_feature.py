@@ -39,7 +39,6 @@ def set_config():
             "norm_params": None,
             "activation": "relu",
             "dropout": 0.0,
-            "reduce_output": "sum",
         },
     }
 
