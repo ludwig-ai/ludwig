@@ -68,6 +68,20 @@ from ludwig.utils.types import PreprocessingInput
 logger = logging.getLogger(__name__)
 
 
+def _match_number_label(label: str, str2idx: dict[str, int]) -> str:
+    """Returns the label, or its other form if only that one is in the vocabulary: "3" for "3.0", and "3.0" for "3".
+
+    pandas reads an integer column with a missing value as floats, so the same label can have both forms.
+    """
+    if label in str2idx:
+        return label
+    integer = label[:-2] if label.endswith(".0") else label
+    if not integer.lstrip("-").isdigit():
+        return label
+    other = integer if label.endswith(".0") else label + ".0"
+    return other if other in str2idx else label
+
+
 class _CategoryPreprocessing(BasePreprocessingModule):
     def __init__(self, metadata: TrainingSetMetadataDict):
         super().__init__()
@@ -86,7 +100,7 @@ class _CategoryPreprocessing(BasePreprocessingModule):
 
         indices: list[int] = []
         for s in v:
-            symbol = s.strip()
+            symbol = _match_number_label(s.strip(), self.str2idx)
             if self.lowercase and symbol not in self.str2idx:
                 symbol = symbol.lower()
             indices.append(self.str2idx.get(symbol, self.unk))
@@ -266,7 +280,7 @@ class CategoryFeatureMixin(FeaturePreprocessingMixin):
         has_lowercase_labels = (preprocessing_parameters or {}).get("lowercase", False)
 
         def get_symbol(value: str) -> str:
-            symbol = value.strip()
+            symbol = _match_number_label(value.strip(), metadata["str2idx"])
             # Models of earlier versions have labels with capital letters, because they ignored `lowercase`.
             if has_lowercase_labels and symbol not in metadata["str2idx"]:
                 return symbol.lower()
