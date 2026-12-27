@@ -1125,18 +1125,22 @@ def balance_data(
 
     if backend.df_engine.partitioned:
         majority_class = backend.df_engine.compute(dataset_df[target].value_counts()).idxmax()
-        minority_class = backend.df_engine.compute(dataset_df[target].value_counts()).idxmin()
     else:
         majority_class = dataset_df[target].value_counts().idxmax()
-        minority_class = dataset_df[target].value_counts().idxmin()
     majority_df = dataset_df[dataset_df[target] == majority_class]
-    minority_df = dataset_df[dataset_df[target] == minority_class]
+    # Not `value_counts().idxmin()`, which is the majority class again when both classes have the same size.
+    minority_df = dataset_df[dataset_df[target] != majority_class]
+    if len(minority_df) == 0:
+        return dataset_df
 
     if preprocessing_parameters["oversample_minority"]:
         sample_fraction = (len(majority_df) * preprocessing_parameters["oversample_minority"]) / len(minority_df)
-        minority_df = minority_df.sample(frac=sample_fraction, replace=True, random_state=random_seed)
+        if sample_fraction > 1:
+            extra_df = minority_df.sample(frac=sample_fraction - 1, replace=True, random_state=random_seed)
+            minority_df = backend.df_engine.concat([minority_df, extra_df])
     elif preprocessing_parameters["undersample_majority"]:
         sample_fraction = int(len(minority_df) / preprocessing_parameters["undersample_majority"]) / len(majority_df)
+        sample_fraction = min(sample_fraction, 1.0)
         majority_df = majority_df.sample(frac=sample_fraction, replace=False, random_state=random_seed)
 
     balanced_df = backend.df_engine.concat([minority_df, majority_df])

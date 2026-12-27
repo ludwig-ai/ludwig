@@ -49,3 +49,29 @@ def test_balance(method, balance):
     new_class_balance = round(minority_class / majority_class, 2)
 
     assert abs(balance - new_class_balance) < BALANCE_PERCENTAGE_TOLERANCE
+
+
+@pytest.mark.parametrize(
+    "method, balance, n_majority, n_minority, expected_majority, expected_minority",
+    [
+        ("oversample_minority", 0.5, 90, 10, 90, 45),
+        ("oversample_minority", 0.2, 90, 10, 90, 18),
+        ("oversample_minority", 0.5, 60, 40, 60, 40),
+        ("oversample_minority", 1.0, 50, 50, 50, 50),
+        ("undersample_majority", 0.5, 60, 40, 60, 40),
+        ("undersample_majority", 1.0, 50, 50, 50, 50),
+        ("oversample_minority", 1.0, 100, 0, 100, 0),
+    ],
+)
+def test_balance_keeps_rows(method, balance, n_majority, n_minority, expected_majority, expected_minority):
+    input_df = pd.DataFrame(
+        {"Index": np.arange(n_majority + n_minority), "Label": np.arange(n_majority + n_minority) >= n_majority}
+    )
+    preprocessing = {"oversample_minority": None, "undersample_majority": None, method: balance}
+
+    test_df = balance_data(input_df, [{"proc_column": "Label"}], preprocessing, LocalBackend(), 42)
+
+    assert (~test_df["Label"]).sum() == expected_majority
+    assert test_df["Label"].sum() == expected_minority
+    # balancing to a higher ratio never removes a row of either class
+    assert set(test_df["Index"]) == set(input_df["Index"])
