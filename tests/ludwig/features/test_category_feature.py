@@ -112,6 +112,25 @@ def test_visualizations_find_lowercase_labels():
     assert _get_label_indices({"str2idx": str2idx, "preprocessing": {"lowercase": False}}) is str2idx
 
 
+@pytest.mark.parametrize(
+    "trained, values, expected",
+    [
+        (["1.0", "2.0", "-3.0"], ["1", "2", "-3"], ["1.0", "2.0", "-3.0"]),
+        (["1", "2", "-3"], ["1.0", "2.0", "-3.0"], ["1", "2", "-3"]),
+        # An exact match comes first, and only numbers have two forms.
+        (["a", "a", "3", "3.0", "v1.0"], ["3", "3.0", "v1"], ["3", "3.0", "a"]),
+    ],
+)
+def test_number_labels_match_integers_and_floats(trained: list[str], values: list[str], expected: list[str]):
+    _, metadata = _preprocess_colors(trained, {"most_common": 10})
+    labels, _ = _preprocess_colors(values, {"most_common": 10}, metadata)
+    assert labels == expected
+
+    # _CategoryPreprocessing has to agree.
+    module = torch.jit.script(_CategoryPreprocessing(metadata))
+    assert [metadata["idx2str"][index] for index in module(values)] == expected
+
+
 @pytest.mark.parametrize("last_logit", [-10.0, 0.0, 10.0])
 def test_corn_predictions_ignore_the_untrained_logit(last_logit: float):
     # The CORN loss trains num_classes - 1 logits: P(label > 0), P(label > 1 | label > 0), ...
