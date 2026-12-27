@@ -1,4 +1,6 @@
+import numpy as np
 import pytest
+from sklearn.metrics import matthews_corrcoef
 
 from ludwig.utils.eval_utils import ConfusionMatrix
 
@@ -22,3 +24,15 @@ def test_confusion_matrix_stats_averages():
     assert stats["avg_precision_weighted"] == pytest.approx((6 * 1 + 2 * 1 / 2 + 1 * 1 / 3) / 9)
     assert stats["avg_recall_weighted"] == pytest.approx((6 * 4 / 6 + 2 * 1 / 2 + 1 * 1) / 9)
     assert stats["avg_precision_weighted"] != pytest.approx(stats["avg_precision_micro"])
+
+
+def test_matthews_correlation_coefficient_many_examples():
+    # The product of the four sums is 200_000**4 / 16 = 1e20 here, and an int64 ends at 9.2e18.
+    conditions = np.tile([0, 0, 0, 0, 0, 1, 1, 1, 1, 1], 20_000)
+    predictions = np.tile([0, 0, 0, 0, 1, 0, 1, 1, 1, 1], 20_000)
+
+    confusion_matrix = ConfusionMatrix(conditions, predictions)
+
+    assert matthews_corrcoef(conditions, predictions) == pytest.approx(0.6)
+    for idx in range(2):
+        assert confusion_matrix.matthews_correlation_coefficient(idx) == pytest.approx(0.6)

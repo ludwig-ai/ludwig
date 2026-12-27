@@ -162,10 +162,11 @@ class ConfusionMatrix:
         return self.false_positive_rate(idx)
 
     def matthews_correlation_coefficient(self, idx):
-        tp = self.true_positives(idx)
-        tn = self.true_negatives(idx)
-        fp = self.false_positives(idx)
-        fn = self.false_negatives(idx)
+        # The product of the four sums does not fit in an int64 from about 110,000 examples on.
+        tp = float(self.true_positives(idx))
+        tn = float(self.true_negatives(idx))
+        fp = float(self.false_positives(idx))
+        fn = float(self.false_negatives(idx))
         nom = tp * tn - fp * fn
         den = np.sqrt((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn))
         if den == 0 or den == np.nan:
