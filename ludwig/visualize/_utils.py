@@ -28,6 +28,7 @@ from ludwig.api import EvaluationFrequency, TrainingStats
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.backend import LOCAL_BACKEND
 from ludwig.constants import SPLIT
+from ludwig.features.binary_feature import BinaryFeatureMixin
 from ludwig.utils import visualization_utils  # noqa: F401  (re-exported for submodules)
 from ludwig.utils.arrow_utils import refuse_pickled_columns
 from ludwig.utils.data_utils import (
@@ -76,8 +77,8 @@ def _convert_ground_truth(ground_truth, feature_metadata, ground_truth_apply_idx
             # non-standard boolean representation
             ground_truth = _vectorize_ground_truth(ground_truth, feature_metadata["str2bool"], ground_truth_apply_idx)
         else:
-            # standard boolean representation
-            ground_truth = ground_truth.values
+            # standard boolean representation, read in the same way as for the training
+            ground_truth = BinaryFeatureMixin.cast_column(ground_truth, LOCAL_BACKEND).values
 
         # ensure positive_label is 1 for binary feature
         positive_label = 1

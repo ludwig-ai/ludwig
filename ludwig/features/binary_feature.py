@@ -76,7 +76,8 @@ class _BinaryPreprocessing(BasePreprocessingModule):
             v = torch.stack(v)
 
         if torch.jit.isinstance(v, torch.Tensor):
-            return v.to(dtype=torch.float32)
+            v = v.to(dtype=torch.float32)
+            return torch.where(v == -1, torch.zeros_like(v), v)
 
         v = [s.strip() for s in v]
         if self.should_lower:
@@ -147,7 +148,11 @@ class BinaryFeatureMixin(FeaturePreprocessingMixin):
 
         if strings_utils.values_are_pandas_numbers(values):
             # If numbers, convert to float so it can be converted to bool
-            column = column.astype(float).astype(bool)
+            column = column.astype(float)
+            if set(values.astype(float)) != {-1.0, 0.0}:
+                # -1 is False, as in str2bool, unless 0 is the only other label
+                column = column.replace(-1, 0)
+            column = column.astype(bool)
         elif strings_utils.values_are_pandas_bools(values):
             # If booleans, manually assign boolean values
             column = backend.df_engine.map_objects(
