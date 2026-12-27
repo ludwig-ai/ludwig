@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 
-from ludwig.modules.normalization_modules import GhostBatchNormalization
+from ludwig.modules.normalization_modules import BatchNorm1dForAnyBatch, GhostBatchNormalization
 from ludwig.utils.entmax import Entmax15, EntmaxBisect, Sparsemax
 from ludwig.utils.torch_utils import LudwigModule
 
@@ -49,7 +49,7 @@ class TabNet(LudwigModule):
         self.bn_virtual_bs = bn_virtual_bs
         self.relaxation_factor = relaxation_factor
         self.sparsity = torch.tensor(sparsity)
-        self.batch_norm = nn.BatchNorm1d(input_size, momentum=bn_momentum, eps=bn_epsilon)
+        self.batch_norm = BatchNorm1dForAnyBatch(input_size, momentum=bn_momentum, eps=bn_epsilon)
 
         kargs = {
             "num_total_blocks": num_total_blocks,
@@ -106,15 +106,7 @@ class TabNet(LudwigModule):
         masks = []
         total_entropy = 0.0
 
-        if batch_size != 1 or not self.training:
-            # Skip batch normalization training if the batch size is 1.
-            features = self.batch_norm(features)  # [b_s, i_s]
-        elif batch_size == 1:
-            # We temporarily set the batch_norm module to eval mode as we can't compute the running statistics
-            # when the batch size is 1.
-            self.batch_norm.eval()
-            features = self.batch_norm(features)  # [b_s, i_s]
-            self.batch_norm.train()
+        features = self.batch_norm(features)  # [b_s, i_s]
         masked_features = features
 
         x = self.feature_transforms[0](masked_features)  # [b_s, s + o_s]

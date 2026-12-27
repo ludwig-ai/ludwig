@@ -1,12 +1,59 @@
-import logging
-
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.nn import BatchNorm1d, BatchNorm2d, LayerNorm, Module
+from torch.nn.modules.batchnorm import _BatchNorm
 
 from ludwig.utils.torch_utils import LudwigModule
 
-logger = logging.getLogger(__name__)
+
+def _normalize_with_running_statistics(batch_norm: _BatchNorm, inputs: torch.Tensor) -> torch.Tensor:
+    """Normalizes `inputs` with the running statistics of `batch_norm`, as in eval mode, without updating them.
+
+    The weight and the bias still take part, so they get gradients: distributed data parallel training needs gradients
+    of all parameters in each step.
+    """
+    num_features = inputs.shape[1]
+    running_mean = batch_norm.running_mean
+    running_var = batch_norm.running_var
+    if running_mean is None:  # track_running_stats=False: only the weight and the bias can be applied
+        running_mean = inputs.new_zeros(num_features)
+        running_var = inputs.new_ones(num_features)
+    return F.batch_norm(
+        inputs, running_mean, running_var, batch_norm.weight, batch_norm.bias, training=False, eps=batch_norm.eps
+    )
+
+
+class _AnyBatchMixin:
+    """Normalizes a batch that has one value per channel with the running statistics in training.
+
+    The variance of such a batch is not defined, so PyTorch raises an error for it in training
+    (https://github.com/pytorch/pytorch/issues/4534). This is a batch of one example of shape [1, C], but not of
+    shape [1, C, L] or [1, C, H, W] with more than one position.
+    """
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        if self.training and input.numel() == input.shape[1]:
+            return _normalize_with_running_statistics(self, input)
+        return super().forward(input)
+
+
+class BatchNorm1dForAnyBatch(_AnyBatchMixin, BatchNorm1d):
+    """BatchNorm1d that also works in training for a batch of one example.
+
+    Example:
+        >>> BatchNorm1dForAnyBatch(4).train()(torch.ones(1, 4)).shape
+        torch.Size([1, 4])
+    """
+
+
+class BatchNorm2dForAnyBatch(_AnyBatchMixin, BatchNorm2d):
+    """BatchNorm2d that also works in training for a batch of one example of one pixel.
+
+    Example:
+        >>> BatchNorm2dForAnyBatch(4).train()(torch.ones(1, 4, 1, 1)).shape
+        torch.Size([1, 4, 1, 1])
+    """
 
 
 # implementation adapted from https://github.com/dreamquark-ai/tabnet
@@ -17,39 +64,13 @@ class GhostBatchNormalization(LudwigModule):
         super().__init__()
         self.num_features = num_features
         self.virtual_batch_size = virtual_batch_size
-        self.bn = torch.nn.BatchNorm1d(num_features, momentum=momentum, eps=epsilon)
+        self.bn = BatchNorm1dForAnyBatch(num_features, momentum=momentum, eps=epsilon)
 
     def forward(self, inputs):
-        batch_size = inputs.shape[0]
-
         if self.training and self.virtual_batch_size:
-            splits = inputs.chunk(int(np.ceil(batch_size / self.virtual_batch_size)), 0)
-
-            if batch_size % self.virtual_batch_size == 1:
-                # Skip batch normalization for the last chunk if it is size 1.
-                logger.warning(
-                    f"Virtual batch size `{self.virtual_batch_size}` is not a factor of the batch size `{batch_size}`, "
-                    "resulting in a chunk of size 1. Skipping batch normalization for the last chunk of size 1."
-                )
-
-            if batch_size == 1:
-                logger.warning(
-                    "Batch size is 1, but batch normalization requires batch size >= 2. Skipping batch normalization."
-                    "Make sure to set `batch_size` to a value greater than 1."
-                )
-                # We temporarily set the batch_norm module to eval mode as we can't compute the running statistics
-                # when the batch size is 1.
-                self.bn.eval()
-                splits_with_bn = [self.bn(x) if x.shape[0] >= 1 else x for x in splits]
-                self.bn.train()
-            else:
-                splits_with_bn = [self.bn(x) if x.shape[0] > 1 else x for x in splits]
-
-            return torch.cat(splits_with_bn, 0)
-
-        if batch_size != 1 or not self.training:
-            return self.bn(inputs)
-        return inputs
+            splits = inputs.chunk(int(np.ceil(inputs.shape[0] / self.virtual_batch_size)), 0)
+            return torch.cat([self.bn(split) for split in splits], 0)
+        return self.bn(inputs)
 
     @property
     def moving_mean(self) -> torch.Tensor:
@@ -68,41 +89,9 @@ class GhostBatchNormalization(LudwigModule):
         return torch.Size([self.num_features])
 
 
-class BatchNorm1dOrIdentity(BatchNorm1d):
-    """BatchNorm1d or Identity layer if the batch_size is 1.
-
-    Workaround for: https://github.com/pytorch/pytorch/issues/4534
-    """
-
-    def forward(self, input: torch.Tensor) -> torch.Tensor:
-        if input.shape[0] == 1:
-            logger.warning(
-                "Batch size is 1, but batch normalization requires batch size >= 2. Skipping batch normalization."
-                "Make sure to set `batch_size` to a value greater than 1."
-            )
-            return input
-        return super().forward(input)
-
-
-class BatchNorm2dOrIdentity(BatchNorm2d):
-    """BatchNorm2d or Identity layer if the batch_size is 1.
-
-    Workaround for: https://github.com/pytorch/pytorch/issues/4534
-    """
-
-    def forward(self, input: torch.Tensor) -> torch.Tensor:
-        if input.shape[0] == 1:
-            logger.warning(
-                "Batch size is 1, but batch normalization requires batch size >= 2. Skipping batch normalization."
-                "Make sure to set `batch_size` to a value greater than 1."
-            )
-            return input
-        return super().forward(input)
-
-
 norm_registry = {
-    "batch_1d": BatchNorm1dOrIdentity,
-    "batch_2d": BatchNorm2dOrIdentity,
+    "batch_1d": BatchNorm1dForAnyBatch,
+    "batch_2d": BatchNorm2dForAnyBatch,
     "layer": LayerNorm,
     "ghost": GhostBatchNormalization,
 }
