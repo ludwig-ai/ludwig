@@ -17,7 +17,6 @@ from ludwig.features.category_feature import (
 from ludwig.schema.features.category_feature import ECDCategoryInputFeatureConfig, ECDCategoryOutputFeatureConfig
 from ludwig.schema.features.preprocessing.category import CategoryOutputPreprocessingConfig
 from ludwig.schema.utils import load_config_with_kwargs
-from ludwig.utils.misc_utils import merge_dict
 from ludwig.utils.strings_utils import UNKNOWN_SYMBOL
 from ludwig.utils.torch_utils import get_torch_device
 from ludwig.visualize._utils import _get_label_indices, _vectorize_ground_truth
@@ -52,10 +51,8 @@ def test_category_input_feature(
     # setup image input feature definition
     category_def = deepcopy(category_config)
     category_def[ENCODER][TYPE] = encoder
-
-    # pickup any other missing parameters
-    defaults = ECDCategoryInputFeatureConfig(name="foo").to_dict()
-    category_def = merge_dict(defaults, category_def)
+    if encoder == "sparse":
+        del category_def[ENCODER]["embedding_size"]  # one-hot embeddings have the size of the vocabulary
 
     # ensure no exceptions raised during build
     category_config, _ = load_config_with_kwargs(ECDCategoryInputFeatureConfig, category_def)

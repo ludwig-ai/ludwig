@@ -330,7 +330,7 @@ def _prepare_finetuning_test(
     csv_filename: str, finetune_strategy: str, backend: dict, adapter_args: dict
 ) -> tuple[dict, str]:
     input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
-    output_features = [text_feature(name="output")]
+    output_features = [text_feature(name="output", decoder={"type": "text_extractor"})]
 
     train_df = generate_data(input_features, output_features, filename=csv_filename, num_examples=25)
     prediction_df = pd.DataFrame(
@@ -486,7 +486,7 @@ def test_llm_qat_torchao_end_to_end(tmpdir, csv_filename):
     pytest.importorskip("torchao", reason="torchao required for QAT tests")
 
     input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
-    output_features = [text_feature(name="output")]
+    output_features = [text_feature(name="output", decoder={"type": "text_extractor"})]
     train_df = generate_data(input_features, output_features, filename=csv_filename, num_examples=12)
 
     config = {
@@ -542,7 +542,7 @@ def test_llm_multi_adapter_registration_and_merge(tmpdir, csv_filename):
     import peft as _peft  # noqa: F401  (fail the test early on minimal installs)
 
     input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
-    output_features = [text_feature(name="output")]
+    output_features = [text_feature(name="output", decoder={"type": "text_extractor"})]
     train_df = generate_data(input_features, output_features, filename=csv_filename, num_examples=12)
 
     config = {
@@ -607,7 +607,7 @@ def test_llm_multi_adapter_registration_and_merge(tmpdir, csv_filename):
 def test_load_multi_adapter_model_without_the_active_adapter(tmpdir, csv_filename, is_recognizable, caplog):
     """Before 0.18.1, the first adapter of the config was trained, but the first one by name was active after loading."""
     input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
-    output_features = [text_feature(name="output")]
+    output_features = [text_feature(name="output", decoder={"type": "text_extractor"})]
     config = {
         MODEL_TYPE: MODEL_LLM,
         BASE_MODEL: TEST_MODEL_NAME,
@@ -899,7 +899,7 @@ def test_llm_lora_finetuning_merge_and_unload_quantized_accelerate_required(
 ):
     pytest.importorskip("bitsandbytes", reason="bitsandbytes required for quantization tests")
     input_features: list[dict] = [text_feature(name="input", encoder={"type": "passthrough"})]
-    output_features: list[dict] = [text_feature(name="output")]
+    output_features: list[dict] = [text_feature(name="output", decoder={"type": "text_extractor"})]
 
     config: dict = {
         MODEL_TYPE: MODEL_LLM,
@@ -933,7 +933,7 @@ def test_llm_lora_finetuning_merge_and_unload_quantized_accelerate_required(
 @pytest.mark.llm
 def test_llm_lora_finetuning_merge_and_unload_4_bit_quantization_not_supported(local_backend: dict):
     input_features: list[dict] = [text_feature(name="input", encoder={"type": "passthrough"})]
-    output_features: list[dict] = [text_feature(name="output")]
+    output_features: list[dict] = [text_feature(name="output", decoder={"type": "text_extractor"})]
     finetune_strategy: str = "lora"
 
     config: dict = {
@@ -1115,7 +1115,7 @@ def test_llm_lora_finetuning_merge_and_unload(
 @pytest.mark.parametrize("use_adapter", [True, False], ids=["with_adapter", "without_adapter"])
 def test_llm_training_with_gradient_checkpointing(tmpdir, csv_filename, use_adapter):
     input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
-    output_features = [text_feature(name="output")]
+    output_features = [text_feature(name="output", decoder={"type": "text_extractor"})]
 
     df = generate_data(input_features, output_features, filename=csv_filename, num_examples=25)
 
@@ -1150,7 +1150,7 @@ def test_lora_wrap_on_init():
         MODEL_TYPE: MODEL_LLM,
         BASE_MODEL: TEST_MODEL_NAME,
         INPUT_FEATURES: [text_feature(name="input", encoder={"type": "passthrough"})],
-        OUTPUT_FEATURES: [text_feature(name="output")],
+        OUTPUT_FEATURES: [text_feature(name="output", decoder={"type": "text_extractor"})],
         TRAINER: {
             TYPE: "finetune",
             BATCH_SIZE: 8,
@@ -1180,7 +1180,7 @@ def test_llama_rope_scaling():
         MODEL_TYPE: MODEL_LLM,
         BASE_MODEL: "HuggingFaceH4/tiny-random-LlamaForCausalLM",
         INPUT_FEATURES: [text_feature(name="input", encoder={"type": "passthrough"})],
-        OUTPUT_FEATURES: [text_feature(name="output")],
+        OUTPUT_FEATURES: [text_feature(name="output", decoder={"type": "text_extractor"})],
         TRAINER: {
             TYPE: "finetune",
             BATCH_SIZE: 8,
@@ -1206,7 +1206,7 @@ def test_default_max_sequence_length():
         MODEL_TYPE: MODEL_LLM,
         BASE_MODEL: TEST_MODEL_NAME,
         INPUT_FEATURES: [text_feature(name="input", encoder={"type": "passthrough"})],
-        OUTPUT_FEATURES: [text_feature(name="output")],
+        OUTPUT_FEATURES: [text_feature(name="output", decoder={"type": "text_extractor"})],
         TRAINER: {
             TYPE: "finetune",
             BATCH_SIZE: 8,
@@ -1253,7 +1253,7 @@ def test_load_pretrained_adapter_weights(adapter):
         MODEL_TYPE: MODEL_LLM,
         BASE_MODEL: base_model,
         INPUT_FEATURES: [text_feature(name="input", encoder={"type": "passthrough"})],
-        OUTPUT_FEATURES: [text_feature(name="output")],
+        OUTPUT_FEATURES: [text_feature(name="output", decoder={"type": "text_extractor"})],
         TRAINER: {
             TYPE: "none",
             BATCH_SIZE: 8,
@@ -1281,7 +1281,7 @@ def _finetune_lora(
     tmpdir, csv_filename, adapter=None, config_overrides=None, **trainer_overrides
 ) -> tuple[LudwigModel, str, pd.DataFrame]:
     input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
-    output_features = [text_feature(name="output")]
+    output_features = [text_feature(name="output", decoder={"type": "text_extractor"})]
     dataset = generate_data(input_features, output_features, filename=csv_filename, num_examples=25)
     dataset = pd.read_csv(dataset) if isinstance(dataset, str) else dataset
     config = {
@@ -1463,7 +1463,7 @@ def test_global_max_sequence_length_for_llms():
         MODEL_TYPE: MODEL_LLM,
         BASE_MODEL: "HuggingFaceH4/tiny-random-LlamaForCausalLM",
         INPUT_FEATURES: [text_feature(name="input", encoder={"type": "passthrough"})],
-        OUTPUT_FEATURES: [text_feature(name="output")],
+        OUTPUT_FEATURES: [text_feature(name="output", decoder={"type": "text_extractor"})],
     }
     config_obj = ModelConfig.from_dict(config)
     model = LLM(config_obj)
@@ -1496,7 +1496,7 @@ def test_local_path_loading(tmpdir):
         MODEL_TYPE: MODEL_LLM,
         BASE_MODEL: local_path,
         INPUT_FEATURES: [text_feature(name="input", encoder={"type": "passthrough"})],
-        OUTPUT_FEATURES: [text_feature(name="output")],
+        OUTPUT_FEATURES: [text_feature(name="output", decoder={"type": "text_extractor"})],
     }
     config_obj1 = ModelConfig.from_dict(config1)
     model1 = LLM(config_obj1)
@@ -1506,7 +1506,7 @@ def test_local_path_loading(tmpdir):
         MODEL_TYPE: MODEL_LLM,
         BASE_MODEL: repo_id,
         INPUT_FEATURES: [text_feature(name="input", encoder={"type": "passthrough"})],
-        OUTPUT_FEATURES: [text_feature(name="output")],
+        OUTPUT_FEATURES: [text_feature(name="output", decoder={"type": "text_extractor"})],
     }
     config_obj2 = ModelConfig.from_dict(config2)
     model2 = LLM(config_obj2)
@@ -1648,16 +1648,42 @@ def test_llm_batch_size_tuning():
     assert model.config_obj.trainer.batch_size > 1
 
 
+# The first 10 rows of https://github.com/sahil280114/codealpaca, which the token counts of the test depend on.
+CODE_ALPACA_ROWS = [
+    {"input": "", "output": "arr = [2, 4, 6, 8, 10]"},
+    {"input": "", "output": "Height of triangle = opposite side length * sin (angle) / side length"},
+    {
+        "input": 'string = "Hello World!"\nreplace_with = "Greetings!"',
+        "output": 'def replace(self, replace_with):\n    new_string = ""\n    for char in self:\n        if char == " ":\n            new_string += replace_with\n        else:\n            new_string += char\n    return new_string',
+    },
+    {"input": "", "output": "arr = [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45]"},
+    {
+        "input": "matrix = [[1, 0, 0],\n          [1, 0, 1],\n          [1, 1, 1]]",
+        "output": 'def find_num_distinct_states(matrix):\n    states = set()\n    for row in matrix:\n        state = "".join([str(x) for x in row])\n        states.add(state)\n    return len(states)',
+    },
+    {"input": "", "output": "for i in range(10):\n    for j in range(10):\n        print(i, j)"},
+    {
+        "input": "arr = [5, 3, 17, 11, 9]",
+        "output": "def max_difference(arr):\n    max_diff = 0\n    for i in range(len(arr)-1):\n        diff = arr[i+1] - arr[i]\n        if diff > max_diff:\n            max_diff = diff\n    return max_diff",
+    },
+    {
+        "input": "< noinput >",
+        "output": "def fib(n):\n    if n == 0:\n        return 0\n    elif n == 1:\n        return 1\n    else:\n        return fib(n-2) + fib(n-1)",
+    },
+    {
+        "input": "",
+        "output": 'class Point:\n    def __init__(self, x, y):\n        self.x = x \n        self.y = y \n   \n    def __str__(self): \n        return "({0},{1})".format(self.x, self.y)',
+    },
+    {"input": 'string = " A B C D "', "output": 'def remove_spaces(string): \n    return "".join(string.split())'},
+]
+
+
 @pytest.mark.llm
 def test_llm_used_tokens(tmpdir):
     input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
-    output_features = [text_feature(name="output")]
+    output_features = [text_feature(name="output", decoder={"type": "text_extractor"})]
 
-    df = pd.read_json("https://raw.githubusercontent.com/sahil280114/codealpaca/master/data/code_alpaca_20k.json").head(
-        10
-    )
-
-    # df = generate_data(input_features, output_features, filename=csv_filename, num_examples=25)
+    df = pd.DataFrame(CODE_ALPACA_ROWS)
 
     config = {
         MODEL_TYPE: MODEL_LLM,
@@ -1733,7 +1759,7 @@ def test_finetune_from_a_local_adalora_adapter(tmpdir, csv_filename):
 def test_model_with_merged_adapter_can_be_saved_and_trained_again(tmpdir, csv_filename):
     """Saving it used to write an empty adapter, so the fine-tuning was lost, and training it again failed."""
     input_features = [text_feature(name="input", encoder={"type": "passthrough"})]
-    output_features = [text_feature(name="output")]
+    output_features = [text_feature(name="output", decoder={"type": "text_extractor"})]
     dataset = generate_data(input_features, output_features, filename=csv_filename, num_examples=25)
     config = {
         MODEL_TYPE: MODEL_LLM,

@@ -33,6 +33,8 @@ from ludwig.visualize._utils import (
     _extract_ground_truth_values,
     _get_cols_from_predictions,
     _get_label_indices,
+    _merge_rare_labels,
+    _merge_rare_probabilities,
     _PROBABILITIES_SUFFIX,
     _vectorize_ground_truth,
     convert_to_list,
@@ -412,17 +414,11 @@ def calibration_1_vs_all(
             ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
         )
 
-    probs = probabilities_per_model
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
     model_names_list = convert_to_list(model_names)
     filename_template = "calibration_1_vs_all_{}." + file_format
     filename_template_path = generate_filename_template_path(output_directory, filename_template)
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
-    for i, prob in enumerate(probs):
-        if labels_limit > 0 and prob.shape[1] > labels_limit + 1:
-            prob_limit = prob[:, : labels_limit + 1]
-            prob_limit[:, labels_limit] = prob[:, labels_limit:].sum(1)
-            probs[i] = prob_limit
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
 
     num_classes = len(metadata[output_feature_name]["str2idx"])
 
@@ -569,21 +565,15 @@ def calibration_multiclass(
             ground_truth, _get_label_indices(feature_metadata), ground_truth_apply_idx
         )
 
-    probs = probabilities_per_model
+    probs = [_merge_rare_probabilities(prob, labels_limit) for prob in probabilities_per_model]
     model_names_list = convert_to_list(model_names)
     filename_template = "calibration_multiclass{}." + file_format
     filename_template_path = generate_filename_template_path(output_directory, filename_template)
-    if labels_limit > 0:
-        ground_truth[ground_truth > labels_limit] = labels_limit
+    ground_truth = _merge_rare_labels(ground_truth, labels_limit)
 
     prob_classes = 0
-    for i, prob in enumerate(probs):
-        if labels_limit > 0 and prob.shape[1] > labels_limit + 1:
-            prob_limit = prob[:, : labels_limit + 1]
-            prob_limit[:, labels_limit] = prob[:, labels_limit:].sum(1)
-            probs[i] = prob_limit
-        if probs[i].shape[1] > prob_classes:
-            prob_classes = probs[i].shape[1]
+    for prob in probs:
+        prob_classes = max(prob_classes, prob.shape[1])
 
     gt_one_hot_dim_2 = max(prob_classes, max(ground_truth) + 1)
     gt_one_hot = np.zeros((len(ground_truth), gt_one_hot_dim_2))

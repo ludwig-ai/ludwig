@@ -40,10 +40,7 @@ def test_binary_output_feature():
         "name": "binary_feature",
         "type": "binary",
         "input_size": BINARY_W_SIZE,
-        "decoder": {
-            "type": "regressor",
-            "input_size": 1,
-        },
+        "decoder": {"type": "regressor"},
         "loss": {
             "type": "binary_weighted_cross_entropy",
             "positive_class_weight": 1,
@@ -68,10 +65,7 @@ def test_binary_output_feature_without_positive_class_weight():
         "name": "binary_feature",
         "type": "binary",
         "input_size": BINARY_W_SIZE,
-        "decoder": {
-            "type": "regressor",
-            "input_size": 1,
-        },
+        "decoder": {"type": "regressor"},
         "loss": {
             "type": "binary_weighted_cross_entropy",
             "positive_class_weight": None,
@@ -106,7 +100,7 @@ def test_threshold_of_binary_output_feature_decides_the_predicted_class_everywhe
             "type": "binary",
             "input_size": 1,
             "threshold": 0.8,
-            "decoder": {"type": "regressor", "input_size": 1},
+            "decoder": {"type": "regressor"},
         },
     )
     feature = BinaryOutputFeature(config, {})

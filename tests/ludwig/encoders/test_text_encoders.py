@@ -312,3 +312,23 @@ def test_hf_auto_transformer_use_pretrained():
 
     model = LudwigModel(config=config, backend=LocalTestBackend())
     assert model.config_obj.input_features[0].encoder.use_pretrained
+
+
+def test_roberta_from_scratch_has_the_configured_size():
+    encoder = text_encoders.RoBERTaEncoder(
+        max_sequence_length=8,
+        use_pretrained=False,
+        vocab_size=20,
+        hidden_size=16,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        intermediate_size=32,
+    )
+
+    config = encoder.transformer.module.config
+    assert (config.hidden_size, config.num_hidden_layers, config.num_attention_heads, config.intermediate_size) == (
+        16,
+        1,
+        2,
+        32,
+    )

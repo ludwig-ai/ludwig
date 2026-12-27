@@ -1279,6 +1279,10 @@ class RoBERTaEncoder(HFTextEncoder):
         bos_token_id: int = 0,
         eos_token_id: int = 2,
         max_position_embeddings: int = 514,
+        hidden_size: int = 768,
+        num_hidden_layers: int = 12,
+        num_attention_heads: int = 12,
+        intermediate_size: int = 3072,
         type_vocab_size: int = 1,
         pretrained_kwargs: dict | None = None,
         encoder_config=None,
@@ -1293,6 +1297,10 @@ class RoBERTaEncoder(HFTextEncoder):
             "bos_token_id": bos_token_id,
             "eos_token_id": eos_token_id,
             "max_position_embeddings": max_position_embeddings,
+            "hidden_size": hidden_size,
+            "num_hidden_layers": num_hidden_layers,
+            "num_attention_heads": num_attention_heads,
+            "intermediate_size": intermediate_size,
             "type_vocab_size": type_vocab_size,
         }
 

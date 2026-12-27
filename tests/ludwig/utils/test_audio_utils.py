@@ -1,7 +1,9 @@
 import pytest
 import torch
 
+from ludwig.constants import DEFAULT_AUDIO_TENSOR_LENGTH
 from ludwig.utils.audio_utils import (
+    get_default_audio,
     get_fbank,
     get_group_delay,
     get_phase_stft_magnitude,
@@ -49,3 +51,15 @@ def test_audio_up_to_one_window_gives_one_frame(get_feature, kwargs, num_samples
 
     assert feature.shape[1] == 1
     assert feature.isfinite().all()
+
+
+def test_get_default_audio_with_different_numbers_of_channels():
+    mono = torch.tensor([[1.0, 2.0]])
+    stereo = torch.tensor([[3.0, 4.0, 5.0], [9.0, 9.0, 9.0]])
+
+    audio, sampling_rate = get_default_audio([(mono, 16000), (stereo, 16000)])
+
+    # The mean of the first channels, padded with zeros.
+    assert audio.shape == (1, DEFAULT_AUDIO_TENSOR_LENGTH)
+    assert audio[0, :4].tolist() == [2.0, 3.0, 2.5, 0.0]
+    assert sampling_rate == 16000
