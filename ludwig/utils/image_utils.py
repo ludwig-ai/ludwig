@@ -295,7 +295,7 @@ def pad(
     """
     new_size = to_tuple(new_size)
     old_size = img.shape[-2:]
-    pad_size = (torch.tensor(new_size) - torch.tensor(old_size)) / 2
+    pad_size = (torch.tensor(new_size) - torch.tensor(old_size)).flip(0) / 2  # torchvision pads the width first
     padding = torch.cat((torch.floor(pad_size), torch.ceil(pad_size)))
     padding[padding < 0] = 0
     padding = [int(x) for x in padding]
