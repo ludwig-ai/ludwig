@@ -19,6 +19,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from ludwig.modules.initializer_modules import get_initializer
 from ludwig.utils.image_utils import get_img_output_shape
 from ludwig.utils.torch_utils import get_activation, LudwigModule
 
@@ -78,16 +79,18 @@ class Conv1DLayer(LudwigModule):
 
         self.layers = nn.ModuleList()
 
-        self.layers.append(
-            nn.Conv1d(
-                in_channels=in_channels,
-                out_channels=out_channels,
-                kernel_size=(kernel_size,),
-                stride=(strides,),
-                padding=padding,
-                dilation=(dilation,),
-            )
+        conv = nn.Conv1d(
+            in_channels=in_channels,
+            out_channels=out_channels,
+            kernel_size=(kernel_size,),
+            stride=(strides,),
+            padding=padding,
+            dilation=(dilation,),
         )
+        with torch.no_grad():
+            conv.weight.copy_(get_initializer(weights_initializer)(conv.weight.shape))
+            conv.bias.copy_(get_initializer(bias_initializer)(conv.bias.shape))
+        self.layers.append(conv)
 
         if norm and norm_params is None:
             norm_params = {}

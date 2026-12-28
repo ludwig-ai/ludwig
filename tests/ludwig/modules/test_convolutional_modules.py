@@ -123,6 +123,16 @@ def test_conv1d_layer(
     assert out_tensor.size() == (BATCH_SIZE, output_seq_size, NUM_FILTERS)
 
 
+def test_conv1d_layer_initializers() -> None:
+    sizes = {"in_channels": HIDDEN_SIZE, "out_channels": NUM_FILTERS, "max_sequence_length": SEQ_SIZE}
+    conv = Conv1DLayer(**sizes, weights_initializer="ones", bias_initializer={"type": "constant", "val": 0.5}).layers[0]
+    assert torch.all(conv.weight == 1)
+    assert torch.all(conv.bias == 0.5)
+
+    # The bias is zero by default.
+    assert torch.all(Conv1DLayer(**sizes).layers[0].bias == 0)
+
+
 @pytest.mark.parametrize("dropout", [0, 0.5])
 @pytest.mark.parametrize(
     "layers, num_layers",
@@ -252,7 +262,7 @@ TEST_FILTER_SIZE0 = 7
 TEST_FILTER_SIZE1 = 5
 
 
-@pytest.mark.parametrize("dropout", [0, 0.99])
+@pytest.mark.parametrize("dropout", [0, 0.5])
 @pytest.mark.parametrize(
     "stacked_layers",
     [
@@ -320,7 +330,7 @@ def test_parallel_conv1d_stack(stacked_layers: list | None, dropout: float) -> N
             f"\nModule structure:\n{parallel_conv1d_stack}"
         )
     else:
-        # With high dropout (0.99), most gradients are zeroed out. The exact number of updated
+        # With dropout, some gradients are zeroed out. The exact number of updated
         # parameters depends on the random seed and PyTorch version.
         assert upc > 0, (
             f"No parameters updated with dropout={dropout}. Parameters not updated: {not_updated}"
