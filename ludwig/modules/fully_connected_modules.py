@@ -18,8 +18,9 @@ from copy import deepcopy
 import torch
 from torch.nn import Dropout, Linear, ModuleList
 
+from ludwig.modules.initializer_modules import get_initializer
 from ludwig.modules.normalization_modules import create_norm_layer
-from ludwig.utils.torch_utils import activations, initializer_registry, LudwigModule
+from ludwig.utils.torch_utils import activations, LudwigModule
 
 logger = logging.getLogger(__name__)
 
@@ -55,12 +56,10 @@ class FCLayer(LudwigModule):
         fc = Linear(in_features=input_size, out_features=output_size, bias=use_bias)
         self.layers.append(fc)
 
-        weights_initializer = initializer_registry[weights_initializer]
-        weights_initializer(fc.weight)
-
-        if use_bias:
-            bias_initializer = initializer_registry[bias_initializer]
-            bias_initializer(fc.bias)
+        with torch.no_grad():
+            fc.weight.copy_(get_initializer(weights_initializer)(fc.weight.shape))
+            if use_bias:
+                fc.bias.copy_(get_initializer(bias_initializer)(fc.bias.shape))
 
         if norm is not None:
             norm_params = norm_params or {}
