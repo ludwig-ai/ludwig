@@ -172,6 +172,21 @@ def test_generate_merged_ids_masks_nonzero_padding_in_mixed_batch():
     assert torch.equal(attention_masks, torch.tensor([[0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]]))
 
 
+def test_generate_merged_ids_without_bos_token():
+    """Qwen2 and Falcon tokenizers have no BOS token: the prompt starts right after the padding."""
+    tokenizer = SimpleNamespace(pad_token_id=0, bos_token_id=None, eos_token_id=2)
+    input_ids = torch.tensor([[0, 3, 4], [5, 6, 7]])
+    target_ids = torch.tensor([[8], [9]])
+
+    # Callers index the batch dimension, as with a BOS token.
+    assert torch.equal(remove_left_padding(input_ids[0], tokenizer), torch.tensor([[3, 4]]))
+
+    merged_ids, attention_masks = generate_merged_ids(input_ids, target_ids, tokenizer)
+
+    assert torch.equal(merged_ids, torch.tensor([[0, 3, 4, 8, 2], [5, 6, 7, 9, 2]]))
+    assert torch.equal(attention_masks, torch.tensor([[0, 1, 1, 1, 1], [1, 1, 1, 1, 1]]))
+
+
 def test_generate_merged_ids_without_pad_token_falls_back_to_zero():
     tokenizer = SimpleNamespace(pad_token_id=None, bos_token_id=2, eos_token_id=2)
     # Everything before the first BOS is dropped, so the first row merges one token shorter than the second.
