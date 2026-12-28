@@ -228,7 +228,7 @@ class AttentiveTransformer(LudwigModule):
         self.size = size
         self.entmax_mode = entmax_mode
         if entmax_mode == "adaptive":
-            self.register_buffer("trainable_alpha", torch.tensor(entmax_alpha, requires_grad=True))
+            self.trainable_alpha = torch.nn.Parameter(torch.tensor(float(entmax_alpha)))
         else:
             self.trainable_alpha = entmax_alpha
 
@@ -267,6 +267,10 @@ class AttentiveTransformer(LudwigModule):
         # from the z_cumsum. Substacting the mean will cause z_cumsum to be close
         # to zero.
         # hidden = hidden - tf.math.reduce_mean(hidden, axis=1)[:, tf.newaxis]
+        if self.training and self.entmax_mode == "adaptive":
+            # The optimizer can move alpha out of its range. Entmax is not defined for the lower values, 1 included.
+            with torch.no_grad():
+                self.trainable_alpha.clamp_(1.01, 2.0)
         return self.entmax_module(hidden)
 
     @property

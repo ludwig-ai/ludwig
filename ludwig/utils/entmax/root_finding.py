@@ -289,7 +289,7 @@ class EntmaxBisect(nn.Module):
         super().__init__()
         self.dim = dim
         self.n_iter = n_iter
-        if isinstance(alpha, torch.Tensor):
+        if isinstance(alpha, torch.Tensor) and not isinstance(alpha, nn.Parameter):
             self.register_buffer("alpha", alpha)
         else:
             self.alpha = alpha
