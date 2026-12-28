@@ -78,3 +78,27 @@ def test_timeseries_preprocessing_nan_matches_build_matrix(padding):
     }
     module = torch.jit.script(_TimeseriesPreprocessing(metadata))
     np.testing.assert_array_equal(module(column.tolist()).numpy(), np.stack(expected.tolist()))
+
+
+@pytest.mark.parametrize("padding", ["right", "left"])
+def test_timeseries_preprocessing_of_tensors_fills_nan_like_strings(padding):
+    """Tensor rows are preprocessed like the same rows as strings: NaN within a row is padded, a row of only NaN is a
+    missing value, and the matrix has the maximum length also when every row is shorter."""
+    metadata = {
+        "preprocessing": {
+            "tokenizer": "space",
+            "padding": padding,
+            "padding_value": 42.0,
+            "computed_fill_value": "7 8",
+        },
+        "max_timeseries_length": 4,
+    }
+    module = torch.jit.script(_TimeseriesPreprocessing(metadata))
+    nan = float("nan")
+    for strings, tensors in (
+        (["1.5 NaN 3", "4 nan", "nan"], [torch.tensor([1.5, nan, 3.0]), torch.tensor([4.0, nan]), torch.tensor([nan])]),
+        (["1 2 3 4 5"], [torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0])]),
+    ):
+        from_strings = module(strings)
+        assert from_strings.shape == (len(strings), 4)
+        np.testing.assert_array_equal(module(tensors).numpy(), from_strings.numpy())

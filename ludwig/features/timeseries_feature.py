@@ -129,26 +129,32 @@ class _TimeseriesPreprocessing(BasePreprocessingModule):
         return torch.tensor(float_sequence)
 
     def _nan_to_fill_value(self, v: torch.Tensor) -> torch.Tensor:
-        if v.isnan().any():
+        # A row of only NaN is a missing value, like the string "nan". The padding fills the missing values within a row.
+        if v.isnan().all():
             tokenized_fill_value = self.tokenizer(self.computed_fill_value)
             # refines type of sequences from Any to List[str]
             assert torch.jit.isinstance(tokenized_fill_value, list[str])
             return self._process_str_sequence(tokenized_fill_value, self.max_timeseries_length)
         return v
 
-    def forward_list_of_tensors(self, v: list[torch.Tensor]) -> torch.Tensor:
-        v = [self._nan_to_fill_value(v_i) for v_i in v]
-
-        if self.padding == "right":
-            timeseries_matrix = torch.nn.utils.rnn.pad_sequence(v, batch_first=True, padding_value=self.padding_value)
-            timeseries_matrix = timeseries_matrix[:, : self.max_timeseries_length]
-        else:
-            reversed_timeseries = [torch.flip(v_i[: self.max_timeseries_length], dims=(0,)) for v_i in v]
-            reversed_timeseries_padded = torch.nn.utils.rnn.pad_sequence(
-                reversed_timeseries, batch_first=True, padding_value=self.padding_value
-            )
-            timeseries_matrix = torch.flip(reversed_timeseries_padded, dims=(1,))
+    def _pad(self, rows: list[torch.Tensor], device: torch.device) -> torch.Tensor:
+        """Returns the [len(rows), max_timeseries_length] matrix of the first values of each row, padded."""
+        timeseries_matrix = torch.full(
+            [len(rows), self.max_timeseries_length], self.padding_value, dtype=torch.float32, device=device
+        )
+        for sample_idx, row in enumerate(rows):
+            # Missing values within a row are filled with the padding value, as in build_matrix.
+            row = torch.nan_to_num(row[: self.max_timeseries_length], nan=self.padding_value)
+            limit = row.shape[0]
+            if self.padding == "right":
+                timeseries_matrix[sample_idx][:limit] = row
+            else:  # if self.padding == 'left
+                timeseries_matrix[sample_idx][self.max_timeseries_length - limit :] = row
         return timeseries_matrix
+
+    def forward_list_of_tensors(self, v: list[torch.Tensor]) -> torch.Tensor:
+        device = v[0].device if len(v) > 0 else torch.device("cpu")
+        return self._pad([self._nan_to_fill_value(v_i).to(device) for v_i in v], device)
 
     def forward_list_of_strs(self, v: list[str]) -> torch.Tensor:
         v = [self.computed_fill_value if s == "nan" else s for s in v]
@@ -157,19 +163,8 @@ class _TimeseriesPreprocessing(BasePreprocessingModule):
         # refines type of sequences from Any to List[List[str]]
         assert torch.jit.isinstance(sequences, list[list[str]]), "sequences is not a list of lists."
 
-        timeseries_matrix = torch.full(
-            [len(sequences), self.max_timeseries_length], self.padding_value, dtype=torch.float32
-        )
-        for sample_idx, str_sequence in enumerate(sequences):
-            limit = min(len(str_sequence), self.max_timeseries_length)
-            float_sequence = self._process_str_sequence(str_sequence, limit)
-            # Missing values within a row are filled with the padding value, as in build_matrix.
-            float_sequence = torch.nan_to_num(float_sequence, nan=self.padding_value)
-            if self.padding == "right":
-                timeseries_matrix[sample_idx][:limit] = float_sequence
-            else:  # if self.padding == 'left
-                timeseries_matrix[sample_idx][self.max_timeseries_length - limit :] = float_sequence
-        return timeseries_matrix
+        rows = [self._process_str_sequence(str_sequence, self.max_timeseries_length) for str_sequence in sequences]
+        return self._pad(rows, torch.device("cpu"))
 
     def forward(self, v: PreprocessingInput) -> torch.Tensor:
         """Takes a list of float values and creates a padded torch.Tensor."""
