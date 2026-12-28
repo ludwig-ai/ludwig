@@ -3,8 +3,12 @@ import torch
 
 from ludwig.constants import ENCODER_OUTPUT
 from ludwig.encoders.sequence_encoders import (
+    ParallelCNN,
     SequenceEmbedEncoder,
     SequencePassthroughEncoder,
+    StackedCNN,
+    StackedCNNRNN,
+    StackedParallelCNN,
     StackedRNN,
     StackedTransformer,
 )
@@ -54,3 +58,22 @@ def test_sequence_encoders(encoder_type: type, reduce_output: str, vocab_size: i
     assert upc == tpc, (
         f"Not all parameters updated.  Parameters not updated: {not_updated}.\nModule: {sequence_encoder}"
     )
+
+
+@pytest.mark.parametrize(
+    "encoder_type,number_of_layers,filter_sizes",
+    [
+        (ParallelCNN, {"num_conv_layers": 2}, [5, 5]),
+        (StackedCNN, {"num_conv_layers": 2}, [5, 5]),
+        (StackedCNNRNN, {"num_conv_layers": 2}, [5, 5]),
+        (StackedParallelCNN, {"num_stacked_layers": 2}, [2, 3, 4, 5, 2, 3, 4, 5]),
+    ],
+)
+def test_number_of_layers_of_cnn_encoders(encoder_type: type, number_of_layers: dict, filter_sizes: list[int]):
+    encoder = encoder_type(
+        vocab=list("abcd"), max_sequence_length=32, num_filters=8, filter_size=5, **number_of_layers
+    ).to(DEVICE)
+    conv_layers = [module for module in encoder.modules() if isinstance(module, torch.nn.Conv1d)]
+    assert [layer.kernel_size for layer in conv_layers] == [(size,) for size in filter_sizes]
+    outputs = encoder(torch.randint(4, (3, 32)).to(DEVICE))
+    assert outputs[ENCODER_OUTPUT].shape[1:] == encoder.output_shape
