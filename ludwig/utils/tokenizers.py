@@ -135,10 +135,10 @@ class StringSplitTokenizer(BaseTokenizer):
 
 
 class NgramTokenizer(BaseTokenizer):
-    """Tokenizes text into unigrams + ngrams up to n."""
+    """Tokenizes text into unigrams + ngrams up to ngram_size."""
 
-    def __init__(self, n: int = 2, **kwargs):
-        self.n = n
+    def __init__(self, ngram_size: int | None = 2, **kwargs):
+        self.n = ngram_size or 2
 
     def __call__(self, text):
         tokens = text.strip().split()
@@ -832,6 +832,7 @@ tokenizer_registry = {
     "space": SpaceStringToListTokenizer,
     "space_punct": SpacePunctuationStringToListTokenizer,
     # Tokenizers not compatible with torchscript
+    "ngram": NgramTokenizer,
     "characters": CharactersToListTokenizer,
     "underscore": UnderscoreStringToListTokenizer,
     "comma": CommaStringToListTokenizer,

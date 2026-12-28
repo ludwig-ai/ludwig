@@ -11,7 +11,7 @@ from ludwig.utils.tokenizers import (
 
 def test_ngram_tokenizer():
     inputs = "Hello, I'm a single sentence!"
-    tokenizer = NgramTokenizer(n=2)
+    tokenizer = NgramTokenizer(ngram_size=2)
     tokens_expected = [
         "Hello,",
         "I'm",

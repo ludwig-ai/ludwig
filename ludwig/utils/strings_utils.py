@@ -544,11 +544,13 @@ def build_sequence_matrix(
     lowercase=True,
     tokenizer_vocab_file=None,
     pretrained_model_name_or_path=None,
+    ngram_size=None,
     processor=PANDAS,
 ) -> np.ndarray:
     tokenizer = get_tokenizer_from_registry(tokenizer_type)(
         vocab_file=tokenizer_vocab_file,
         pretrained_model_name_or_path=pretrained_model_name_or_path,
+        ngram_size=ngram_size,
     )
 
     format_dtype = int_type(len(inverse_vocabulary) - 1)
