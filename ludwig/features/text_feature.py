@@ -233,7 +233,8 @@ class TextFeatureMixin(FeaturePreprocessingMixin):
             lowercase=preprocessing_parameters["lowercase"],
             tokenizer_vocab_file=preprocessing_parameters[f"{prefix}vocab_file"],
             pretrained_model_name_or_path=preprocessing_parameters["pretrained_model_name_or_path"],
-            ngram_size=preprocessing_parameters["ngram_size"],
+            # Metadata of models saved before ngram_size existed doesn't have it.
+            ngram_size=preprocessing_parameters.get("ngram_size"),
             processor=backend.df_engine,
         )
 

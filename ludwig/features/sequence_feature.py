@@ -279,7 +279,8 @@ class SequenceFeatureMixin(FeaturePreprocessingMixin):
             unknown_symbol=preprocessing_parameters["unknown_symbol"],
             lowercase=preprocessing_parameters["lowercase"],
             tokenizer_vocab_file=preprocessing_parameters["vocab_file"],
-            ngram_size=preprocessing_parameters["ngram_size"],
+            # Metadata of models saved before ngram_size existed doesn't have it.
+            ngram_size=preprocessing_parameters.get("ngram_size"),
             processor=backend.df_engine,
         )
         return sequence_data
