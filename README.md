@@ -73,6 +73,7 @@ ______________________________________________________________________
 | **Messy data**             | Mono and stereo audio mix, `-1`/`1` binary labels work, and `clip` applies in the units of the data (0.18.9)           |
 | **Number categories**      | Labels match as `3` or `3.0`, so a missing value doesn't break category features or their plots (0.18.10)              |
 | **N-gram tokenizer**       | `tokenizer: ngram` works again and adds the n-grams up to `ngram_size` to text and sequence features (0.18.11)         |
+| **Few-shot retrieval**     | Labels stay out of the examples retrieved for a prompt, and a training row isn't among its own (0.18.12)               |
 | **LLM reliability**        | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
 | **torchao backend**        | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
 
