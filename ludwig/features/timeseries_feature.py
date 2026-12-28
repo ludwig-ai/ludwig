@@ -163,6 +163,8 @@ class _TimeseriesPreprocessing(BasePreprocessingModule):
         for sample_idx, str_sequence in enumerate(sequences):
             limit = min(len(str_sequence), self.max_timeseries_length)
             float_sequence = self._process_str_sequence(str_sequence, limit)
+            # Missing values within a row are filled with the padding value, as in build_matrix.
+            float_sequence = torch.nan_to_num(float_sequence, nan=self.padding_value)
             if self.padding == "right":
                 timeseries_matrix[sample_idx][:limit] = float_sequence
             else:  # if self.padding == 'left

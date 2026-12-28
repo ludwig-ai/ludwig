@@ -8,8 +8,10 @@ import torch
 from ludwig.backend import LOCAL_BACKEND
 from ludwig.constants import ENCODER, ENCODER_OUTPUT, TYPE
 from ludwig.features.timeseries_feature import (
+    _TimeseriesPreprocessing,
     create_time_delay_embedding,
     incremental_time_delay_embedding,
+    TimeseriesFeatureMixin,
     TimeseriesInputFeature,
 )
 from ludwig.schema.features.timeseries_feature import TimeseriesInputFeatureConfig
@@ -64,3 +66,15 @@ def test_incremental_embedding_matches_full_window(size, chunk):
     expected = create_time_delay_embedding(pd.Series(np.append(history, chunk)), size, 0, -1, LOCAL_BACKEND)
     np.testing.assert_array_equal(actual, expected.iloc[-1])
     assert actual.dtype == np.float32
+
+
+@pytest.mark.parametrize("padding", ["right", "left"])
+def test_timeseries_preprocessing_nan_matches_build_matrix(padding):
+    column = pd.Series(["1.5 NaN 3", "4 nan", "7"])
+    expected = TimeseriesFeatureMixin.build_matrix(column, "space", 3, 42.0, padding, LOCAL_BACKEND)
+    metadata = {
+        "preprocessing": {"tokenizer": "space", "padding": padding, "padding_value": 42.0, "computed_fill_value": ""},
+        "max_timeseries_length": 3,
+    }
+    module = torch.jit.script(_TimeseriesPreprocessing(metadata))
+    np.testing.assert_array_equal(module(column.tolist()).numpy(), np.stack(expected.tolist()))
