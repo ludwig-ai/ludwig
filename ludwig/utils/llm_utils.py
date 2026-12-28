@@ -421,11 +421,12 @@ def remove_left_padding(input_ids_sample: torch.Tensor, tokenizer: PreTrainedTok
     """Removes left padding and other tokens until the first BOS token from the input_ids tensor.
 
     Args:
-        input_ids_sample (torch.Tensor): The input tensor with padding and other tokens.
+        input_ids_sample (torch.Tensor): The [length] input tensor with padding and other tokens.
         tokenizer (PreTrainedTokenizer): The tokenizer used to encode the input.
 
     Returns:
-        torch.Tensor: The input tensor without left padding and other tokens until the first BOS token.
+        torch.Tensor: The [1, length] input tensor without left padding and, if the tokenizer has a BOS token, the
+        tokens before the first one.
 
     Example:
         >>> import torch
@@ -447,16 +448,12 @@ def remove_left_padding(input_ids_sample: torch.Tensor, tokenizer: PreTrainedTok
         first_non_pad_idx = non_pad_idxs[0] if len(non_pad_idxs) != 0 else input_ids_sample.shape[0]
         input_ids_no_padding = input_ids_sample[first_non_pad_idx:]
 
-    # Without a BOS token, the prompt starts immediately after the padding.
-    if tokenizer.bos_token_id is None:
-        return input_ids_no_padding.unsqueeze(0)
-
-    # Start from the first BOS token
-    bos_idxs = torch.where(input_ids_no_padding == tokenizer.bos_token_id)[0]  # all BOS token locations
-    if len(bos_idxs) != 0:
-        bos_idx = bos_idxs[0]  # get first BOS token location
-    else:
-        bos_idx = 0
+    # Start from the first BOS token. Without a BOS token, the prompt starts right after the padding.
+    bos_idx = 0
+    if tokenizer.bos_token_id is not None:
+        bos_idxs = torch.where(input_ids_no_padding == tokenizer.bos_token_id)[0]  # all BOS token locations
+        if len(bos_idxs) != 0:
+            bos_idx = bos_idxs[0]  # get first BOS token location
 
     input_ids_no_bos = input_ids_no_padding[bos_idx:].unsqueeze(0)
     return input_ids_no_bos
