@@ -2,8 +2,12 @@ import torch
 import torch.nn as nn
 
 from ludwig.modules.normalization_modules import BatchNorm1dForAnyBatch, GhostBatchNormalization
-from ludwig.utils.entmax import Entmax15, EntmaxBisect, Sparsemax
+from ludwig.utils.entmax import Entmax15, entmax_bisect, EntmaxBisect, Sparsemax
 from ludwig.utils.torch_utils import LudwigModule
+
+# The range of the alpha of adaptive entmax: 2 is sparsemax, and entmax approaches softmax as alpha approaches 1.
+ADAPTIVE_ENTMAX_MIN_ALPHA = 1.01
+ADAPTIVE_ENTMAX_MAX_ALPHA = 2.0
 
 
 class TabNet(LudwigModule):
@@ -228,7 +232,7 @@ class AttentiveTransformer(LudwigModule):
         self.size = size
         self.entmax_mode = entmax_mode
         if entmax_mode == "adaptive":
-            self.register_buffer("trainable_alpha", torch.tensor(entmax_alpha, requires_grad=True))
+            self.trainable_alpha = torch.nn.Parameter(torch.tensor(float(entmax_alpha)))
         else:
             self.trainable_alpha = entmax_alpha
 
@@ -267,6 +271,13 @@ class AttentiveTransformer(LudwigModule):
         # from the z_cumsum. Substacting the mean will cause z_cumsum to be close
         # to zero.
         # hidden = hidden - tf.math.reduce_mean(hidden, axis=1)[:, tf.newaxis]
+        if self.entmax_mode == "adaptive":
+            # The optimizer can move alpha out of its range, also in the last step before an evaluation. Entmax is not
+            # defined for the lower values, 1 included. The entmax module keeps alpha in the state dict.
+            alpha = self.trainable_alpha.clamp(ADAPTIVE_ENTMAX_MIN_ALPHA, ADAPTIVE_ENTMAX_MAX_ALPHA)
+            return entmax_bisect(
+                hidden, alpha=alpha, n_iter=self.entmax_module.n_iter, training=self.entmax_module.training
+            )
         return self.entmax_module(hidden)
 
     @property

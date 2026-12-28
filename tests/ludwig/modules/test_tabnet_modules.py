@@ -178,3 +178,26 @@ def test_tabnet(
 
     # All parameters are updated, also with a batch of one example, as distributed data parallel training needs.
     assert tpc == upc, f"All parameter not updated. Parameters not updated: {not_updated}\nModule structure:\n{tabnet}"
+
+
+def test_adaptive_entmax_learns_alpha() -> None:
+    torch.manual_seed(RANDOM_SEED)
+    attentive_transformer = AttentiveTransformer(4, 6, entmax_mode="adaptive", entmax_alpha=1.5)
+    inputs, prior_scales, weights = torch.randn(16, 4), torch.ones(16, 6), torch.randn(16, 6)
+    optimizer = torch.optim.SGD(attentive_transformer.parameters(), lr=0.1)
+
+    (attentive_transformer(inputs, prior_scales) * weights).sum().backward()
+    optimizer.step()
+    assert attentive_transformer.trainable_alpha.item() != 1.5
+
+    # Values that the optimizer sets out of the range are used as the closest value in it, also in evaluation.
+    for training in (True, False):
+        attentive_transformer.train(training)
+        for value, value_in_range in ((0.5, 1.01), (3.0, 2.0)):
+            with torch.no_grad():
+                attentive_transformer.trainable_alpha.fill_(value)
+            mask = attentive_transformer(inputs, prior_scales)
+            with torch.no_grad():
+                attentive_transformer.trainable_alpha.fill_(value_in_range)
+            assert torch.allclose(mask, attentive_transformer(inputs, prior_scales))
+            assert torch.allclose(mask.sum(dim=1), torch.ones(16))
