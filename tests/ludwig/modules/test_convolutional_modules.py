@@ -133,6 +133,13 @@ def test_conv1d_layer_initializers() -> None:
     assert torch.all(Conv1DLayer(**sizes).layers[0].bias == 0)
 
 
+def test_conv1d_layer_without_bias() -> None:
+    sizes = {"in_channels": HIDDEN_SIZE, "out_channels": NUM_FILTERS, "max_sequence_length": SEQ_SIZE}
+    layer = Conv1DLayer(**sizes, use_bias=False, pool_size=None)
+    assert layer.layers[0].bias is None
+    assert layer(torch.rand(BATCH_SIZE, SEQ_SIZE, HIDDEN_SIZE)).shape == (BATCH_SIZE, SEQ_SIZE, NUM_FILTERS)
+
+
 @pytest.mark.parametrize("dropout", [0, 0.5])
 @pytest.mark.parametrize(
     "layers, num_layers",
