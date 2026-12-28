@@ -74,7 +74,6 @@ ______________________________________________________________________
 | **Number categories**      | Labels match as `3` or `3.0`, so a missing value doesn't break category features or their plots (0.18.10)              |
 | **N-gram tokenizer**       | `tokenizer: ngram` works again and adds the n-grams up to `ngram_size` to text and sequence features (0.18.11)         |
 | **Few-shot retrieval**     | Labels stay out of the examples retrieved for a prompt, and a training row isn't among its own (0.18.12)               |
-| **Tokenizers without BOS** | Qwen2, Qwen2.5 and Falcon fine-tune and predict, without a beginning-of-sequence token (0.18.13)                       |
 | **LLM reliability**        | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
 | **torchao backend**        | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
 
