@@ -1310,10 +1310,11 @@ def handle_features_with_prompt_config(
             # so that they can be retrieved later at lookup time.
             output_feature_col_names = [output_feature_config[COLUMN] for output_feature_config in output_features]
             input_and_output_col_names = set([input_col_name] + output_feature_col_names)
+            # Keyed by column like the queries and the template, which read the columns of the dataset.
             input_and_output_cols = {
-                feature[NAME]: dataset_df[feature[COLUMN]]
+                feature[COLUMN]: dataset_df[feature[COLUMN]]
                 for feature in features
-                if feature[NAME] in input_and_output_col_names
+                if feature[COLUMN] in input_and_output_col_names
             }
             retrieval_model, index_name = index_column(
                 prompt_config["retrieval"],
@@ -1340,6 +1341,7 @@ def handle_features_with_prompt_config(
             retrieval_model=retrieval_model,
             k=k,
             template=prompt_config["template"],
+            split_col=split_col,
         )
 
     return dataset_cols
