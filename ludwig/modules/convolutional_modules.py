@@ -86,10 +86,12 @@ class Conv1DLayer(LudwigModule):
             stride=(strides,),
             padding=padding,
             dilation=(dilation,),
+            bias=use_bias,
         )
         with torch.no_grad():
             conv.weight.copy_(get_initializer(weights_initializer)(conv.weight.shape))
-            conv.bias.copy_(get_initializer(bias_initializer)(conv.bias.shape))
+            if use_bias:
+                conv.bias.copy_(get_initializer(bias_initializer)(conv.bias.shape))
         self.layers.append(conv)
 
         if norm and norm_params is None:

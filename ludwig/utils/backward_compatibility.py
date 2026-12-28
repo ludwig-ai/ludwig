@@ -1044,3 +1044,52 @@ def _remove_number_of_layers_that_cnn_encoders_ignored(config: ModelConfigDict) 
                 {"filter_size": 3, "pool_size": 3},
             ]
     return config
+
+
+def _default_conv_layers_of_cnn_encoder(encoder_type: str) -> tuple[str, list] | None:
+    """Returns the name and value of the layers that a CNN encoder for sequences creates without any in its config."""
+    parallel_layers = [{"filter_size": size} for size in (2, 3, 4, 5)]
+    if encoder_type == "parallel_cnn":
+        return "conv_layers", parallel_layers
+    if encoder_type == "stacked_cnn":
+        sizes_of_filters_and_pools = [(7, 3), (7, 3), (3, None), (3, None), (3, None), (3, 3)]
+        return "conv_layers", [{"filter_size": size, "pool_size": pool} for size, pool in sizes_of_filters_and_pools]
+    if encoder_type == "stacked_parallel_cnn":
+        return "stacked_layers", [copy.deepcopy(parallel_layers) for _ in range(3)]
+    if encoder_type == "cnnrnn":
+        return "conv_layers", [{"pool_size": 3}, {"pool_size": None}]
+    return None
+
+
+@register_config_transformation("0.18.14")
+def _keep_bias_of_convolutions_in_cnn_encoders(config: ModelConfigDict) -> ModelConfigDict:
+    """Keeps the bias of the convolutions of saved CNN encoders for sequences, whose config has `use_bias: false`.
+
+    Earlier versions always gave a bias to these convolutions, so the saved weights have one. The other layers of the
+    encoder used `use_bias`, so it stays and the convolutions get `use_bias: true` of their own. Runs after
+    `_remove_number_of_layers_that_cnn_encoders_ignored`, which is registered first, so the number of layers is gone.
+    """
+    if not _is_saved_before(config, "0.18.14"):
+        return config
+    # The CNN encoder of images has the same name, but its convolutions used `use_bias`.
+    features = [feature for feature in config.get(INPUT_FEATURES, []) if feature.get(TYPE) != IMAGE]
+    defaults = [
+        section for name, section in (config.get(DEFAULTS) or {}).items() if name != IMAGE and isinstance(section, dict)
+    ]
+    for section in [*features, config.get(COMBINER) or {}, *defaults]:
+        encoder = section.get(ENCODER) or {}
+        default_layers = _default_conv_layers_of_cnn_encoder(encoder.get(TYPE))
+        if default_layers is None:
+            continue
+        name, layers = default_layers
+        if encoder.get(name) is not None:
+            layers = encoder[name]
+        elif encoder.get("use_bias", True):
+            continue  # the default layers already use a bias
+        else:
+            encoder[name] = layers
+        layers_of_convolutions = [layer for stack in layers for layer in stack] if name == "stacked_layers" else layers
+        for layer in layers_of_convolutions:
+            if encoder.get("use_bias", True) is False or layer.get("use_bias") is False:
+                layer["use_bias"] = True
+    return config

@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 import pytest
+import torch
 
 from ludwig.constants import (
     BATCH_SIZE,
@@ -25,9 +26,11 @@ from ludwig.constants import (
     TRAINER,
     TYPE,
 )
+from ludwig.encoders.sequence_encoders import ParallelCNN, StackedCNN, StackedCNNRNN, StackedParallelCNN
 from ludwig.schema.model_config import ModelConfig
 from ludwig.schema.trainer import ECDTrainerConfig
 from ludwig.utils.backward_compatibility import (
+    _keep_bias_of_convolutions_in_cnn_encoders,
     _keep_encoder_of_sequence_combiner,
     _remove_bin_edges_of_encoders,
     _remove_ignored_calibration_of_decoders,
@@ -40,6 +43,7 @@ from ludwig.utils.backward_compatibility import (
     _upgrade_encoder_decoder_params,
     _upgrade_feature,
     _upgrade_preprocessing_split,
+    config_transformation_registry,
     upgrade_config_dict_to_latest_version,
     upgrade_missing_value_strategy,
     upgrade_model_progress,
@@ -1073,3 +1077,68 @@ def test_number_of_layers_that_cnn_encoders_ignored_is_removed_from_saved_models
     assert upgrade("image", ludwig_version="0.18.13")[0] == {"type": "stacked_cnn", "num_conv_layers": 2}
     for version in ({}, {"ludwig_version": "0.18.14"}):
         assert upgrade(**version)[0] == {"type": "stacked_cnn", "num_conv_layers": 2}
+
+
+def test_bias_of_convolutions_in_cnn_encoders_is_kept_in_saved_models():
+    def upgrade(encoder, feature_type="text", **version):
+        config = {"input_features": [{"name": "x", "type": feature_type, "encoder": encoder}], **version}
+        return _keep_bias_of_convolutions_in_cnn_encoders(copy.deepcopy(config))["input_features"][0]["encoder"]
+
+    parallel = upgrade({"type": "parallel_cnn", "use_bias": False}, ludwig_version="0.18.13")
+    assert parallel == {
+        "type": "parallel_cnn",
+        "use_bias": False,
+        "conv_layers": [{"filter_size": size, "use_bias": True} for size in (2, 3, 4, 5)],
+    }
+    stacked_parallel = upgrade({"type": "stacked_parallel_cnn", "use_bias": False}, ludwig_version="0.18.13")
+    assert [len(layers) for layers in stacked_parallel["stacked_layers"]] == [4, 4, 4]
+    assert all(layer["use_bias"] for layers in stacked_parallel["stacked_layers"] for layer in layers)
+
+    # The bias of a layer was also ignored.
+    layers = [{"filter_size": 3, "use_bias": False}, {"filter_size": 5}]
+    upgraded = upgrade({"type": "stacked_cnn", "conv_layers": layers}, ludwig_version="0.18.13")
+    assert upgraded["conv_layers"] == [{"filter_size": 3, "use_bias": True}, {"filter_size": 5}]
+
+    # Encoders with a bias, of images, or of new models are left as they are.
+    for encoder, feature_type, version in [
+        ({"type": "stacked_cnn"}, "text", {"ludwig_version": "0.18.13"}),
+        ({"type": "stacked_cnn", "use_bias": False}, "image", {"ludwig_version": "0.18.13"}),
+        ({"type": "stacked_cnn", "use_bias": False}, "text", {"ludwig_version": "0.18.14"}),
+        ({"type": "stacked_cnn", "use_bias": False}, "text", {}),
+    ]:
+        assert upgrade(encoder, feature_type, **version) == encoder
+
+
+@pytest.mark.parametrize(
+    "encoder_class,encoder,saved_filter_sizes",
+    [
+        (ParallelCNN, {"type": "parallel_cnn"}, [2, 3, 4, 5]),
+        (StackedCNN, {"type": "stacked_cnn"}, [7, 7, 3, 3, 3, 3]),
+        (StackedCNN, {"type": "stacked_cnn", "num_conv_layers": 2}, [7, 7, 3, 3, 3, 3]),
+        (StackedParallelCNN, {"type": "stacked_parallel_cnn", "num_stacked_layers": 2}, [2, 3, 4, 5] * 3),
+        (StackedCNNRNN, {"type": "cnnrnn"}, [5, 5]),
+        (StackedCNNRNN, {"type": "cnnrnn", "num_conv_layers": 2}, [7, 7, 3, 3, 3, 3]),
+    ],
+)
+def test_saved_cnn_encoders_without_bias_keep_their_convolutions(
+    encoder_class: type, encoder: dict, saved_filter_sizes: list[int]
+):
+    """The 0.18.14 upgrades together build the convolutions of the saved weights, which have a bias.
+
+    Before 0.18.14, the convolutions of these encoders ignored both the number of layers and `use_bias`.
+    """
+    saved_config = {
+        "input_features": [{"name": "x", "type": "text", "encoder": {**encoder, "use_bias": False}}],
+        "ludwig_version": "0.18.13",
+    }
+    upgraded = config_transformation_registry.update_config(saved_config, "0.18.13", "0.18.14")
+    parameters = {name: value for name, value in upgraded["input_features"][0]["encoder"].items() if name != "type"}
+    upgraded_encoder = encoder_class(vocab=list("abcd"), max_sequence_length=32, **parameters)
+
+    conv_layers = [layer for layer in upgraded_encoder.modules() if isinstance(layer, torch.nn.Conv1d)]
+    assert [layer.kernel_size for layer in conv_layers] == [(size,) for size in saved_filter_sizes]
+    assert all(layer.bias is not None for layer in conv_layers)
+    # The other layers keep having no bias (the encoder with a recurrent stack has no fully connected layers).
+    linear_layers = [layer for layer in upgraded_encoder.modules() if isinstance(layer, torch.nn.Linear)]
+    assert all(layer.bias is None for layer in linear_layers)
+    assert linear_layers or encoder_class is StackedCNNRNN
