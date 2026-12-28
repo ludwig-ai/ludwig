@@ -105,7 +105,7 @@ def FCLayersField(description: str | None = None, parameter_metadata: ParameterM
 
 INITIALIZER_SUFFIX = """
 Alternatively it is possible to specify a dictionary with a key `type` that identifies the type of initializer and
-other keys for its parameters, e.g. `{type: normal, mean: 0, stddev: 0}`. For a description of the parameters of each
+other keys for its parameters, e.g. `{type: normal, mean: 0, std: 0.01}`. For a description of the parameters of each
 initializer, see [torch.nn.init](https://pytorch.org/docs/stable/nn.init.html).
 """
 

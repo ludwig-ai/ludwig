@@ -33,6 +33,17 @@ def test_fc_layer(
     assert output_tensor.shape[1:] == fc_layer.output_shape
 
 
+def test_fc_layer_initializers():
+    fc_layer = FCLayer(
+        input_size=2, weights_initializer={"type": "constant", "val": 0.5}, bias_initializer={"type": "ones"}
+    )
+    linear = fc_layer.layers[0]
+    assert torch.all(linear.weight == 0.5)
+    assert torch.all(linear.bias == 1)
+
+    assert torch.all(FCLayer(input_size=2, weights_initializer="ones").layers[0].weight == 1)
+
+
 @pytest.mark.parametrize(
     "first_layer_input_size,layers,num_layers",
     [
