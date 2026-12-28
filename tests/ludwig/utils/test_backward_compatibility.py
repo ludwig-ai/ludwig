@@ -31,6 +31,7 @@ from ludwig.utils.backward_compatibility import (
     _keep_encoder_of_sequence_combiner,
     _remove_bin_edges_of_encoders,
     _remove_ignored_calibration_of_decoders,
+    _remove_number_of_layers_that_cnn_encoders_ignored,
     _remove_options_that_losses_ignored,
     _remove_packing_of_inference_only_trainer,
     _remove_parameters_that_encoders_ignored,
@@ -1042,3 +1043,33 @@ def test_renamed_bin_edges_are_removed():
         "input_features": [{"name": "x", "type": "number", "encoder": {"type": "ple"}}],
         "defaults": {"number": {"encoder": {"type": "bins"}}},
     }
+
+
+def test_number_of_layers_that_cnn_encoders_ignored_is_removed_from_saved_models():
+    def upgrade(feature_type="text", **version):
+        encoders = [
+            {"type": "stacked_cnn", "num_conv_layers": 2},
+            {"type": "stacked_parallel_cnn", "num_stacked_layers": 2},
+            {"type": "cnnrnn", "num_conv_layers": 2},
+        ]
+        config = {
+            "input_features": [{"name": str(i), "type": feature_type, "encoder": e} for i, e in enumerate(encoders)],
+            "defaults": {feature_type: {"encoder": dict(encoders[0])}},
+            "combiner": {"type": "sequence", "encoder": {"type": "parallel_cnn", "num_conv_layers": 2}},
+            **version,
+        }
+        config = _remove_number_of_layers_that_cnn_encoders_ignored(config)
+        sections = [*config["input_features"], config["defaults"][feature_type], config["combiner"]]
+        return [section["encoder"] for section in sections]
+
+    stacked, stacked_parallel, cnnrnn, default, combiner = upgrade(ludwig_version="0.18.13")
+    assert stacked == default == {"type": "stacked_cnn"}
+    assert stacked_parallel == {"type": "stacked_parallel_cnn"}
+    assert combiner == {"type": "parallel_cnn"}
+    assert "num_conv_layers" not in cnnrnn
+    assert len(cnnrnn["conv_layers"]) == 6
+
+    # The encoder of images used the number, and so do the others now.
+    assert upgrade("image", ludwig_version="0.18.13")[0] == {"type": "stacked_cnn", "num_conv_layers": 2}
+    for version in ({}, {"ludwig_version": "0.18.14"}):
+        assert upgrade(**version)[0] == {"type": "stacked_cnn", "num_conv_layers": 2}

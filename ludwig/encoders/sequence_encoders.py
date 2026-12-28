@@ -368,7 +368,7 @@ class ParallelCNN(SequenceEncoder):
             self.num_conv_layers = len(conv_layers)
         elif conv_layers is None and num_conv_layers is not None:
             # generate num_conv_layers with default parameters
-            self.conv_layers = None
+            self.conv_layers = [{} for _ in range(num_conv_layers)]
             self.num_conv_layers = num_conv_layers
         elif conv_layers is None and num_conv_layers is None:
             # use default layers with varying filter sizes
@@ -609,7 +609,7 @@ class StackedCNN(SequenceEncoder):
             self.num_conv_layers = len(conv_layers)
         elif conv_layers is None and num_conv_layers is not None:
             # generate num_conv_layers with default parameters
-            self.conv_layers = None
+            self.conv_layers = [{} for _ in range(num_conv_layers)]
             self.num_conv_layers = num_conv_layers
         elif conv_layers is None and num_conv_layers is None:
             # use default layers with varying filter sizes
@@ -878,8 +878,11 @@ class StackedParallelCNN(SequenceEncoder):
             self.stacked_layers = stacked_layers
             self.num_stacked_layers = len(stacked_layers)
         elif stacked_layers is None and num_stacked_layers is not None:
-            # generate num_conv_layers with default parameters
-            self.stacked_layers = None
+            # generate num_stacked_layers with the default filter sizes
+            self.stacked_layers = [
+                [{"filter_size": 2}, {"filter_size": 3}, {"filter_size": 4}, {"filter_size": 5}]
+                for _ in range(num_stacked_layers)
+            ]
             self.num_stacked_layers = num_stacked_layers
         elif stacked_layers is None and num_stacked_layers is None:
             # use default layers with varying filter sizes
@@ -1330,7 +1333,7 @@ class StackedCNNRNN(SequenceEncoder):
             self.num_conv_layers = len(conv_layers)
         elif conv_layers is None and num_conv_layers is not None:
             # generate num_conv_layers with default parameters
-            self.conv_layers = None
+            self.conv_layers = [{} for _ in range(num_conv_layers)]
             self.num_conv_layers = num_conv_layers
         elif conv_layers is None and num_conv_layers is None:
             # use default layers with varying filter sizes

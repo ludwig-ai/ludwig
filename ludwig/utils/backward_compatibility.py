@@ -1015,3 +1015,32 @@ def _remove_ignored_calibration_of_decoders(config: ModelConfigDict) -> ModelCon
         for feature in config.get(OUTPUT_FEATURES, []):
             (feature.get(DECODER) or {}).pop("calibration", None)
     return config
+
+
+@register_config_transformation("0.18.14")
+def _remove_number_of_layers_that_cnn_encoders_ignored(config: ModelConfigDict) -> ModelConfigDict:
+    """Keeps the layers of the CNN encoders of a saved model.
+
+    Earlier versions always created the default layers, instead of the number of layers in the config.
+    """
+    if not _is_saved_before(config, "0.18.14"):
+        return config
+    # The CNN encoder of images has the same name, but used the number.
+    features = [feature for feature in config.get(INPUT_FEATURES, []) if feature.get(TYPE) != IMAGE]
+    defaults = [
+        section for name, section in (config.get(DEFAULTS) or {}).items() if name != IMAGE and isinstance(section, dict)
+    ]
+    for section in [*features, config.get(COMBINER) or {}, *defaults]:
+        encoder = section.get(ENCODER) or {}
+        encoder.pop("num_stacked_layers", None)
+        if encoder.pop("num_conv_layers", None) and encoder.get(TYPE) == "cnnrnn":
+            # These are not the layers that this encoder has without a number of layers.
+            encoder["conv_layers"] = [
+                {"filter_size": 7, "pool_size": 3},
+                {"filter_size": 7, "pool_size": 3},
+                {"filter_size": 3, "pool_size": None},
+                {"filter_size": 3, "pool_size": None},
+                {"filter_size": 3, "pool_size": None},
+                {"filter_size": 3, "pool_size": 3},
+            ]
+    return config
