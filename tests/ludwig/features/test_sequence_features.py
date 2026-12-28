@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
@@ -7,13 +8,14 @@ try:
 except ImportError:
     torchtext = None
 
+from ludwig.api import LudwigModel
 from ludwig.constants import ENCODER_OUTPUT, LAST_HIDDEN, LOGITS, SEQUENCE, TEXT, TYPE
 from ludwig.features.sequence_feature import _SequencePreprocessing, SequenceInputFeature, SequenceOutputFeature
 from ludwig.features.text_feature import TextInputFeature, TextOutputFeature
 from ludwig.schema.features.sequence_feature import SequenceInputFeatureConfig, SequenceOutputFeatureConfig
 from ludwig.schema.features.text_feature import ECDTextInputFeatureConfig, ECDTextOutputFeatureConfig
 from ludwig.utils.torch_utils import get_torch_device
-from tests.integration_tests.utils import ENCODERS, sequence_feature
+from tests.integration_tests.utils import ENCODERS, LocalTestBackend, sequence_feature
 
 DEVICE = get_torch_device()
 BATCH_SIZE = 8
@@ -114,6 +116,25 @@ def test_sequence_output_feature(sequence_type: str):
     assert LAST_HIDDEN in text_output
     assert LOGITS in text_output
     assert text_output[LOGITS].size() == torch.Size([BATCH_SIZE, SEQ_SIZE, VOCAB_SIZE])
+
+
+@pytest.mark.parametrize("sequence_type", [SEQUENCE, TEXT])
+@pytest.mark.parametrize("ngram_size, ngrams", [(1, []), (2, ["a b", "b c"]), (3, ["a b", "b c", "a b c"])])
+def test_ngram_tokenizer(sequence_type: str, ngram_size: int, ngrams: list[str]):
+    """The vocabulary and the data have the n-grams up to `ngram_size`."""
+    preprocessing = {"tokenizer": "ngram", "ngram_size": ngram_size}
+    config = {
+        "input_features": [{"name": "x", "type": sequence_type, "preprocessing": preprocessing}],
+        "output_features": [{"name": "y", "type": "number"}],
+    }
+    df = pd.DataFrame({"x": ["a b c"] * 20, "y": np.arange(20.0)})
+    dataset = LudwigModel(config, backend=LocalTestBackend()).preprocess(df, skip_save_processed_input=True)
+
+    idx2str = dataset.training_set_metadata["x"]["idx2str"]
+    expected = ["<SOS>", "a", "b", "c", *ngrams, "<EOS>"]
+    assert set(idx2str) == {*expected, "<PAD>", "<UNK>"}
+    encoded = dataset.training_set.to_df().filter(like="x_").iloc[0, 0]
+    assert [idx2str[i] for i in encoded] == expected
 
 
 def test_sequence_preproc_module_bad_tokenizer():
