@@ -279,7 +279,7 @@ class SequenceFeatureMixin(FeaturePreprocessingMixin):
             unknown_symbol=preprocessing_parameters["unknown_symbol"],
             lowercase=preprocessing_parameters["lowercase"],
             tokenizer_vocab_file=preprocessing_parameters["vocab_file"],
-            ngram_size=preprocessing_parameters.get("ngram_size"),
+            ngram_size=preprocessing_parameters["ngram_size"],
             processor=backend.df_engine,
         )
         return sequence_data
