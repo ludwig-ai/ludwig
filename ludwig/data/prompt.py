@@ -182,7 +182,8 @@ def format_input_with_prompt(
 
     def generate_prompt(df: pd.DataFrame):
         if CONTEXT in template_fields:
-            df[CONTEXT] = retrieval_model.search(df, backend, k=k, return_data=True)
+            # Match the column used by index_column. Labels and other fields must not influence the neighbors.
+            df[CONTEXT] = retrieval_model.search(df[[input_col_name]], backend, k=k, return_data=True)
         if SAMPLE in template_fields:
             # During preprocessing, we're inserting quotes that change the token IDs completely if we
             # don't remove the " from the string. For parity with expected user output, we need to get rid of them.
