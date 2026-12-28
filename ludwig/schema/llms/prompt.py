@@ -54,7 +54,10 @@ class RetrievalConfig(schema_utils.LudwigBaseConfig):
 
     k: int = schema_utils.NonNegativeInteger(
         default=0,
-        description="The number of samples to retrieve.",
+        description=(
+            "The number of samples to retrieve, at most the number of rows of the training set. The samples of a row "
+            "of the training set don't include the row itself."
+        ),
         parameter_metadata=LLM_METADATA["prompt"]["retrieval"]["k"],
     )
 

@@ -44,7 +44,7 @@ class RetrievalModel(ABC):
     def search(
         self, df, backend: "Backend", k: int = 10, return_data: bool = False
     ) -> list[int] | list[dict[str, Any]]:
-        """Retrieve the top k results for the given query.
+        """Retrieve the top k results for the given query, or all the rows of the index if it has fewer than k.
 
         If `return_data` is True, returns the data associated with the indices. Otherwise, returns the indices.
         """
@@ -77,7 +77,7 @@ class RandomRetrieval(RetrievalModel):
     ) -> list[int] | list[dict[str, Any]]:
         results = []
         for _ in tqdm(range(len(df))):
-            indices = np.random.choice(self.index, k, replace=False)
+            indices = np.random.choice(self.index, min(k, len(self.index)), replace=False)
 
             if return_data:
                 result = self.index_data.iloc[indices].to_dict(orient="records")
@@ -154,6 +154,8 @@ class SemanticRetrieval(RetrievalModel):
         # TODO(geoffrey): figure out why self.index.search segfaults with larger batch sizes
         for query_vector in tqdm(query_vectors, total=query_vectors.shape[0]):
             indices = self.index.search(query_vector.reshape(1, -1), k)
+            # FAISS pads the results with -1 when the index has fewer than k rows, and iloc would read -1 as the last row.
+            indices = [index for index in indices if index >= 0]
             if return_data:
                 result = self.index_data.iloc[indices].to_dict(orient="records")
             else:

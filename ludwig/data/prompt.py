@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 CONTEXT = "__context__"
 SAMPLE = "__sample__"
 TASK = "__task__"
+# Hidden column that marks the rows of the training split, which are also in the retrieval index.
+IS_INDEXED_ROW = "__is_indexed_row__"
 
 DEFAULT_ZERO_SHOT_PROMPT_TEMPLATE = """SAMPLE INPUT: {__sample__}
 
@@ -126,6 +128,7 @@ def format_input_with_prompt(
     retrieval_model: RetrievalModel | None = None,
     k: int = -1,
     template: str | None = None,
+    split_col: Series | None = None,
 ) -> Series:
     """Returns a new Series with the input column data formatted with the prompt.
 
@@ -158,6 +161,9 @@ def format_input_with_prompt(
             prompt will be few-shot. If not provided, the prompt will be zero-shot.
         k (int): The number of samples to retrieve. Only required if `retrieval_model` is provided.
         template (Optional[str]): The template to use for the prompt. If not provided, the default will be used.
+        split_col (Optional[Series]): The split of each row, where 0 is the training set. The index has the rows of the
+            training set, so the context of a training row leaves the row itself out: otherwise its prompt would
+            contain its own label. If not provided, no row is left out.
 
     Returns:
         Series: A new Series with the input column data formatted with the prompt.
@@ -180,10 +186,25 @@ def format_input_with_prompt(
     except ValueError as e:
         raise ValueError(f"template invalid for {'few-shot' if is_few_shot else 'zero-shot'} prompt: {e}")
 
+    leaves_out_indexed_rows = split_col is not None and CONTEXT in template_fields
+    if leaves_out_indexed_rows:
+        dataset_df = dataset_df.assign(**{IS_INDEXED_ROW: split_col.astype(int) == 0})
+
     def generate_prompt(df: pd.DataFrame):
         if CONTEXT in template_fields:
             # Match the column used by index_column. Labels and other fields must not influence the neighbors.
-            df[CONTEXT] = retrieval_model.search(df[[input_col_name]], backend, k=k, return_data=True)
+            query = df[[input_col_name]]
+            if leaves_out_indexed_rows:
+                # One more example, so that a training row still has k of them after leaving itself out.
+                retrieved = retrieval_model.search(query, backend, k=k + 1, return_data=True)
+                df[CONTEXT] = [
+                    _leave_out_query_row(examples, query_row, k) if is_indexed_row else examples[:k]
+                    for examples, query_row, is_indexed_row in zip(
+                        retrieved, query.to_dict(orient="records"), df[IS_INDEXED_ROW]
+                    )
+                ]
+            else:
+                df[CONTEXT] = retrieval_model.search(query, backend, k=k, return_data=True)
         if SAMPLE in template_fields:
             # During preprocessing, we're inserting quotes that change the token IDs completely if we
             # don't remove the " from the string. For parity with expected user output, we need to get rid of them.
@@ -202,6 +223,22 @@ def format_input_with_prompt(
     result = backend.df_engine.map_partitions(dataset_df, generate_prompt, meta=(input_col_name, "object"))
     result = backend.df_engine.persist(result)  # persist to prevent re-computation
     return result
+
+
+def _leave_out_query_row(examples: list[dict[str, Any]], query_row: dict[str, Any], k: int) -> list[dict[str, Any]]:
+    """Returns the first k examples without the first one whose indexed columns are those of the query row.
+
+    Values are compared as strings because an index loaded from the cache reads its data back from CSV, which can
+    turn a string like "3" into the number 3.
+
+    Example:
+        >>> _leave_out_query_row([{"x": "a", "y": 1}, {"x": "b", "y": 0}], {"x": "a"}, k=1)
+        [{'x': 'b', 'y': 0}]
+    """
+    for position, example in enumerate(examples):
+        if all(column in example and str(example[column]) == str(value) for column, value in query_row.items()):
+            return (examples[:position] + examples[position + 1 :])[:k]
+    return examples[:k]
 
 
 def _validate_prompt_template(
