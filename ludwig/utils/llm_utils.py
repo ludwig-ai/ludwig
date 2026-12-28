@@ -447,6 +447,10 @@ def remove_left_padding(input_ids_sample: torch.Tensor, tokenizer: PreTrainedTok
         first_non_pad_idx = non_pad_idxs[0] if len(non_pad_idxs) != 0 else input_ids_sample.shape[0]
         input_ids_no_padding = input_ids_sample[first_non_pad_idx:]
 
+    # Without a BOS token, the prompt starts immediately after the padding.
+    if tokenizer.bos_token_id is None:
+        return input_ids_no_padding.unsqueeze(0)
+
     # Start from the first BOS token
     bos_idxs = torch.where(input_ids_no_padding == tokenizer.bos_token_id)[0]  # all BOS token locations
     if len(bos_idxs) != 0:
