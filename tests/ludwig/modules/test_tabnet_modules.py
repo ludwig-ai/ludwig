@@ -190,10 +190,14 @@ def test_adaptive_entmax_learns_alpha() -> None:
     optimizer.step()
     assert attentive_transformer.trainable_alpha.item() != 1.5
 
-    # The values that the optimizer sets stay in the range of the initial ones.
-    for value, expected_value in ((0.5, 1.01), (3.0, 2.0)):
-        with torch.no_grad():
-            attentive_transformer.trainable_alpha.fill_(value)
-        mask = attentive_transformer(inputs, prior_scales)
-        assert attentive_transformer.trainable_alpha.item() == pytest.approx(expected_value)
-        assert torch.allclose(mask.sum(dim=1), torch.ones(16))
+    # Values that the optimizer sets out of the range are used as the closest value in it, also in evaluation.
+    for training in (True, False):
+        attentive_transformer.train(training)
+        for value, value_in_range in ((0.5, 1.01), (3.0, 2.0)):
+            with torch.no_grad():
+                attentive_transformer.trainable_alpha.fill_(value)
+            mask = attentive_transformer(inputs, prior_scales)
+            with torch.no_grad():
+                attentive_transformer.trainable_alpha.fill_(value_in_range)
+            assert torch.allclose(mask, attentive_transformer(inputs, prior_scales))
+            assert torch.allclose(mask.sum(dim=1), torch.ones(16))
