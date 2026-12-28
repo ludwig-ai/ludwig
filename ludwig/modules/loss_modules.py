@@ -503,6 +503,9 @@ class DeepSVDDLoss(nn.Module, AnomalyScoreInputsMixin):
         R = dist_sq.kthvalue(max(num_inside, 1)).values
         return R + (1.0 / self.nu) * torch.mean(torch.clamp(dist_sq - R, min=0.0))
 
+    def get_weight(self, preds: Tensor, target: Tensor) -> Tensor:
+        return is_not_anomaly(target).sum()
+
 
 @register_loss(DeepSADLossConfig)
 class DeepSADLoss(nn.Module, AnomalyScoreInputsMixin):

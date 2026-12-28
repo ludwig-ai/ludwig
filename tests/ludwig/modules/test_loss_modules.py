@@ -635,6 +635,12 @@ _CLASS_WEIGHTS = [0.5, 1.0, 4.0]
             torch.randint(0, 3, (7, 2, 2), generator=torch.Generator().manual_seed(7)),
             id="lovasz",
         ),
+        pytest.param(
+            DeepSVDDLossConfig(nu=0.0),
+            torch.rand(7, generator=torch.Generator().manual_seed(8)),
+            torch.tensor([0.0, 1.0, 0.0, -1.0, 1.0, 1.0, 0.0]),
+            id="deep_svdd",
+        ),
     ],
 )
 def test_loss_of_a_dataset_does_not_depend_on_the_batch_size(config, preds, target):
