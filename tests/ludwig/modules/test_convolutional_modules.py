@@ -209,6 +209,26 @@ def test_conv1d_stack(layers: list | None, num_layers: int | None, dropout: floa
         )
 
 
+@pytest.mark.parametrize("dilation", [1, 2])
+@pytest.mark.parametrize("strides, padding", [(1, "same"), (1, "valid"), (2, "valid")])
+@pytest.mark.parametrize("kernel_size", [3, 4])
+def test_conv1d_layer_with_layer_norm(kernel_size: int, strides: int, padding: str, dilation: int) -> None:
+    conv1_layer = Conv1DLayer(
+        in_channels=HIDDEN_SIZE,
+        out_channels=NUM_FILTERS,
+        max_sequence_length=SEQ_SIZE,
+        kernel_size=kernel_size,
+        strides=strides,
+        padding=padding,
+        dilation=dilation,
+        norm="layer",
+        pool_size=None,
+    )
+    output_seq_size = expected_seq_size(SEQ_SIZE, padding, kernel_size, strides, dilation, None, "valid", 1)
+    out_tensor = conv1_layer(torch.randn([BATCH_SIZE, SEQ_SIZE, HIDDEN_SIZE]))
+    assert out_tensor.size() == (BATCH_SIZE, output_seq_size, NUM_FILTERS)
+
+
 @pytest.mark.parametrize(
     "layers",
     [

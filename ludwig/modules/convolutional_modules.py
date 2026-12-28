@@ -97,7 +97,10 @@ class Conv1DLayer(LudwigModule):
         if norm == "batch":
             self.layers.append(nn.BatchNorm1d(num_features=out_channels, **norm_params))
         elif norm == "layer":
-            self.layers.append(nn.LayerNorm(normalized_shape=[out_channels, self.max_sequence_length], **norm_params))
+            output_length = self.max_sequence_length
+            if self.padding != "same":
+                output_length = (output_length - dilation * (kernel_size - 1) - 1) // strides + 1
+            self.layers.append(nn.LayerNorm(normalized_shape=[out_channels, output_length], **norm_params))
 
         self.layers.append(get_activation(activation))
 
