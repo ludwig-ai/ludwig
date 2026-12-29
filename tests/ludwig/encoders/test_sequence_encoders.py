@@ -176,6 +176,8 @@ def test_transformer_ignores_padding(reduce_output: str, position_encoding: str)
         (StackedParallelCNN, {"num_stacked_layers": 2}),
         (StackedParallelCNN, {"num_stacked_layers": 2, "pool_size": 2}),
         (StackedCNNRNN, {"num_conv_layers": 2, "filter_size": 3, "pool_size": 2}),
+        (StackedCNN, {"num_conv_layers": 2, "filter_size": 3, "pool_size": 2, "norm": "layer"}),
+        (StackedCNN, {"num_conv_layers": 2, "filter_size": 3, "pool_size": 2, "norm": "batch"}),
     ],
 )
 def test_cnn_encoders_ignore_padding(encoder_type: type, parameters: dict, reduce_output: str | None):
@@ -198,26 +200,32 @@ def test_cnn_encoders_ignore_padding(encoder_type: type, parameters: dict, reduc
 
 
 @pytest.mark.parametrize("reduce_output", ["last", "sum", "mean", "max"])
-@pytest.mark.parametrize("encoder_type", [StackedCNN, StackedCNNRNN])
-def test_amount_of_padding_does_not_change_the_output_of_cnn_encoders(encoder_type: type, reduce_output: str):
+@pytest.mark.parametrize("norm", [None, "layer", "batch"])
+@pytest.mark.parametrize("encoder_type", [ParallelCNN, StackedCNN, StackedParallelCNN, StackedCNNRNN])
+def test_side_of_padding_does_not_change_the_output_of_cnn_encoders(
+    encoder_type: type, reduce_output: str, norm: str | None
+):
     torch.manual_seed(RANDOM_SEED)
+    num_layers = {"num_stacked_layers": 2} if encoder_type is StackedParallelCNN else {"num_conv_layers": 2}
     encoder = encoder_type(
         vocab=list("abcdef"),
         max_sequence_length=32,
         num_filters=8,
-        num_conv_layers=2,
         filter_size=3,
         pool_size=2,
+        norm=norm,
         reduce_output=reduce_output,
-    ).eval()
-    # The pooling makes the sequence 4 times shorter, so padding on the left must have a multiple of that length.
-    tokens = torch.tensor([[1, 3, 4, 5, 3, 1, 4, 5]])
-    padding = torch.full((1, 16), 2)
+        **num_layers,
+    )
+    # In training mode, the batch normalization uses the statistics of the batch.
+    encoder.train(norm == "batch")
+    tokens = torch.tensor([[1, 3, 4, 5, 3, 1, 4]])
+    padding = torch.full((1, 25), 2)
     outputs = []
     for padded_tokens in (
-        torch.cat([tokens, padding[:, :8]], dim=1),
         torch.cat([tokens, padding], dim=1),
-        torch.cat([padding[:, :8], tokens, padding[:, :8]], dim=1),
+        torch.cat([padding, tokens], dim=1),
+        torch.cat([padding[:, :3], tokens, padding[:, 3:]], dim=1),
     ):
         outputs.append(encoder(padded_tokens, mask=padded_tokens != 2)[ENCODER_OUTPUT])
     torch.testing.assert_close(outputs[1], outputs[0], atol=1e-5, rtol=1e-5)

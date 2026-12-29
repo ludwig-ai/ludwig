@@ -46,6 +46,43 @@ from ludwig.utils.torch_utils import unmask_empty_sequences
 logger = logging.getLogger(__name__)
 
 
+def _shift_sequences(sequence: torch.Tensor, shift: torch.Tensor) -> torch.Tensor:
+    """Moves the elements of each ``[batch, sequence, ...]`` to the left by its shift, and those at the start to the end."""
+    length = sequence.shape[1]
+    index = (torch.arange(length, device=sequence.device) + shift.unsqueeze(1)) % length
+    return sequence[torch.arange(len(sequence), device=sequence.device).unsqueeze(1), index]
+
+
+def _apply_convolutions(
+    stack: Conv1DStack | ParallelConv1D | ParallelConv1DStack, hidden: torch.Tensor, mask: torch.Tensor | None
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Applies convolutions to sequences whose padding, on either side, does not change the result.
+
+    Strides and pooling start at the first element that is not padding. With padding on the left, they would otherwise
+    group the elements in another way.
+
+    Args:
+        stack: The convolutions.
+        hidden: [batch, sequence, channels]
+        mask: [batch, sequence], False for the padding.
+
+    Returns:
+        The output [batch, output sequence, output channels] with the padding on the same side, and its mask. The mask
+        is None without one for the input.
+    """
+    if mask is None:
+        return stack(hidden), None
+    mask = unmask_empty_sequences(mask)
+    num_left_padding = mask.int().argmax(dim=1)
+    hidden, mask = _shift_sequences(hidden, num_left_padding), _shift_sequences(mask, num_left_padding)
+    output, output_mask = stack(hidden, mask=mask), stack.get_output_mask(mask)
+
+    output_length = output.shape[1]
+    num_elements = (output_mask * torch.arange(1, output_length + 1, device=mask.device)).amax(dim=1)
+    shift = torch.minimum(num_left_padding * output_length // mask.shape[1], output_length - num_elements)
+    return _shift_sequences(output, -shift), _shift_sequences(output_mask, -shift)
+
+
 class SequenceEncoder(Encoder):
     """Base class for all sequence encoders in Ludwig.
 
@@ -469,13 +506,9 @@ class ParallelCNN(SequenceEncoder):
 
         # shape=(?, sequence_length, embedding_size)
         hidden = embedded_sequence
-        if mask is not None:
-            mask = unmask_empty_sequences(mask)
 
         # ================ Conv Layers ================
-        hidden = self.parallel_conv1d(hidden, mask=mask)
-        if mask is not None:
-            mask = self.parallel_conv1d.get_output_mask(mask)
+        hidden, mask = _apply_convolutions(self.parallel_conv1d, hidden, mask)
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
@@ -759,13 +792,9 @@ class StackedCNN(SequenceEncoder):
 
         # shape=(?, sequence_length, embedding_size)
         hidden = embedded_sequence
-        if mask is not None:
-            mask = unmask_empty_sequences(mask)
 
         # ================ Conv Layers ================
-        hidden = self.conv1d_stack(hidden, mask=mask)
-        if mask is not None:
-            mask = self.conv1d_stack.get_output_mask(mask)
+        hidden, mask = _apply_convolutions(self.conv1d_stack, hidden, mask)
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
@@ -1009,13 +1038,9 @@ class StackedParallelCNN(SequenceEncoder):
 
         # shape=(?, sequence_length, embedding_size)
         hidden = embedded_sequence
-        if mask is not None:
-            mask = unmask_empty_sequences(mask)
 
         # ================ Conv Layers ================
-        hidden = self.parallel_conv1d_stack(hidden, mask=mask)
-        if mask is not None:
-            mask = self.parallel_conv1d_stack.get_output_mask(mask)
+        hidden, mask = _apply_convolutions(self.parallel_conv1d_stack, hidden, mask)
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
@@ -1476,13 +1501,9 @@ class StackedCNNRNN(SequenceEncoder):
 
         # shape=(?, sequence_length, embedding_size)
         hidden = embedded_sequence
-        if mask is not None:
-            mask = unmask_empty_sequences(mask)
 
         # ================ Conv Layers ================
-        hidden = self.conv1d_stack(hidden, mask=mask)
-        if mask is not None:
-            mask = self.conv1d_stack.get_output_mask(mask)
+        hidden, mask = _apply_convolutions(self.conv1d_stack, hidden, mask)
 
         # ================ Recurrent Layers ================
         hidden, final_state = self.recurrent_stack(hidden, mask=mask)

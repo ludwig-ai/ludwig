@@ -578,3 +578,22 @@ def test_output_mask_of_conv1d_layer_has_the_length_of_the_output(
         assert output_mask.any() and not output_mask.all()
         assert torch.count_nonzero(output[~output_mask]) == 0
         assert layer.get_output_mask(torch.ones(1, length, dtype=torch.bool)).all()
+
+
+@pytest.mark.parametrize("norm", ["batch", "layer"])
+def test_normalization_of_conv1d_layer_without_padding_is_that_of_torch(norm: str):
+    torch.manual_seed(0)
+    layer = Conv1DLayer(in_channels=2, out_channels=4, max_sequence_length=8, norm=norm, pool_size=None)
+    inputs = torch.randn(3, 8, 2)
+    torch.testing.assert_close(layer(inputs, mask=torch.ones(3, 8, dtype=torch.bool)), layer(inputs))
+
+
+def test_batch_norm_statistics_ignore_padding():
+    layer = Conv1DLayer(
+        in_channels=1, out_channels=1, kernel_size=1, norm="batch", norm_params={"momentum": 1.0}, pool_size=None
+    )
+    with torch.no_grad():
+        layer.layers[0].weight.fill_(1)
+    inputs = torch.tensor([[[1.0], [3.0], [50.0]], [[5.0], [70.0], [90.0]]])
+    layer(inputs, mask=torch.tensor([[True, True, False], [True, False, False]]))
+    assert layer.layers[1].running_mean.item() == pytest.approx(3.0)
