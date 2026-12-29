@@ -251,6 +251,17 @@ class TestGRPOLoss:
         loss.backward()
         assert torch.equal(logits.grad, torch.zeros_like(logits))
 
+    @pytest.mark.parametrize("reward,group_size", [(0.9, 3), (0.3, 6), (0.1, 7), (3.3, 7)])
+    def test_equal_rewards_give_no_gradient(self, reward, group_size):
+        # The mean of these rewards is not exactly the reward in float32.
+        logits = torch.zeros(group_size, 2, 2, requires_grad=True)
+        labels = torch.zeros(group_size, 2, dtype=torch.long)
+        loss, _ = grpo_loss(logits, labels, torch.full((group_size,), reward))
+
+        assert loss.item() == 0
+        loss.backward()
+        assert torch.equal(logits.grad, torch.zeros_like(logits))
+
     @pytest.mark.parametrize("gap", [-1e-4, 1e-4])
     def test_kl_penalty_near_matching_policies(self, gap):
         logits = torch.zeros(2, 2, 2)

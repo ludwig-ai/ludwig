@@ -32,6 +32,17 @@ class TestComputeTokenLogProbs:
         assert result.item() == pytest.approx(math.log(0.5))
         torch.testing.assert_close(logits.grad, torch.tensor([[[0.0, 0.0], [-0.5, 0.5], [0.0, 0.0]]]))
 
+    @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+    def test_sum_of_half_precision_log_probs_is_not_rounded(self, dtype):
+        torch.manual_seed(0)
+        logits = 3 * torch.randn(8, 201, 50)
+        labels = torch.randint(0, 50, (8, 201))
+        token_log_probs = torch.log_softmax(logits.to(dtype)[:, :-1], dim=-1).gather(-1, labels[:, 1:, None])
+
+        result = compute_token_log_probs(logits.to(dtype), labels)
+
+        torch.testing.assert_close(result, token_log_probs.double().sum(dim=(1, 2)).float())
+
     def test_all_ignored_gives_zero(self):
         logits = torch.randn(1, 5, 100)
         labels = torch.full((1, 5), -100)

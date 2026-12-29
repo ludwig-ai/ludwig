@@ -22,7 +22,7 @@ def compute_token_log_probs(logits: torch.Tensor, labels: torch.Tensor) -> torch
         labels: [batch, seq_len] with -100 for tokens to ignore
 
     Returns:
-        Per-example sum of log probabilities (only for non-ignored tokens).
+        Per-example sum of log probabilities (only for non-ignored tokens), in float32 for half precision logits.
         Shape: [batch]
 
     Example:
@@ -38,6 +38,9 @@ def compute_token_log_probs(logits: torch.Tensor, labels: torch.Tensor) -> torch
     shift_logits = logits[:, :-1, :].masked_fill(ignored.unsqueeze(-1), 0.0)
     log_probs = F.log_softmax(shift_logits, dim=-1)
     per_token_log_probs = log_probs.gather(dim=-1, index=shift_labels.clamp(min=0).unsqueeze(-1)).squeeze(-1)
+    # A sum over many tokens is off by several nats in half precision. The logits keep their dtype to save memory.
+    if per_token_log_probs.dtype in (torch.float16, torch.bfloat16):
+        per_token_log_probs = per_token_log_probs.float()
 
     return per_token_log_probs.masked_fill(ignored, 0.0).sum(dim=-1)
 
