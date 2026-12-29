@@ -157,26 +157,46 @@ def test_padding_does_not_change_the_encoding():
     assert not torch.allclose(shorter, expected, atol=1e-3)
 
 
-@pytest.mark.parametrize(
-    "encoder,length_parameter",
-    [
-        ("passthrough", "max_sequence_length"),
-        ("dense", "input_size"),
-        ("patchtst", "max_sequence_length"),
-        ("nbeats", "max_sequence_length"),
-    ],
-)
-def test_encoders_without_a_mask_get_the_padding_value(encoder, length_parameter):
+def _create_fixed_length_feature(encoder: dict, padding_value: float) -> TimeseriesInputFeature:
     config = {
         "name": "timeseries",
         "type": "timeseries",
-        "preprocessing": {"padding_value": 2.0},
-        "encoder": {"type": encoder, length_parameter: 32},
+        "preprocessing": {"padding_value": padding_value},
+        "encoder": encoder,
     }
     config, _ = load_config_with_kwargs(TimeseriesInputFeatureConfig, config)
-    feature = TimeseriesInputFeature(config).eval()
+    torch.manual_seed(0)
+    return TimeseriesInputFeature(config).eval()
+
+
+def test_passthrough_encoder_returns_the_padding_value():
+    feature = _create_fixed_length_feature({"type": "passthrough", "max_sequence_length": 3}, padding_value=2.0)
+    assert feature(torch.tensor([[1.0, 0.0, float("nan")]]))[ENCODER_OUTPUT].tolist() == [[1.0, 0.0, 2.0]]
+
+
+@pytest.mark.parametrize("padding", ["right", "left"])
+@pytest.mark.parametrize(
+    "encoder",
+    [
+        {"type": "dense", "input_size": 32},
+        {"type": "nbeats", "max_sequence_length": 32},
+        {"type": "patchtst", "max_sequence_length": 32, "patch_size": 4, "patch_stride": 4, "reduce_output": "mean"},
+        {"type": "patchtst", "max_sequence_length": 32, "patch_size": 4, "patch_stride": 4, "reduce_output": "last"},
+        {"type": "patchtst", "max_sequence_length": 32, "patch_size": 4, "patch_stride": 4, "reduce_output": "first"},
+    ],
+)
+def test_encoders_with_a_fixed_length_ignore_padding(encoder: dict, padding: str):
+    is_padding = torch.arange(32) >= 18
+    if padding == "left":
+        is_padding = is_padding.flip(0)
     inputs = torch.randn(2, 32)
-    inputs[:, 20:] = 2.0
-    marked_inputs = inputs.clone()
-    marked_inputs[:, 20:] = float("nan")
-    torch.testing.assert_close(feature(marked_inputs)[ENCODER_OUTPUT], feature(inputs)[ENCODER_OUTPUT])
+    padded = inputs.masked_fill(is_padding, float("nan"))
+
+    output = _create_fixed_length_feature(encoder, padding_value=0.0)(padded)[ENCODER_OUTPUT]
+    other_padding_value = _create_fixed_length_feature(encoder, padding_value=9.0)(padded)[ENCODER_OUTPUT]
+    without_padding = _create_fixed_length_feature(encoder, padding_value=0.0)(inputs)[ENCODER_OUTPUT]
+    only_padding = _create_fixed_length_feature(encoder, padding_value=0.0)(torch.full((1, 32), float("nan")))
+
+    torch.testing.assert_close(output, other_padding_value)
+    assert not torch.allclose(output, without_padding, atol=1e-3)
+    assert only_padding[ENCODER_OUTPUT].isfinite().all()

@@ -103,8 +103,11 @@ class DenseEncoder(Encoder):
         """Forward pass through the encoder.
 
         Args:
-            inputs: The inputs fed into the encoder. Shape: [batch x 1].
+            inputs: The inputs fed into the encoder. Shape: [batch x input size].
+            mask: False for the padding, which does not contribute to the output. Shape: [batch x input size].
         """
+        if mask is not None:
+            inputs = inputs.masked_fill(~mask.bool(), 0)
         return {ENCODER_OUTPUT: self.fc_stack(inputs)}
 
     @staticmethod
