@@ -36,7 +36,10 @@ from ludwig.utils.torch_utils import initializer_registry
 
 
 def _unmask_empty_sequences(mask: torch.Tensor | None) -> torch.Tensor | None:
-    """Keeps all elements of sequences that only have padding, because attention to nothing is not a number."""
+    """Keeps all elements of sequences that only have padding, because attention to nothing is not a number.
+
+    Returns a boolean mask whatever the type of ``mask``, so that it can be inverted with ``~``.
+    """
     if mask is None:
         return None
     mask = mask.bool()
@@ -77,6 +80,9 @@ class _Mamba2Block(nn.Module):
     Multi-head SSD approximation: split ``d_model`` into ``num_heads`` channels, give
     each head a learnable scalar decay, mix along the sequence with a depthwise 1D
     convolution, then gate + project back.
+
+    The optional ``padding_mask`` is ``(batch, seq_len)`` and True for the elements to
+    ignore, as in PyTorch's ``src_key_padding_mask``. They do not affect the other elements.
     """
 
     def __init__(
