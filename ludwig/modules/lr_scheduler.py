@@ -70,10 +70,6 @@ class LRScheduler:
         self.config = config
         self.optimizer = optimizer
 
-        # Scheduler updated each training step
-        self.step_info = StepInfo(steps_per_checkpoint, total_steps, self.config)
-        self._train_scheduler = get_schedule_with_warmup_and_decay(self.config, self.optimizer, self.step_info)
-
         # Scheduler updated each eval step
         self._eval_scheduler = None
         if self.config.reduce_on_plateau > 0:
@@ -85,6 +81,26 @@ class LRScheduler:
                 factor=self.config.reduce_on_plateau_rate,
                 patience=self.config.reduce_on_plateau_patience,
             )
+
+        # Scheduler updated each training step
+        self.set_steps(steps_per_checkpoint, total_steps)
+
+    def set_steps(self, steps_per_checkpoint: int, total_steps: int, completed_steps: int = 0):
+        """Fits the schedule to the number of steps of the training run, which is known only when the run starts.
+
+        This changes the scheduler in place because checkpoints save its state.
+
+        Args:
+            steps_per_checkpoint: The number of training steps between evaluations.
+            total_steps: The number of training steps of the whole run.
+            completed_steps: The number of training steps done before the run was resumed.
+        """
+        self.step_info = StepInfo(steps_per_checkpoint, total_steps, self.config)
+        self._train_scheduler = get_schedule_with_warmup_and_decay(self.config, self.optimizer, self.step_info)
+
+        # Repeat the steps instead of loading them, as a run can be resumed with a different number of total steps.
+        for _ in range(min(completed_steps, total_steps)):
+            self.step()
 
     def step(self):
         """Called every step of training."""
@@ -138,7 +154,9 @@ class LRScheduler:
         }
 
     def load_state_dict(self, d: dict[str, Any]):
-        self._train_scheduler.load_state_dict(d["train_scheduler_state"])
+        # Before the number of steps is known, the schedule can differ from the saved one. `set_steps` continues it.
+        if self.step_info.num_training_steps > 0:
+            self._train_scheduler.load_state_dict(d["train_scheduler_state"])
         if self._eval_scheduler is not None:
             self._eval_scheduler.load_state_dict(d["eval_scheduler_state"])
 

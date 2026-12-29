@@ -11,6 +11,7 @@ import torch
 from ludwig import globals as global_vars
 from ludwig.api import LudwigModel
 from ludwig.backend import LOCAL_BACKEND
+from ludwig.callbacks import Callback
 from ludwig.constants import (
     BATCH_SIZE,
     CATEGORY,
@@ -191,6 +192,64 @@ def test_resume_training(optimizer, tmp_path):
     print("y_pred1", y_pred1)
     print("y_pred2", y_pred2)
     assert np.all(np.isclose(y_pred1, y_pred2))
+
+
+class LearningRateCallback(Callback):
+    """Records the learning rate of every step, and optionally interrupts the training."""
+
+    def __init__(self, interrupt_at_epoch: int | None = None):
+        self.interrupt_at_epoch = interrupt_at_epoch
+        self.learning_rates = {}
+
+    def on_epoch_start(self, trainer, progress_tracker, save_path):
+        if progress_tracker.epoch == self.interrupt_at_epoch:
+            raise InterruptedError
+
+    def on_batch_end(self, trainer, progress_tracker, save_path, sync_step: bool = True):
+        self.learning_rates[progress_tracker.steps] = progress_tracker.learning_rate
+
+
+@pytest.mark.parametrize("decay", ["linear", "one_cycle"])
+def test_resume_training_continues_learning_rate_schedule(decay, tmp_path):
+    input_features, output_features = synthetic_test_data.get_feature_configs()
+    config = {
+        "input_features": input_features,
+        "output_features": output_features,
+        "combiner": {"type": "concat"},
+        TRAINER: {
+            "epochs": 4,
+            "batch_size": 16,
+            "learning_rate": 0.01,
+            "learning_rate_scheduler": {"decay": decay, "warmup_fraction": 0.2},
+        },
+    }
+    generated_data = synthetic_test_data.get_generated_data()
+
+    def train(output_directory, callback, **kwargs):
+        LudwigModel(config, callbacks=[callback]).train(
+            training_set=generated_data.train_df,
+            validation_set=generated_data.validation_df,
+            test_set=generated_data.test_df,
+            output_directory=str(output_directory),
+            **kwargs,
+        )
+
+    uninterrupted = LearningRateCallback()
+    train(tmp_path / "uninterrupted", uninterrupted)
+
+    interrupted = LearningRateCallback(interrupt_at_epoch=2)
+    with pytest.raises(InterruptedError):
+        train(tmp_path / "interrupted", interrupted)
+    resumed = LearningRateCallback()
+    train(
+        tmp_path / "interrupted",
+        resumed,
+        model_resume_path=str(tmp_path / "interrupted" / "api_experiment_run"),
+    )
+
+    assert min(resumed.learning_rates) == max(interrupted.learning_rates) + 1
+    assert max(uninterrupted.learning_rates.values()) == pytest.approx(0.01, rel=0.05)
+    assert interrupted.learning_rates | resumed.learning_rates == pytest.approx(uninterrupted.learning_rates)
 
 
 @pytest.mark.parametrize("optimizer", ["sgd", "adam"])
