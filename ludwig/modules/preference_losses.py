@@ -203,6 +203,12 @@ def grpo_loss(
         (loss, mean_advantage)
     """
     policy_lp = compute_token_log_probs(policy_logits, labels)
+    # exp(20) exceeds the float16 range and the normalization epsilon rounds to zero.
+    # Promote just the per-completion values, keeping the full logits in their original dtype.
+    if policy_lp.dtype in (torch.float16, torch.bfloat16):
+        policy_lp = policy_lp.float()
+    if rewards.dtype in (torch.float16, torch.bfloat16):
+        rewards = rewards.float()
 
     # Group-relative advantage normalization (avoid NaN std on singleton groups)
     if rewards.numel() > 1:
@@ -228,7 +234,8 @@ def grpo_loss(
         # whenever the policy is far above the reference, and policy_lp is a sum over tokens, so gaps of
         # tens of nats are common. Past the upper bound the penalty saturates and stops pulling.
         log_ratio = (reference_log_probs.detach() - policy_lp).clamp(max=20.0)
-        kl_penalty = (torch.exp(log_ratio) - log_ratio - 1.0).mean()
+        # Subtract 1 inside expm1 to retain the small penalty when the policies nearly match.
+        kl_penalty = (torch.expm1(log_ratio) - log_ratio).mean()
 
     loss = policy_loss + beta * kl_penalty
 

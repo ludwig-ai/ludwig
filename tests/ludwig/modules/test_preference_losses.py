@@ -227,3 +227,38 @@ class TestGRPOLoss:
 
         updated_lp = compute_token_log_probs(logits.detach() - 0.01 * logits.grad, labels)
         assert (updated_lp < base_lp).all()
+
+    @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+    def test_kl_penalty_for_low_precision_sequences(self, dtype):
+        # The sequence log probs are both negative, but exp(12) overflows float16.
+        logits = torch.zeros(2, 22, 2, dtype=dtype, requires_grad=True)
+        labels = torch.zeros(2, 22, dtype=torch.long)
+        reference = compute_token_log_probs(logits.detach(), labels) + 12
+
+        loss, _ = grpo_loss(logits, labels, torch.ones(2), reference_log_probs=reference)
+
+        assert loss.item() == pytest.approx(0.04 * (math.expm1(12) - 12))
+        loss.backward()
+        assert torch.isfinite(logits.grad).all()
+        assert logits.grad[0, 0, 0] < 0
+
+    def test_equal_half_precision_rewards_give_zero_advantage(self):
+        logits = torch.zeros(2, 2, 2, requires_grad=True)
+        labels = torch.zeros(2, 2, dtype=torch.long)
+        loss, advantage = grpo_loss(logits, labels, torch.ones(2, dtype=torch.float16))
+
+        assert loss.item() == advantage.item() == 0
+        loss.backward()
+        assert torch.equal(logits.grad, torch.zeros_like(logits))
+
+    @pytest.mark.parametrize("gap", [-1e-4, 1e-4])
+    def test_kl_penalty_near_matching_policies(self, gap):
+        logits = torch.zeros(2, 2, 2)
+        labels = torch.zeros(2, 2, dtype=torch.long)
+        policy = compute_token_log_probs(logits, labels)
+        reference = policy + gap
+
+        loss, _ = grpo_loss(logits, labels, torch.ones(2), reference_log_probs=reference, beta=1.0)
+
+        delta = (reference - policy)[0].item()
+        assert loss.item() == pytest.approx(math.expm1(delta) - delta, rel=2e-3, abs=0)
