@@ -45,15 +45,18 @@ class ReduceLROnPLateauCappedDecreases(ReduceLROnPlateau):
     def _reduce_lr(self, epoch=None):
         """Overrides the base ReduceLROnPlateau implementation."""
         self._num_reduce_lr += 1
-        self.apply_lr()
+        # The previous reductions were already applied after the last training step.
+        self._scale_lr(self.factor)
 
     def apply_lr(self):
-        if self._num_reduce_lr == 0:
-            return
+        """Applies all reductions to the learning rate that the train scheduler has just set."""
+        if self._num_reduce_lr > 0:
+            self._scale_lr(math.pow(self.factor, self._num_reduce_lr))
 
+    def _scale_lr(self, scale: float):
         for i, param_group in enumerate(self.optimizer.param_groups):
             old_lr = float(param_group["lr"])
-            new_lr = max(old_lr * math.pow(self.factor, self._num_reduce_lr), self.min_lrs[i])
+            new_lr = max(old_lr * scale, self.min_lrs[i])
             if old_lr - new_lr > self.eps:
                 param_group["lr"] = new_lr
                 logger.info(f"From ReduceLROnPLateauCappedDecreases, reducing learning rate to {new_lr}")
@@ -100,15 +103,21 @@ class LRScheduler:
 
         # Repeat the steps instead of loading them, as a run can be resumed with a different number of total steps.
         for _ in range(min(completed_steps, total_steps)):
-            self.step()
+            self._step_train_scheduler()
+        # Every step sets the learning rate anew, so the reductions only matter after the last one.
+        if completed_steps > 0 and self._eval_scheduler is not None:
+            self._eval_scheduler.apply_lr()
 
-    def step(self):
-        """Called every step of training."""
+    def _step_train_scheduler(self):
         with warnings.catch_warnings():
             # The schedule counts training steps, which include the batches that only accumulate gradients, so with
             # gradient accumulation it moves before the first optimizer step, as intended.
             warnings.filterwarnings("ignore", message=r"Detected call of `lr_scheduler.step\(\)` before")
             self._train_scheduler.step()
+
+    def step(self):
+        """Called every step of training."""
+        self._step_train_scheduler()
 
         if self._eval_scheduler is not None:
             # We apply this scheduler every eval step, not train step, so we don't want to call step() here.
