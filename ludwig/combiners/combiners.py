@@ -47,8 +47,7 @@ from ludwig.schema.combiners.tabnet import TabNetCombinerConfig
 from ludwig.schema.combiners.transformer import TransformerCombinerConfig
 from ludwig.utils.misc_utils import get_from_registry
 from ludwig.utils.registry import Registry
-from ludwig.utils.torch_utils import LudwigModule, sequence_length_3D
-from ludwig.utils.torch_utils import sequence_mask as torch_sequence_mask
+from ludwig.utils.torch_utils import LudwigModule, nonzero_sequence_mask
 
 logger = logging.getLogger(__name__)
 
@@ -278,7 +277,6 @@ class SequenceConcatCombiner(Combiner):
         representations = [representation]
 
         sequence_max_length = representation.shape[1]
-        sequence_length = sequence_length_3D(representation)
 
         # ================ Concat ================
         for if_name, if_outputs in inputs.items():
@@ -334,7 +332,7 @@ class SequenceConcatCombiner(Combiner):
         logger.debug(f"  concat_hidden: {hidden}")
 
         # ================ Mask ================
-        sequence_mask = torch_sequence_mask(sequence_length, sequence_max_length)
+        sequence_mask = nonzero_sequence_mask(representation)
         hidden = torch.multiply(hidden, torch.unsqueeze(sequence_mask, -1).type(torch.float32))
 
         # ================ Reduce ================

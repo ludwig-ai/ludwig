@@ -115,14 +115,15 @@ class SequencePassthroughEncoder(SequenceEncoder):
             input_sequence: The input sequence fed into the encoder.
                 Shape: [batch x sequence length], type torch.int32 or
                 [batch x sequence length x encoding size], type torch.float32.
-            mask: Sequence mask (not yet implemented). Shape: [batch x sequence length].
+            mask: Input mask, False for the padding.
+                Shape: [batch x sequence length].
         """
         input_sequence = input_sequence.type(torch.float32)
         if self._returns_vector:
             return {ENCODER_OUTPUT: input_sequence}
         while len(input_sequence.shape) < 3:
             input_sequence = input_sequence.unsqueeze(-1)
-        hidden = self.reduce_sequence(input_sequence)
+        hidden = self.reduce_sequence(input_sequence, mask=mask)
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -239,10 +240,11 @@ class SequenceEmbedEncoder(SequenceEncoder):
         Args:
             inputs: The input sequence fed into the encoder.
                 Shape: [batch x sequence length], type torch.int32.
-            mask: Input mask (unused, not yet implemented in EmbedSequence).
+            mask: Input mask, False for the padding.
+                Shape: [batch x sequence length].
         """
         embedded_sequence = self.embed_sequence(inputs, mask=mask)
-        hidden = self.reduce_sequence(embedded_sequence)
+        hidden = self.reduce_sequence(embedded_sequence, mask=mask)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -453,7 +455,8 @@ class ParallelCNN(SequenceEncoder):
         Args:
             inputs: The input sequence fed into the encoder.
                 Shape: [batch x sequence length], type torch.int32.
-            mask: Input mask (unused, not yet implemented).
+            mask: Input mask, False for the padding.
+                Shape: [batch x sequence length].
         """
         # ================ Embeddings ================
         if self.should_embed:
@@ -466,13 +469,19 @@ class ParallelCNN(SequenceEncoder):
 
         # shape=(?, sequence_length, embedding_size)
         hidden = embedded_sequence
+        if mask is not None:
+            # Padding must act like the zeros that the convolutions add at both ends.
+            mask = unmask_empty_sequences(mask)
+            hidden = hidden.masked_fill(~mask.unsqueeze(-1), 0)
 
         # ================ Conv Layers ================
         hidden = self.parallel_conv1d(hidden, mask=mask)
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
-            hidden = self.reduce_sequence(hidden)
+            # The mask does not fit the output of convolutions with strides, pooling or "valid" padding.
+            has_same_length = mask is not None and hidden.shape[1] == mask.shape[1]
+            hidden = self.reduce_sequence(hidden, mask=mask if has_same_length else None)
 
             # ================ FC Layers ================
             hidden = self.fc_stack(hidden, mask=mask)
@@ -1193,7 +1202,8 @@ class StackedRNN(SequenceEncoder):
         Args:
             inputs: The input sequence fed into the encoder.
                 Shape: [batch x sequence length], type torch.int32.
-            mask: Input mask (unused, not yet implemented).
+            mask: Input mask, False for the padding.
+                Shape: [batch x sequence length].
         """
         # ================ Embeddings ================
         if self.should_embed:
@@ -1211,7 +1221,7 @@ class StackedRNN(SequenceEncoder):
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=mask)
 
             # ================ FC Layers ================
             hidden = self.fc_stack(hidden, mask=mask)
@@ -1672,7 +1682,8 @@ class StackedTransformer(SequenceEncoder):
         Args:
             inputs: The input sequence fed into the encoder.
                 Shape: [batch x sequence length], type torch.int32.
-            mask: Input mask (unused, not yet implemented).
+            mask: Input mask, False for the padding.
+                Shape: [batch x sequence length].
         """
         # ================ Embeddings ================
         if self.should_embed:
@@ -1694,7 +1705,7 @@ class StackedTransformer(SequenceEncoder):
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=mask)
 
             # ================ FC Layers ================
             hidden = self.fc_stack(hidden, mask=mask)

@@ -117,6 +117,23 @@ def sequence_length_3D(sequence: torch.Tensor) -> torch.Tensor:
 
 
 @DeveloperAPI
+def nonzero_sequence_mask(sequence: torch.Tensor) -> torch.Tensor:
+    """Returns which elements of the sequences are not padding, which is zero and can be on either side.
+
+    Args:
+        sequence: A 3D tensor of shape [batch size x max sequence length x hidden size].
+
+    Returns:
+        A boolean tensor of shape [batch size x max sequence length].
+
+    Example:
+        >>> nonzero_sequence_mask(torch.tensor([[[0.0, 0.0], [0.0, 1.0]]]))
+        tensor([[False,  True]])
+    """
+    return (sequence != 0).any(dim=-1)
+
+
+@DeveloperAPI
 def sequence_mask(lengths: torch.Tensor, maxlen: int | None = None, dtype: torch.dtype = torch.bool):
     """Returns a mask of shape (batch_size x maxlen), where mask[i] is True for each element up to lengths[i],
     otherwise False i.e. if maxlen=5 and lengths[i] = 3, mask[i] = [True, True True, False False].
