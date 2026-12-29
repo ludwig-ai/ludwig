@@ -19,14 +19,9 @@ from torch import nn
 
 from ludwig.modules.attention_modules import FeedForwardAttentionReducer
 from ludwig.utils.misc_utils import get_from_registry
-from ludwig.utils.torch_utils import LudwigModule, sequence_length_3D, unmask_empty_sequences
+from ludwig.utils.torch_utils import fill_padding, LudwigModule, sequence_length_3D, unmask_empty_sequences
 
 logger = logging.getLogger(__name__)
-
-
-def _fill_padding(inputs: torch.Tensor, mask: torch.Tensor, value: float) -> torch.Tensor:
-    """Fills the elements of ``[batch, sequence, ...]`` where the ``[batch, sequence]`` mask is False."""
-    return inputs.masked_fill(~mask.view(*mask.shape, *[1] * (inputs.dim() - 2)), value)
 
 
 class AttentionPooling(nn.Module):
@@ -145,7 +140,7 @@ class ReduceLast(torch.nn.Module):
 class ReduceSum(torch.nn.Module):
     def forward(self, inputs, mask=None):
         if mask is not None:
-            inputs = _fill_padding(inputs, mask, 0)
+            inputs = fill_padding(inputs, mask, 0)
         return torch.sum(inputs, dim=1)
 
 
@@ -154,13 +149,13 @@ class ReduceMean(torch.nn.Module):
         if mask is None:
             return torch.mean(inputs, dim=1)
         lengths = mask.sum(dim=1).view(-1, *[1] * (inputs.dim() - 2))
-        return torch.sum(_fill_padding(inputs, mask, 0), dim=1) / lengths
+        return torch.sum(fill_padding(inputs, mask, 0), dim=1) / lengths
 
 
 class ReduceMax(torch.nn.Module):
     def forward(self, inputs, mask=None):
         if mask is not None:
-            inputs = _fill_padding(inputs, mask, torch.finfo(inputs.dtype).min)
+            inputs = fill_padding(inputs, mask, torch.finfo(inputs.dtype).min)
         return torch.amax(inputs, dim=1)
 
 
