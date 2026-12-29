@@ -212,7 +212,7 @@ def test_padding_does_not_change_the_output(encoder_cls, reduce_output):
         assert any(isinstance(layer, torch.nn.TransformerEncoderLayer) for layer in encoder.layers)
     encoder.eval()
     tokens = torch.tensor([[1, 3, 4, 5]])
-    padded_tokens = torch.tensor([[1, 3, 4, 5, 2, 2, 2]])
+    padded_tokens = torch.tensor([[1, 3, 4, 5, 2, 2, 2], [2, 2, 2, 1, 3, 4, 5]])
 
     with torch.no_grad():
         expected = encoder(tokens, mask=tokens != 2)["encoder_output"]
@@ -220,9 +220,21 @@ def test_padding_does_not_change_the_output(encoder_cls, reduce_output):
         other = encoder(torch.tensor([[1, 5, 4, 5]]), mask=tokens != 2)["encoder_output"]
         only_padding = encoder(torch.full((1, 4), 2), mask=torch.zeros(1, 4, dtype=torch.bool))["encoder_output"]
 
-    assert torch.allclose(padded, expected, atol=1e-5)
+    torch.testing.assert_close(padded, expected.expand_as(padded), atol=1e-5, rtol=1e-5)
     assert not torch.allclose(other, expected, atol=1e-3)
     assert only_padding.isfinite().all()
+
+
+@pytest.mark.parametrize("encoder_cls", [Mamba2Encoder, JambaEncoder])
+@pytest.mark.parametrize("mask_dtype", [torch.bool, torch.int64])
+def test_left_padding_receives_no_gradient(encoder_cls, mask_dtype):
+    encoder = encoder_cls(vocab=list("abcdef"), embedding_size=16, d_model=16, n_layers=4, num_heads=4, dropout=0.0)
+    tokens = torch.tensor([[2, 2, 1, 3, 4, 5]])
+    output = encoder(tokens, mask=(tokens != 2).to(mask_dtype))["encoder_output"]
+    output.sum().backward()
+    grad = encoder.embedding.weight.grad
+    assert torch.count_nonzero(grad[2]) == 0
+    assert torch.count_nonzero(grad[3]) > 0
 
 
 @pytest.mark.parametrize("encoder_class", [Mamba2Encoder, JambaEncoder])

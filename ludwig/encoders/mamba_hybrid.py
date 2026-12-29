@@ -37,7 +37,10 @@ from ludwig.utils.torch_utils import initializer_registry
 
 def _unmask_empty_sequences(mask: torch.Tensor | None) -> torch.Tensor | None:
     """Keeps all elements of sequences that only have padding, because attention to nothing is not a number."""
-    return None if mask is None else mask | ~mask.any(dim=1, keepdim=True)
+    if mask is None:
+        return None
+    mask = mask.bool()
+    return mask | ~mask.any(dim=1, keepdim=True)
 
 
 def _reduce_sequence(x: torch.Tensor, reduce_output: str | None, mask: torch.Tensor | None) -> torch.Tensor:
@@ -103,18 +106,26 @@ class _Mamba2Block(nn.Module):
         self.head_dim = head_dim
         self.d_inner = d_inner
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, padding_mask: torch.Tensor | None = None) -> torch.Tensor:
         residual = x
         x = self.norm(x)
 
         xz = self.in_proj(x)  # (batch, seq_len, 2 * d_inner)
         x_path, gate = xz.chunk(2, dim=-1)  # each (batch, seq_len, d_inner)
 
+        # Left padding must act like the zero prefix of the causal convolution.
+        if padding_mask is not None:
+            x_path = x_path.masked_fill(padding_mask.unsqueeze(-1), 0.0)
+
         # Local depthwise convolution (trim trailing padding to preserve causal length).
         batch, seq_len, _ = x_path.shape
         xt = x_path.transpose(1, 2)  # (batch, d_inner, seq_len)
         xt = self.conv1d(xt)[:, :, :seq_len]
         x_path = xt.transpose(1, 2)  # (batch, seq_len, d_inner)
+
+        # Even with a zero input the convolution bias would seed the recurrent state.
+        if padding_mask is not None:
+            x_path = x_path.masked_fill(padding_mask.unsqueeze(-1), 0.0)
 
         # Per-head scalar decay mixing (SSD-style): y_t = alpha_h * y_{t-1} + x_t.
         x_path = x_path.view(batch, seq_len, self.num_heads, self.head_dim)
@@ -151,9 +162,9 @@ class _Mamba2Stack(nn.Module):
             for _ in range(n_layers)
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, padding_mask: torch.Tensor | None = None) -> torch.Tensor:
         for layer in self.layers:
-            x = layer(x)
+            x = layer(x, padding_mask=padding_mask)
         return x
 
 
@@ -234,7 +245,7 @@ class Mamba2Encoder(Encoder):
             x = inputs if inputs.dim() == 3 else inputs.unsqueeze(-1)
         x = self.embed_proj(x)
         mask = _unmask_empty_sequences(mask)
-        x = self.stack(x)
+        x = self.stack(x, padding_mask=None if mask is None else ~mask)
         x = self.final_norm(x)
         x = _reduce_sequence(x, self.reduce_output, mask)
         x = self.output_proj(x)
@@ -354,7 +365,7 @@ class JambaEncoder(Encoder):
             if isinstance(layer, nn.TransformerEncoderLayer):
                 x = layer(x, src_key_padding_mask=padding_mask)
             else:
-                x = layer(x)
+                x = layer(x, padding_mask=padding_mask)
         x = self.final_norm(x)
         x = _reduce_sequence(x, self.reduce_output, mask)
         x = self.output_proj(x)
