@@ -7,7 +7,7 @@ import torch
 
 from ludwig.constants import ENTMAX15_LOSS, SPARSEMAX_LOSS
 from ludwig.utils.entmax.activations import entmax15, sparsemax
-from ludwig.utils.torch_utils import sequence_length_3D, sequence_mask
+from ludwig.utils.torch_utils import nonzero_sequence_mask
 
 
 def get_feature_concat_name(feature_name: str, tensor_name: str) -> str:
@@ -88,8 +88,7 @@ def concat_dependencies(
                 multipliers = (1, sequence_max_length, 1)
                 tiled_representation = torch.tile(torch.unsqueeze(feature_hidden_state, 1), multipliers)
 
-                sequence_length = sequence_length_3D(combiner_hidden_state)
-                mask = sequence_mask(sequence_length, sequence_max_length)
+                mask = nonzero_sequence_mask(combiner_hidden_state)
                 tiled_representation = torch.mul(
                     tiled_representation,
                     mask[:, :, np.newaxis].type(torch.float32),

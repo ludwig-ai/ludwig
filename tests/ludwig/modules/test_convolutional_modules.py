@@ -547,3 +547,53 @@ def test_resnet(
     fpc, tpc, upc, not_updated = check_module_parameters_updated(resnet, (input_tensor,), target)
     # all trainable parameters should be updated
     assert tpc == upc, f"All parameter not updated. Parameters not updated: {not_updated}\nModule structure:\n{resnet}"
+
+
+@pytest.mark.parametrize("padding", ["same", "valid"])
+@pytest.mark.parametrize(
+    "kernel_size,stride,dilation", [(1, 1, 1), (2, 1, 1), (3, 1, 2), (4, 1, 1), (4, 3, 1), (2, 2, 1)]
+)
+@pytest.mark.parametrize(
+    "pool_size,pool_strides,pool_padding", [(None, None, "same"), (2, None, "same"), (3, 2, "valid")]
+)
+def test_output_mask_of_conv1d_layer_has_the_length_of_the_output(
+    padding: str, kernel_size: int, stride: int, dilation: int, pool_size: int, pool_strides: int, pool_padding: str
+):
+    layer = Conv1DLayer(
+        in_channels=2,
+        out_channels=4,
+        kernel_size=kernel_size,
+        strides=stride,
+        dilation=dilation,
+        padding=padding,
+        pool_size=pool_size,
+        pool_strides=pool_strides,
+        pool_padding=pool_padding,
+    )
+    for length in (40, 41, 42):
+        mask = torch.arange(length).unsqueeze(0) < 7
+        output = layer(torch.randn(1, length, 2), mask=mask)
+        output_mask = layer.get_output_mask(mask)
+        assert output_mask.shape == output.shape[:2]
+        assert output_mask.any() and not output_mask.all()
+        assert torch.count_nonzero(output[~output_mask]) == 0
+        assert layer.get_output_mask(torch.ones(1, length, dtype=torch.bool)).all()
+
+
+@pytest.mark.parametrize("norm", ["batch", "layer"])
+def test_normalization_of_conv1d_layer_without_padding_is_that_of_torch(norm: str):
+    torch.manual_seed(0)
+    layer = Conv1DLayer(in_channels=2, out_channels=4, max_sequence_length=8, norm=norm, pool_size=None)
+    inputs = torch.randn(3, 8, 2)
+    torch.testing.assert_close(layer(inputs, mask=torch.ones(3, 8, dtype=torch.bool)), layer(inputs))
+
+
+def test_batch_norm_statistics_ignore_padding():
+    layer = Conv1DLayer(
+        in_channels=1, out_channels=1, kernel_size=1, norm="batch", norm_params={"momentum": 1.0}, pool_size=None
+    )
+    with torch.no_grad():
+        layer.layers[0].weight.fill_(1)
+    inputs = torch.tensor([[[1.0], [3.0], [50.0]], [[5.0], [70.0], [90.0]]])
+    layer(inputs, mask=torch.tensor([[True, True, False], [True, False, False]]))
+    assert layer.layers[1].running_mean.item() == pytest.approx(3.0)
