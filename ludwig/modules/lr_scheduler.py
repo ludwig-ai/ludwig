@@ -338,7 +338,8 @@ def init_one_cycle(
     if config.max_lr is not None:
         max_lr = config.max_lr
     else:
-        max_lr = max(pg["lr"] for pg in optimizer.param_groups)
+        # A one-cycle schedule that was already created for this optimizer lowered its lr and stored the peak as max_lr.
+        max_lr = max(pg.get("max_lr", pg["lr"]) for pg in optimizer.param_groups)
 
     return OneCycleLR(
         optimizer,

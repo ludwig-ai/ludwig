@@ -294,3 +294,18 @@ def test_lr_scheduler_save_load():
     assert lr != optimizer.param_groups[0]["lr"]
     assert optimizer.param_groups[0]["lr"] == optimizer2.param_groups[0]["lr"]
     assert scheduler.state_dict() == scheduler2.state_dict()
+
+
+def test_lr_scheduler_one_cycle_peaks_at_the_base_learning_rate():
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    optimizer = SGD(module.parameters(), lr=0.5, momentum=0.9)
+    config = LRSchedulerConfig(decay="one_cycle", pct_start=0.5)
+    # The trainer creates a first schedule before it knows the number of steps.
+    LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=0, total_steps=0)
+    scheduler = LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=10, total_steps=100)
+
+    lrs = []
+    for _ in range(100):
+        lrs.append(optimizer.param_groups[0]["lr"])
+        scheduler.step()
+    assert max(lrs) == pytest.approx(0.5, rel=0.01)
