@@ -73,6 +73,10 @@ class LRScheduler:
         self.config = config
         self.optimizer = optimizer
 
+        # A one-cycle schedule lowers the lr of the optimizer and stores the peak as max_lr. Remember the peaks from
+        # before a checkpoint is loaded, because those of checkpoints from before 0.18.16 are far too low.
+        self._peak_lrs = [group.get("max_lr", group["lr"]) for group in optimizer.param_groups]
+
         # Scheduler updated each eval step
         self._eval_scheduler = None
         if self.config.reduce_on_plateau > 0:
@@ -99,7 +103,9 @@ class LRScheduler:
             completed_steps: The number of training steps done before the run was resumed.
         """
         self.step_info = StepInfo(steps_per_checkpoint, total_steps, self.config)
-        self._train_scheduler = get_schedule_with_warmup_and_decay(self.config, self.optimizer, self.step_info)
+        self._train_scheduler = get_schedule_with_warmup_and_decay(
+            self.config, self.optimizer, self.step_info, self._peak_lrs
+        )
 
         # Repeat the steps instead of loading them, as a run can be resumed with a different number of total steps.
         for _ in range(min(completed_steps, total_steps)):
@@ -200,8 +206,22 @@ def get_schedule_with_warmup_and_decay(
     config: LRSchedulerConfig,
     optimizer: Optimizer,
     step_info: StepInfo,
+    peak_lrs: list[float],
 ) -> LambdaLR:
-    """Creates a learning rate scheduler that updates each training step."""
+    """Creates a learning rate scheduler that updates each training step.
+
+    Args:
+        config: The config of the schedule.
+        optimizer: The optimizer whose learning rate follows the schedule.
+        step_info: The number of steps of the training run.
+        peak_lrs: The peak of a one-cycle schedule for each parameter group, unless the config has a `max_lr`.
+
+    Returns:
+        The scheduler, to step after every training step.
+
+    Example:
+        >>> get_schedule_with_warmup_and_decay(config, optimizer, StepInfo(10, 100, config), peak_lrs=[0.001])
+    """
     decay = config.decay
 
     # OneCycleLR manages warmup and decay internally - skip the SequentialLR wrapper.
@@ -211,7 +231,7 @@ def get_schedule_with_warmup_and_decay(
                 "decay='one_cycle' includes its own warmup phase controlled by `pct_start`. "
                 "The `warmup_fraction`/`warmup_evaluations` settings will be ignored."
             )
-        return init_one_cycle(config, optimizer, step_info)
+        return init_one_cycle(config, optimizer, step_info, peak_lrs)
 
     # WSD manages its own warmup internally via wsd_warmup_fraction.
     if decay == "wsd" and step_info.num_warmup_steps > 0:
@@ -343,6 +363,7 @@ def init_one_cycle(
     config: LRSchedulerConfig,
     optimizer: Optimizer,
     step_info: StepInfo,
+    peak_lrs: list[float],
 ) -> OneCycleLR:
     """1cycle policy (Smith & Topin, 2018).
 
@@ -361,16 +382,10 @@ def init_one_cycle(
     if not total_steps:
         total_steps = 1  # Avoid division-by-zero during dummy init
 
-    # Determine max_lr: use config override or fall back to optimizer's param-group lr.
-    if config.max_lr is not None:
-        max_lr = config.max_lr
-    else:
-        # A one-cycle schedule that was already created for this optimizer lowered its lr and stored the peak as max_lr.
-        max_lr = max(pg.get("max_lr", pg["lr"]) for pg in optimizer.param_groups)
-
     return OneCycleLR(
         optimizer,
-        max_lr=max_lr,
+        # Parameter groups can have different learning rates, such as those of LoRA+.
+        max_lr=config.max_lr if config.max_lr is not None else peak_lrs,
         total_steps=total_steps,
         pct_start=config.pct_start,
         div_factor=config.div_factor,

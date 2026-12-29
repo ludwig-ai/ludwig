@@ -311,6 +311,36 @@ def test_lr_scheduler_one_cycle_peaks_at_the_base_learning_rate():
     assert max(lrs) == pytest.approx(0.5, rel=0.01)
 
 
+def test_lr_scheduler_one_cycle_keeps_the_learning_rates_of_parameter_groups():
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    weights, biases = [], []
+    for parameter in module.parameters():
+        (weights if parameter.ndim > 1 else biases).append(parameter)
+    optimizer = SGD([{"params": weights, "lr": 0.5}, {"params": biases, "lr": 0.1}], momentum=0.9)
+    scheduler = LRScheduler(LRSchedulerConfig(decay="one_cycle"), optimizer, steps_per_checkpoint=0, total_steps=0)
+    scheduler.set_steps(steps_per_checkpoint=10, total_steps=100)
+
+    lrs = []
+    for _ in range(100):
+        lrs.append([group["lr"] for group in optimizer.param_groups])
+        scheduler.step()
+    assert [max(group_lrs) for group_lrs in zip(*lrs)] == pytest.approx([0.5, 0.1], rel=0.01)
+
+
+def test_lr_scheduler_one_cycle_repairs_the_peak_of_old_checkpoints():
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    config = LRSchedulerConfig(decay="one_cycle")
+    optimizer = SGD(module.parameters(), lr=0.5, momentum=0.9)
+    scheduler = LRScheduler(config, optimizer, steps_per_checkpoint=0, total_steps=0)
+    old_state = optimizer.state_dict()
+    # Before 0.18.16, the peak was the lowest learning rate of a first schedule.
+    old_state["param_groups"][0].update(lr=2e-6, initial_lr=8e-8, max_lr=2e-6, min_lr=8e-12)
+    optimizer.load_state_dict(old_state)
+
+    scheduler.set_steps(steps_per_checkpoint=10, total_steps=100, completed_steps=30)
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(0.5, rel=0.01)
+
+
 @pytest.mark.parametrize("interrupted_step", [25, 30], ids=["between_evaluations", "after_reduction"])
 @pytest.mark.parametrize("total_steps", [40, 60])
 @pytest.mark.parametrize("decay", [*decay_registry, "one_cycle"])
