@@ -1093,3 +1093,17 @@ def _keep_bias_of_convolutions_in_cnn_encoders(config: ModelConfigDict) -> Model
             if encoder.get("use_bias", True) is False or layer.get("use_bias") is False:
                 layer["use_bias"] = True
     return config
+
+
+@register_config_transformation("0.18.18")
+def _keep_patches_of_patchtst_encoders(config: ModelConfigDict) -> ModelConfigDict:
+    """Keeps the patches of the PatchTST encoders of a saved model.
+
+    Earlier versions did not pad the time series, so the saved weights can have a position less.
+    """
+    if _is_saved_before(config, "0.18.18"):
+        for feature in config.get(INPUT_FEATURES, []):
+            encoder = feature.get(ENCODER) or {}
+            if encoder.get(TYPE) == "patchtst":
+                encoder.setdefault("pad_end", False)
+    return config
