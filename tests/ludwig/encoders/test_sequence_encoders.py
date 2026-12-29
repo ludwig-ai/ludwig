@@ -3,6 +3,7 @@ import torch
 
 from ludwig.constants import ENCODER_OUTPUT
 from ludwig.encoders.sequence_encoders import (
+    MambaEncoder,
     ParallelCNN,
     SequenceEmbedEncoder,
     SequencePassthroughEncoder,
@@ -77,3 +78,29 @@ def test_number_of_layers_of_cnn_encoders(encoder_type: type, number_of_layers: 
     assert [layer.kernel_size for layer in conv_layers] == [(size,) for size in filter_sizes]
     outputs = encoder(torch.randint(4, (3, 32)).to(DEVICE))
     assert outputs[ENCODER_OUTPUT].shape[1:] == encoder.output_shape
+
+
+@pytest.mark.parametrize("reduce_output", ["last", "sum", "mean", "max", "attention", "attention_pooling"])
+def test_padding_does_not_change_the_output_of_mamba(reduce_output: str):
+    torch.manual_seed(RANDOM_SEED)
+    encoder = MambaEncoder(
+        vocab=list("abcdef"), max_sequence_length=7, d_model=16, n_layers=3, reduce_output=reduce_output
+    ).eval()
+    tokens = torch.tensor([[1, 3, 4, 5]])
+    padded_tokens = torch.tensor([[1, 3, 4, 5, 2, 2, 2], [2, 2, 2, 1, 3, 4, 5]])
+
+    expected = encoder(tokens)[ENCODER_OUTPUT]
+    padded = encoder(padded_tokens, mask=padded_tokens != 2)[ENCODER_OUTPUT]
+    only_padding = encoder(torch.full((1, 7), 2), mask=torch.zeros(1, 7, dtype=torch.bool))[ENCODER_OUTPUT]
+
+    torch.testing.assert_close(padded, expected.expand_as(padded), atol=1e-5, rtol=1e-5)
+    assert only_padding.isfinite().all()
+
+
+def test_padding_of_mamba_receives_no_gradient():
+    encoder = MambaEncoder(vocab=list("abcdef"), max_sequence_length=6, d_model=16, n_layers=3, dropout=0.0)
+    tokens = torch.tensor([[2, 2, 1, 3, 4, 5], [1, 3, 4, 5, 2, 2]])
+    encoder(tokens, mask=tokens != 2)[ENCODER_OUTPUT].sum().backward()
+    gradient = encoder.embed_sequence.embeddings.weight.grad
+    assert torch.count_nonzero(gradient[2]) == 0
+    assert torch.count_nonzero(gradient[3]) > 0

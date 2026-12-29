@@ -19,9 +19,14 @@ from torch import nn
 
 from ludwig.modules.attention_modules import FeedForwardAttentionReducer
 from ludwig.utils.misc_utils import get_from_registry
-from ludwig.utils.torch_utils import LudwigModule, sequence_length_3D
+from ludwig.utils.torch_utils import LudwigModule, sequence_length_3D, unmask_empty_sequences
 
 logger = logging.getLogger(__name__)
+
+
+def _fill_padding(inputs: torch.Tensor, mask: torch.Tensor, value: float) -> torch.Tensor:
+    """Fills the elements of ``[batch, sequence, ...]`` where the ``[batch, sequence]`` mask is False."""
+    return inputs.masked_fill(~mask.view(*mask.shape, *[1] * (inputs.dim() - 2)), value)
 
 
 class AttentionPooling(nn.Module):
@@ -89,11 +94,15 @@ class SequenceReducer(LudwigModule):
 
         Args:
             inputs: A tensor of 2 or more dimensions, where the shape is [batch size x sequence length x ...].
-            mask: A mask tensor of 2 dimensions [batch size x sequence length]. Not yet implemented.
+            mask: A mask tensor of 2 dimensions [batch size x sequence length], True for the elements that count. All
+                of them do without a mask, and in sequences that only have padding. "concat" and "none" keep the
+                padding, because they keep the length of the sequence.
 
         Returns:
             The input after applying the reduction operation to sequence dimension.
         """
+        if mask is not None:
+            mask = unmask_empty_sequences(mask)
         return self._reduce_obj(inputs, mask=mask)
 
     @property
@@ -122,6 +131,9 @@ class ReduceLast(torch.nn.Module):
     def forward(self, inputs, mask=None):
         # inputs: [batch_size, seq_size, hidden_size]
         batch_size = inputs.shape[0]
+        if mask is not None:
+            last_index = (mask * torch.arange(mask.shape[1], device=mask.device)).argmax(dim=1)
+            return inputs[torch.arange(batch_size, device=inputs.device), last_index]
         # gather the correct outputs from the the RNN outputs (the outputs after sequence_length are all 0s)
         # todo: review for generality
         sequence_length = sequence_length_3D(inputs) - 1
@@ -132,16 +144,23 @@ class ReduceLast(torch.nn.Module):
 
 class ReduceSum(torch.nn.Module):
     def forward(self, inputs, mask=None):
+        if mask is not None:
+            inputs = _fill_padding(inputs, mask, 0)
         return torch.sum(inputs, dim=1)
 
 
 class ReduceMean(torch.nn.Module):
     def forward(self, inputs, mask=None):
-        return torch.mean(inputs, dim=1)
+        if mask is None:
+            return torch.mean(inputs, dim=1)
+        lengths = mask.sum(dim=1).view(-1, *[1] * (inputs.dim() - 2))
+        return torch.sum(_fill_padding(inputs, mask, 0), dim=1) / lengths
 
 
 class ReduceMax(torch.nn.Module):
     def forward(self, inputs, mask=None):
+        if mask is not None:
+            inputs = _fill_padding(inputs, mask, torch.finfo(inputs.dtype).min)
         return torch.amax(inputs, dim=1)
 
 

@@ -139,6 +139,25 @@ def sequence_mask(lengths: torch.Tensor, maxlen: int | None = None, dtype: torch
 
 
 @DeveloperAPI
+def unmask_empty_sequences(mask: torch.Tensor) -> torch.Tensor:
+    """Keeps all elements of the sequences that only have padding: there must be something to average or attend to.
+
+    Args:
+        mask: A tensor of shape [batch size x sequence length], True or not zero for the elements that count.
+
+    Returns:
+        A boolean mask of the same shape, where each sequence has at least one element that counts.
+
+    Example:
+        >>> unmask_empty_sequences(torch.tensor([[1, 0], [0, 0]]))
+        tensor([[ True, False],
+                [ True,  True]])
+    """
+    mask = mask.bool()
+    return mask | ~mask.any(dim=1, keepdim=True)
+
+
+@DeveloperAPI
 def periodic(inputs: torch.Tensor, period: int) -> torch.Tensor:
     """Returns periodic representation assuming 0 is start of period."""
     return torch.cos(inputs * 2 * math.pi / period)

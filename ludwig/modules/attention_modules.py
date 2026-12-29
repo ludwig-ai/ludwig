@@ -80,6 +80,8 @@ class FeedForwardAttentionReducer(LudwigModule):
         hidden = self.fc_layer1(inputs)  # [b, s, h']
         hidden = self.fc_layer1_activation(hidden)
         hidden = self.fc_layer2(hidden)  # [b, s, 1]
+        if mask is not None:
+            hidden = hidden.masked_fill(~mask.bool().unsqueeze(-1), float("-inf"))
         attention = F.softmax(hidden, dim=1)
         gated_inputs = torch.sum(attention * inputs, dim=1)
         self.output_shape_var = gated_inputs.size()[1:]

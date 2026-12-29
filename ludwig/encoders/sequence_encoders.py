@@ -41,6 +41,7 @@ from ludwig.schema.encoders.sequence_encoders import (
     StackedRNNConfig,
     StackedTransformerConfig,
 )
+from ludwig.utils.torch_utils import unmask_empty_sequences
 
 logger = logging.getLogger(__name__)
 
@@ -1712,6 +1713,9 @@ class GatedConvSSMLayer(nn.Module):
 
     This captures the key insight of Mamba (local convolution + gating) without
     requiring the mamba_ssm CUDA kernels.
+
+    The optional ``mask`` is ``[batch, seq_len]`` and False for the padding, which then does
+    not affect the other elements.
     """
 
     def __init__(self, d_model: int, d_conv: int = 4, expand_factor: int = 2, dropout: float = 0.1):
@@ -1727,7 +1731,7 @@ class GatedConvSSMLayer(nn.Module):
         self.norm = nn.LayerNorm(d_model)
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         # x: [batch, seq_len, d_model]
         residual = x
         x = self.norm(x)
@@ -1735,6 +1739,10 @@ class GatedConvSSMLayer(nn.Module):
         # Project and split into two paths (gate and value)
         xz = self.in_proj(x)  # [batch, seq_len, 2 * d_inner]
         x_path, z = xz.chunk(2, dim=-1)  # each [batch, seq_len, d_inner]
+
+        # Left padding must act like the zeros that the causal convolution adds before the sequence.
+        if mask is not None:
+            x_path = x_path.masked_fill(~mask.unsqueeze(-1), 0)
 
         # Depthwise convolution on x path
         x_path = x_path.transpose(1, 2)  # [batch, d_inner, seq_len]
@@ -1920,8 +1928,12 @@ class MambaEncoder(SequenceEncoder):
         Args:
             inputs: The input sequence fed into the encoder.
                 Shape: [batch x sequence length], type torch.int32.
-            mask: Input mask (unused in current SSM implementation).
+            mask: Input mask, False for the padding.
+                Shape: [batch x sequence length].
         """
+        if mask is not None:
+            mask = unmask_empty_sequences(mask)
+
         # ================ Embeddings ================
         if self.should_embed:
             embedded_sequence = self.embed_sequence(inputs, mask=mask)
@@ -1938,12 +1950,12 @@ class MambaEncoder(SequenceEncoder):
 
         # ================ SSM Layers ================
         for layer in self.ssm_layers:
-            hidden = layer(hidden)
+            hidden = layer(hidden, mask=mask)
         hidden = self.final_norm(hidden)
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=mask)
 
             # ================ FC Layers ================
             hidden = self.fc_stack(hidden, mask=mask)
