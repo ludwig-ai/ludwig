@@ -26,19 +26,15 @@ def compute_token_log_probs(logits: torch.Tensor, labels: torch.Tensor) -> torch
         Shape: [batch]
     """
     # Shift for next-token prediction: logits predict next token
-    shift_logits = logits[:, :-1, :].contiguous()
     shift_labels = labels[:, 1:].contiguous()
+    ignored = shift_labels == -100
 
-    # Per-token log probs
+    # Mask before log_softmax so an all -inf row cannot produce NaN gradients.
+    shift_logits = logits[:, :-1, :].masked_fill(ignored.unsqueeze(-1), 0.0)
     log_probs = F.log_softmax(shift_logits, dim=-1)
     per_token_log_probs = log_probs.gather(dim=-1, index=shift_labels.clamp(min=0).unsqueeze(-1)).squeeze(-1)
 
-    # Mask out ignored tokens (-100)
-    mask = shift_labels != -100
-    per_token_log_probs = per_token_log_probs * mask
-
-    # Sum log probs per example
-    return per_token_log_probs.sum(dim=-1)
+    return per_token_log_probs.masked_fill(ignored, 0.0).sum(dim=-1)
 
 
 def count_label_tokens(labels: torch.Tensor) -> torch.Tensor:

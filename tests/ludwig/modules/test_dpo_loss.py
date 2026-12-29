@@ -21,6 +21,17 @@ class TestComputeTokenLogProbs:
         result = compute_token_log_probs(logits, labels)
         assert torch.isfinite(result).all()
 
+    @pytest.mark.parametrize("ignored_logits", [[-math.inf, 0.0], [-math.inf, -math.inf]])
+    def test_ignored_position_does_not_affect_log_probs_or_gradients(self, ignored_logits):
+        logits = torch.tensor([[ignored_logits, [0.0, 0.0], [0.0, 0.0]]], requires_grad=True)
+        labels = torch.tensor([[-100, -100, 1]])
+
+        result = compute_token_log_probs(logits, labels)
+        result.sum().backward()
+
+        assert result.item() == pytest.approx(math.log(0.5))
+        torch.testing.assert_close(logits.grad, torch.tensor([[[0.0, 0.0], [-0.5, 0.5], [0.0, 0.0]]]))
+
     def test_all_ignored_gives_zero(self):
         logits = torch.randn(1, 5, 100)
         labels = torch.full((1, 5), -100)
