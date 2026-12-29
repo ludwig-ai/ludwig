@@ -98,9 +98,16 @@ def test_padding_does_not_change_the_output_of_mamba(reduce_output: str):
 
 
 def test_padding_of_mamba_receives_no_gradient():
-    encoder = MambaEncoder(vocab=list("abcdef"), max_sequence_length=6, d_model=16, n_layers=3, dropout=0.0)
+    torch.manual_seed(RANDOM_SEED)
+    # Without a reduction there are no fully connected layers, whose ReLU can make all gradients zero.
+    encoder = MambaEncoder(
+        vocab=list("abcdef"), max_sequence_length=6, d_model=16, n_layers=3, dropout=0.0, reduce_output=None
+    )
     tokens = torch.tensor([[2, 2, 1, 3, 4, 5], [1, 3, 4, 5, 2, 2]])
-    encoder(tokens, mask=tokens != 2)[ENCODER_OUTPUT].sum().backward()
+    mask = tokens != 2
+    # The final layer normalization makes the sum of each element constant, so weight them.
+    output = encoder(tokens, mask=mask)[ENCODER_OUTPUT][mask]
+    (output * torch.randn(output.shape)).sum().backward()
     gradient = encoder.embed_sequence.embeddings.weight.grad
     assert torch.count_nonzero(gradient[2]) == 0
     assert torch.count_nonzero(gradient[3]) > 0
