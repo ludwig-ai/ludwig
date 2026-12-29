@@ -634,9 +634,29 @@ class AudioFeatureMixin(FeaturePreprocessingMixin):
             raise ValueError(f"{feature_type} is not recognized.")
 
 
+def _get_audio_mask(inputs: torch.Tensor, padding_value: float) -> torch.Tensor:
+    """Returns which steps are audio and not the padding after it, where all features have the padding value.
+
+    Args:
+        inputs: [batch, time, features]
+        padding_value: The padding value of the preprocessing.
+
+    Returns:
+        Boolean mask [batch, time].
+
+    Example:
+        >>> _get_audio_mask(torch.tensor([[[1.0], [0.0], [2.0], [0.0]]]), 0.0)
+        tensor([[ True,  True,  True, False]])
+    """
+    is_not_padding_value = (inputs != torch.tensor(padding_value, dtype=inputs.dtype, device=inputs.device)).any(dim=-1)
+    # A step is audio if there is any that does not have the padding value from there to the end.
+    return is_not_padding_value.flip(1).cumsum(dim=1).flip(1) > 0
+
+
 class AudioInputFeature(AudioFeatureMixin, SequenceInputFeature):
     def __init__(self, input_feature_config: AudioInputFeatureConfig, encoder_obj=None, **kwargs):
         super().__init__(input_feature_config, encoder_obj=encoder_obj, **kwargs)
+        self.padding_value = input_feature_config.preprocessing.padding_value
 
         if not getattr(self.encoder_obj.config, "embedding_size", None):
             raise ValueError('embedding_size has to be defined - check "update_config_with_metadata()"')
@@ -653,6 +673,8 @@ class AudioInputFeature(AudioFeatureMixin, SequenceInputFeature):
                 f"Audio feature inputs must be 3D (batch x time x features), got shape {tuple(inputs.shape)}."
             )
 
+        if mask is None:
+            mask = _get_audio_mask(inputs, self.padding_value)
         encoder_output = self.encoder_obj(inputs, mask=mask)
 
         return encoder_output

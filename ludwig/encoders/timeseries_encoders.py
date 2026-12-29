@@ -8,7 +8,9 @@ from ludwig.constants import ENCODER_OUTPUT, TIMESERIES
 from ludwig.encoders.base import Encoder
 from ludwig.encoders.registry import register_encoder
 from ludwig.encoders.types import EncoderOutputDict
+from ludwig.modules.reduction_modules import ReduceLast, ReduceMean
 from ludwig.schema.encoders.timeseries_encoders import NBEATSConfig, PatchTSTConfig
+from ludwig.utils.torch_utils import unmask_empty_sequences
 
 logger = logging.getLogger(__name__)
 
@@ -71,15 +73,31 @@ class PatchTSTEncoder(Encoder):
         self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, output_size)
+        self.reduce_mean = ReduceMean()
+        self.reduce_last = ReduceLast()
 
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> EncoderOutputDict:
-        # inputs: [batch, seq_len] or [batch, seq_len, channels]
+        """Encodes time series as patches.
+
+        Args:
+            inputs: [batch, seq_len] or [batch, seq_len, channels]
+            mask: [batch, seq_len], False for the padding. It is zero for the encoder, and patches that only have padding
+                are ignored.
+        """
         if inputs.dim() == 2:
             x = inputs.unsqueeze(-1)  # [B, T, 1]
         else:
             x = inputs  # [B, T, C]
 
         B, T, C = x.shape
+
+        if mask is None:
+            mask = torch.ones(B, T, dtype=torch.bool, device=x.device)
+        mask = unmask_empty_sequences(mask)
+        x = x.masked_fill(~mask.unsqueeze(-1), 0)
+        patch_mask = mask.unfold(dimension=1, size=self.patch_size, step=self.patch_stride).any(dim=-1)
+        # The values that do not fill a patch at the end are not in any of them.
+        patch_mask = unmask_empty_sequences(patch_mask).repeat_interleave(C, dim=0)  # [B*C, num_patches]
 
         # Process each channel independently by merging into batch dimension
         x = x.permute(0, 2, 1)  # [B, C, T]
@@ -96,16 +114,16 @@ class PatchTSTEncoder(Encoder):
         x_patched = x_patched + self.pos_embed[:, :num_patches, :]
 
         # Transformer encoder
-        x_enc = self.transformer(x_patched)  # [B*C, num_patches, d_model]
+        x_enc = self.transformer(x_patched, src_key_padding_mask=~patch_mask)  # [B*C, num_patches, d_model]
         x_enc = self.norm(x_enc)
 
         # Reduce across patches
         if self.reduce_output == "mean":
-            x_rep = x_enc.mean(dim=1)  # [B*C, d_model]
+            x_rep = self.reduce_mean(x_enc, mask=patch_mask)  # [B*C, d_model]
         elif self.reduce_output == "last":
-            x_rep = x_enc[:, -1, :]
+            x_rep = self.reduce_last(x_enc, mask=patch_mask)
         else:  # first
-            x_rep = x_enc[:, 0, :]
+            x_rep = x_enc[torch.arange(B * C, device=x.device), patch_mask.int().argmax(dim=1)]
 
         # Average over channels to get per-sample representation
         x_rep = x_rep.reshape(B, C, -1).mean(dim=1)  # [B, d_model]
@@ -189,7 +207,13 @@ class NBEATSEncoder(Encoder):
         self.output_proj = nn.Linear(theta_size, output_size)
 
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> EncoderOutputDict:
-        # inputs: [batch, seq_len] or [batch, seq_len, C]
+        """Encodes time series with the residual blocks.
+
+        Args:
+            inputs: [batch, seq_len] or [batch, seq_len, channels]
+            mask: [batch, seq_len], False for the padding, which is zero in the input of each block, as in the original
+                implementation of N-BEATS.
+        """
         if inputs.dim() == 3:
             B, T, C = inputs.shape
             x = inputs.permute(0, 2, 1).reshape(B * C, T)
@@ -198,6 +222,9 @@ class NBEATSEncoder(Encoder):
             C = 1
             x = inputs  # [B, T]
 
+        if mask is not None:
+            is_padding = ~unmask_empty_sequences(mask).repeat_interleave(C, dim=0)  # [B * C, T]
+            x = x.masked_fill(is_padding, 0)
         residual = x
         forecast = torch.zeros(x.shape[0], self.output_size, device=x.device, dtype=x.dtype)
 
@@ -205,6 +232,8 @@ class NBEATSEncoder(Encoder):
             for block in stack:
                 backcast, block_forecast = block(residual)
                 residual = residual - backcast
+                if mask is not None:
+                    residual = residual.masked_fill(is_padding, 0)
                 forecast = forecast + block_forecast
 
         # Average over channels if multi-channel input

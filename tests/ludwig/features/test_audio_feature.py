@@ -111,3 +111,28 @@ def test_lazy_decode_unreadable_audio(tmpdir):
     )
 
     np.testing.assert_array_equal(decode(path), np.full((5, 80), 0.5, dtype=np.float32))
+
+
+def test_padding_does_not_change_the_encoding():
+    config = {
+        "name": "audio",
+        "type": "audio",
+        "preprocessing": {"padding_value": 0.5},
+        "encoder": {
+            "type": "mamba",
+            "should_embed": False,
+            "max_sequence_length": 8,
+            "embedding_size": 3,
+            "d_model": 16,
+            "n_layers": 2,
+            "output_size": 8,
+        },
+    }
+    config, _ = load_config_with_kwargs(AudioInputFeatureConfig, config)
+    feature = AudioInputFeature(config).eval()
+    audio = torch.randn(1, 5, 3)
+    audio[:, 2] = 0.5  # a step within the audio that has the padding value is not padding
+    padded_audio = torch.cat([audio, torch.full((1, 3, 3), 0.5)], dim=1)
+    expected = feature(audio)[ENCODER_OUTPUT]
+    torch.testing.assert_close(feature(padded_audio)[ENCODER_OUTPUT], expected, atol=1e-5, rtol=1e-5)
+    assert feature(torch.full((1, 8, 3), 0.5))[ENCODER_OUTPUT].isfinite().all()

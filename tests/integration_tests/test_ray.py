@@ -298,7 +298,10 @@ def check_preprocessed_df_equal(df1, df2):
             is_equal = vals1.shape == vals2.shape and vals1.dtype == vals2.dtype
         elif any(feature_name in column for feature_name in [NUMBER]):
             is_equal = np.allclose(vals1, vals2)
-        elif any(feature_name in column for feature_name in [SET, BAG, H3, DATE, TEXT, SEQUENCE, TIMESERIES, VECTOR]):
+        elif TIMESERIES in column:
+            # The padding is NaN.
+            is_equal = all(np.array_equal(v1, v2, equal_nan=True) for v1, v2 in zip(vals1, vals2))
+        elif any(feature_name in column for feature_name in [SET, BAG, H3, DATE, TEXT, SEQUENCE, VECTOR]):
             is_equal = np.all([np.all(rv == lv) for rv, lv in zip(vals1, vals2)])
         elif any(feature_name in column for feature_name in [AUDIO, IMAGE]):
             # For image/audio columns, NaN fill strategies (bfill/ffill) can produce different

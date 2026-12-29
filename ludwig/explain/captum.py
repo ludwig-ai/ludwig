@@ -371,7 +371,8 @@ def get_baseline(model: LudwigModel, sample_encoded: list[Variable]) -> list[tor
             baseline = torch.zeros_like(sample_input[0], device=DEVICE)
         else:
             # For a robust baseline, we take the mean of all samples from the training data.
-            baseline = torch.mean(sample_input.float(), dim=0)
+            # The padding of time series is NaN. Steps that are padding in all samples do not have a mean.
+            baseline = torch.nanmean(sample_input.float(), dim=0).nan_to_num(0.0)
         baselines.append(baseline.unsqueeze(0))
 
     return baselines
@@ -459,7 +460,8 @@ def get_total_attribution(
 
         attributions_reduced = []
         for a in attribution:
-            a_reduced = a.detach().cpu()
+            # The padding of time series is NaN, also in its attributions, and does not contribute to the prediction.
+            a_reduced = a.detach().cpu().nan_to_num(0.0)
             if a_reduced.ndim == 2 or a_reduced.ndim == 3:
                 # Reduces category-level attributions of shape [batch_size, embedding_dim] by summing over the
                 # embedding dimension to get attributions of shape [batch_size].
