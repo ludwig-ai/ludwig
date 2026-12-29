@@ -125,3 +125,20 @@ def test_model_saved_without_architecture_keeps_the_vocabulary_of_the_pretrained
     config.saved_weights_in_checkpoint = True
     transformer = _create_encoder(config).transformer.module
     assert transformer.embeddings.word_embeddings.weight.shape == (VOCAB_SIZE + 4, 32)
+
+
+@pytest.mark.parametrize("reduce_output", ["last", "sum", "mean", "max", "attention", "attention_pooling"])
+@pytest.mark.parametrize(
+    "encoder_type", ["albert", "bert", "deberta", "distilbert", "electra", "gpt2", "roberta", "t5"]
+)
+def test_padding_does_not_change_the_reduction(encoder_type: str, reduce_output: str):
+    torch.manual_seed(0)
+    encoder = _create_encoder(_create_config(encoder_type, reduce_output=reduce_output))
+    tokens = torch.randint(5, VOCAB_SIZE - 1, (1, 6), dtype=torch.int32)
+    padded_tokens = torch.cat([tokens, torch.ones(1, SEQUENCE_LENGTH - 6, dtype=torch.int32)], dim=1)
+    mask = torch.arange(SEQUENCE_LENGTH).unsqueeze(0) < 6
+
+    with torch.no_grad():
+        expected = encoder(tokens, mask=mask[:, :6])[ENCODER_OUTPUT]
+        output = encoder(padded_tokens, mask=mask)[ENCODER_OUTPUT]
+    torch.testing.assert_close(output, expected, atol=1e-4, rtol=1e-4)

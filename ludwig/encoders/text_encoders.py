@@ -68,6 +68,35 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _get_text_mask(mask: torch.Tensor | None, num_first: int = 1, num_last: int = 1) -> torch.Tensor | None:
+    """Returns the mask of the hidden states without special tokens, ``hidden[:, num_first:-num_last]``.
+
+    That slice only removes the last special token of the texts that fill the whole sequence. In the others it removes
+    padding, and the special token is before that, so the mask has to exclude it.
+
+    Args:
+        mask: [batch, sequence], not zero for the tokens and zero for the padding, on either side.
+        num_first: Number of special tokens before the text.
+        num_last: Number of special tokens after the text, at least 1.
+
+    Returns:
+        Boolean mask [batch, sequence - num_first - num_last]. Texts without other tokens keep the special ones. None
+        without a mask.
+
+    Example:
+        >>> _get_text_mask(torch.tensor([[1, 1, 1, 1, 0], [1, 1, 0, 0, 0]]))
+        tensor([[ True,  True, False],
+                [ True, False, False]])
+    """
+    if mask is None:
+        return None
+    mask = mask.bool()
+    position = mask.cumsum(dim=1)
+    is_text = mask & (position > num_first) & (position <= mask.sum(dim=1, keepdim=True) - num_last)
+    text_mask = torch.where(is_text.any(dim=1, keepdim=True), is_text, mask)
+    return text_mask[:, num_first:-num_last]
+
+
 def _get_pooled_output(transformer_outputs) -> torch.Tensor:
     """Returns a vector for each text: the output of the pooling layer or, for models without one, such as DeBERTa, the
     last hidden state of the first token, which is `[CLS]` in models of the BERT family."""
@@ -250,7 +279,7 @@ class HFTextEncoderImpl(HFTextEncoder):
             hidden = _get_pooled_output(transformer_outputs)
         else:
             hidden = transformer_outputs["last_hidden_state"][:, 1:-1, :]  # bos + [sent] + sep
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
         return {ENCODER_OUTPUT: hidden}
 
     @property
@@ -393,7 +422,7 @@ class ALBERTEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -531,7 +560,7 @@ class MT5Encoder(HFTextEncoder):
             attention_mask=mask,
         )
         hidden = transformer_outputs[0][:, 1:-1, :]
-        hidden = self.reduce_sequence(hidden)
+        hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -650,7 +679,7 @@ class XLMRoBERTaEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -792,7 +821,7 @@ class BERTEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -947,7 +976,7 @@ class XLMEncoder(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         hidden = transformer_outputs[0]
-        hidden = self.reduce_sequence(hidden)
+        hidden = self.reduce_sequence(hidden, mask=mask)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1072,7 +1101,7 @@ class GPTEncoder(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         hidden = transformer_outputs[0]
-        hidden = self.reduce_sequence(hidden)
+        hidden = self.reduce_sequence(hidden, mask=mask)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1194,7 +1223,7 @@ class GPT2Encoder(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         hidden = transformer_outputs[0]
-        hidden = self.reduce_sequence(hidden)
+        hidden = self.reduce_sequence(hidden, mask=mask)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1341,7 +1370,7 @@ class RoBERTaEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]  # bos + [sent] + sep
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1491,7 +1520,7 @@ class XLNetEncoder(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         hidden = transformer_outputs[0]
-        hidden = self.reduce_sequence(hidden)
+        hidden = self.reduce_sequence(hidden, mask=mask)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1615,7 +1644,7 @@ class DistilBERTEncoder(HFTextEncoder):
         hidden = transformer_outputs[0][:, 1:-1, :]
         self.last_inputs = inputs
         self.last_hidden = hidden
-        hidden = self.reduce_sequence(hidden)
+        hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -1749,7 +1778,7 @@ class CamemBERTEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -1876,7 +1905,7 @@ class T5Encoder(HFTextEncoder):
             attention_mask=mask,
         )
         hidden = transformer_outputs[0][:, 0:-1, :]  # [eos token]
-        hidden = self.reduce_sequence(hidden)
+        hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask, num_first=0))
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -2008,7 +2037,7 @@ class ELECTRAEncoder(HFTextEncoder):
             token_type_ids=torch.zeros_like(inputs),
         )
         hidden = transformer_outputs[0][:, 1:-1, :]
-        hidden = self.reduce_sequence(hidden)
+        hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -2124,7 +2153,7 @@ class LongformerEncoder(HFTextEncoder):
             hidden = transformer_outputs[1]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]  # bos + [sent] + sep
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -2259,7 +2288,7 @@ class ModernBERTEncoder(HFTextEncoder):
             hidden = transformer_outputs[0][:, 0, :]
         else:
             hidden = transformer_outputs[0][:, 1:-1, :]
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=_get_text_mask(mask))
 
         return {ENCODER_OUTPUT: hidden}
 
@@ -2387,7 +2416,7 @@ class AutoTransformerEncoder(HFTextEncoder):
             hidden = _get_pooled_output(transformer_outputs)
         else:
             hidden = transformer_outputs["last_hidden_state"]
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=mask)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
