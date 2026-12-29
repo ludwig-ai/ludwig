@@ -45,15 +45,18 @@ class ReduceLROnPLateauCappedDecreases(ReduceLROnPlateau):
     def _reduce_lr(self, epoch=None):
         """Overrides the base ReduceLROnPlateau implementation."""
         self._num_reduce_lr += 1
-        self.apply_lr()
+        # The previous reductions were already applied after the last training step.
+        self._scale_lr(self.factor)
 
     def apply_lr(self):
-        if self._num_reduce_lr == 0:
-            return
+        """Applies all reductions to the learning rate that the train scheduler has just set."""
+        if self._num_reduce_lr > 0:
+            self._scale_lr(math.pow(self.factor, self._num_reduce_lr))
 
+    def _scale_lr(self, scale: float):
         for i, param_group in enumerate(self.optimizer.param_groups):
             old_lr = float(param_group["lr"])
-            new_lr = max(old_lr * math.pow(self.factor, self._num_reduce_lr), self.min_lrs[i])
+            new_lr = max(old_lr * scale, self.min_lrs[i])
             if old_lr - new_lr > self.eps:
                 param_group["lr"] = new_lr
                 logger.info(f"From ReduceLROnPLateauCappedDecreases, reducing learning rate to {new_lr}")
@@ -70,9 +73,9 @@ class LRScheduler:
         self.config = config
         self.optimizer = optimizer
 
-        # Scheduler updated each training step
-        self.step_info = StepInfo(steps_per_checkpoint, total_steps, self.config)
-        self._train_scheduler = get_schedule_with_warmup_and_decay(self.config, self.optimizer, self.step_info)
+        # A one-cycle schedule lowers the lr of the optimizer and stores the peak as max_lr. Remember the peaks from
+        # before a checkpoint is loaded, because those of checkpoints from before 0.18.16 are far too low.
+        self._peak_lrs = [group.get("max_lr", group["lr"]) for group in optimizer.param_groups]
 
         # Scheduler updated each eval step
         self._eval_scheduler = None
@@ -86,13 +89,41 @@ class LRScheduler:
                 patience=self.config.reduce_on_plateau_patience,
             )
 
-    def step(self):
-        """Called every step of training."""
+        # Scheduler updated each training step
+        self.set_steps(steps_per_checkpoint, total_steps)
+
+    def set_steps(self, steps_per_checkpoint: int, total_steps: int, completed_steps: int = 0):
+        """Fits the schedule to the number of steps of the training run, which is known only when the run starts.
+
+        This changes the scheduler in place because checkpoints save its state.
+
+        Args:
+            steps_per_checkpoint: The number of training steps between evaluations.
+            total_steps: The number of training steps of the whole run.
+            completed_steps: The number of training steps done before the run was resumed.
+        """
+        self.step_info = StepInfo(steps_per_checkpoint, total_steps, self.config)
+        self._train_scheduler = get_schedule_with_warmup_and_decay(
+            self.config, self.optimizer, self.step_info, self._peak_lrs
+        )
+
+        # Repeat the steps instead of loading them, as a run can be resumed with a different number of total steps.
+        for _ in range(min(completed_steps, total_steps)):
+            self._step_train_scheduler()
+        # Every step sets the learning rate anew, so the reductions only matter after the last one.
+        if completed_steps > 0 and self._eval_scheduler is not None:
+            self._eval_scheduler.apply_lr()
+
+    def _step_train_scheduler(self):
         with warnings.catch_warnings():
             # The schedule counts training steps, which include the batches that only accumulate gradients, so with
             # gradient accumulation it moves before the first optimizer step, as intended.
             warnings.filterwarnings("ignore", message=r"Detected call of `lr_scheduler.step\(\)` before")
             self._train_scheduler.step()
+
+    def step(self):
+        """Called every step of training."""
+        self._step_train_scheduler()
 
         if self._eval_scheduler is not None:
             # We apply this scheduler every eval step, not train step, so we don't want to call step() here.
@@ -138,7 +169,9 @@ class LRScheduler:
         }
 
     def load_state_dict(self, d: dict[str, Any]):
-        self._train_scheduler.load_state_dict(d["train_scheduler_state"])
+        # Before the number of steps is known, the schedule can differ from the saved one. `set_steps` continues it.
+        if self.step_info.num_training_steps > 0:
+            self._train_scheduler.load_state_dict(d["train_scheduler_state"])
         if self._eval_scheduler is not None:
             self._eval_scheduler.load_state_dict(d["eval_scheduler_state"])
 
@@ -173,8 +206,22 @@ def get_schedule_with_warmup_and_decay(
     config: LRSchedulerConfig,
     optimizer: Optimizer,
     step_info: StepInfo,
+    peak_lrs: list[float],
 ) -> LambdaLR:
-    """Creates a learning rate scheduler that updates each training step."""
+    """Creates a learning rate scheduler that updates each training step.
+
+    Args:
+        config: The config of the schedule.
+        optimizer: The optimizer whose learning rate follows the schedule.
+        step_info: The number of steps of the training run.
+        peak_lrs: The peak of a one-cycle schedule for each parameter group, unless the config has a `max_lr`.
+
+    Returns:
+        The scheduler, to step after every training step.
+
+    Example:
+        >>> get_schedule_with_warmup_and_decay(config, optimizer, StepInfo(10, 100, config), peak_lrs=[0.001])
+    """
     decay = config.decay
 
     # OneCycleLR manages warmup and decay internally - skip the SequentialLR wrapper.
@@ -184,7 +231,7 @@ def get_schedule_with_warmup_and_decay(
                 "decay='one_cycle' includes its own warmup phase controlled by `pct_start`. "
                 "The `warmup_fraction`/`warmup_evaluations` settings will be ignored."
             )
-        return init_one_cycle(config, optimizer, step_info)
+        return init_one_cycle(config, optimizer, step_info, peak_lrs)
 
     # WSD manages its own warmup internally via wsd_warmup_fraction.
     if decay == "wsd" and step_info.num_warmup_steps > 0:
@@ -316,6 +363,7 @@ def init_one_cycle(
     config: LRSchedulerConfig,
     optimizer: Optimizer,
     step_info: StepInfo,
+    peak_lrs: list[float],
 ) -> OneCycleLR:
     """1cycle policy (Smith & Topin, 2018).
 
@@ -334,15 +382,10 @@ def init_one_cycle(
     if not total_steps:
         total_steps = 1  # Avoid division-by-zero during dummy init
 
-    # Determine max_lr: use config override or fall back to optimizer's param-group lr.
-    if config.max_lr is not None:
-        max_lr = config.max_lr
-    else:
-        max_lr = max(pg["lr"] for pg in optimizer.param_groups)
-
     return OneCycleLR(
         optimizer,
-        max_lr=max_lr,
+        # Parameter groups can have different learning rates, such as those of LoRA+.
+        max_lr=config.max_lr if config.max_lr is not None else peak_lrs,
         total_steps=total_steps,
         pct_start=config.pct_start,
         div_factor=config.div_factor,

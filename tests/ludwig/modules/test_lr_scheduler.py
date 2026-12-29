@@ -6,7 +6,7 @@ import pytest
 from torch.optim import SGD
 
 from ludwig.features.number_feature import NumberInputFeature, NumberOutputFeature
-from ludwig.modules.lr_scheduler import LRScheduler
+from ludwig.modules.lr_scheduler import decay_registry, LRScheduler
 from ludwig.schema.encoders.base import DenseEncoderConfig
 from ludwig.schema.features.number_feature import ECDNumberOutputFeatureConfig, NumberInputFeatureConfig
 from ludwig.schema.lr_scheduler import LRSchedulerConfig
@@ -294,3 +294,133 @@ def test_lr_scheduler_save_load():
     assert lr != optimizer.param_groups[0]["lr"]
     assert optimizer.param_groups[0]["lr"] == optimizer2.param_groups[0]["lr"]
     assert scheduler.state_dict() == scheduler2.state_dict()
+
+
+def test_lr_scheduler_one_cycle_peaks_at_the_base_learning_rate():
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    optimizer = SGD(module.parameters(), lr=0.5, momentum=0.9)
+    config = LRSchedulerConfig(decay="one_cycle", pct_start=0.5)
+    # The trainer creates a first schedule before it knows the number of steps.
+    LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=0, total_steps=0)
+    scheduler = LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=10, total_steps=100)
+
+    lrs = []
+    for _ in range(100):
+        lrs.append(optimizer.param_groups[0]["lr"])
+        scheduler.step()
+    assert max(lrs) == pytest.approx(0.5, rel=0.01)
+
+
+def test_lr_scheduler_one_cycle_keeps_the_learning_rates_of_parameter_groups():
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    weights, biases = [], []
+    for parameter in module.parameters():
+        (weights if parameter.ndim > 1 else biases).append(parameter)
+    optimizer = SGD([{"params": weights, "lr": 0.5}, {"params": biases, "lr": 0.1}], momentum=0.9)
+    scheduler = LRScheduler(LRSchedulerConfig(decay="one_cycle"), optimizer, steps_per_checkpoint=0, total_steps=0)
+    scheduler.set_steps(steps_per_checkpoint=10, total_steps=100)
+
+    lrs = []
+    for _ in range(100):
+        lrs.append([group["lr"] for group in optimizer.param_groups])
+        scheduler.step()
+    assert [max(group_lrs) for group_lrs in zip(*lrs)] == pytest.approx([0.5, 0.1], rel=0.01)
+
+
+def test_lr_scheduler_one_cycle_repairs_the_peak_of_old_checkpoints():
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    config = LRSchedulerConfig(decay="one_cycle")
+    optimizer = SGD(module.parameters(), lr=0.5, momentum=0.9)
+    scheduler = LRScheduler(config, optimizer, steps_per_checkpoint=0, total_steps=0)
+    old_state = optimizer.state_dict()
+    # Before 0.18.16, the peak was the lowest learning rate of a first schedule.
+    old_state["param_groups"][0].update(lr=2e-6, initial_lr=8e-8, max_lr=2e-6, min_lr=8e-12)
+    optimizer.load_state_dict(old_state)
+
+    scheduler.set_steps(steps_per_checkpoint=10, total_steps=100, completed_steps=30)
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(0.5, rel=0.01)
+
+
+@pytest.mark.parametrize("interrupted_step", [25, 30], ids=["between_evaluations", "after_reduction"])
+@pytest.mark.parametrize("total_steps", [40, 60])
+@pytest.mark.parametrize("decay", [*decay_registry, "one_cycle"])
+def test_lr_scheduler_continues_when_resuming(decay: str | None, total_steps: int, interrupted_step: int):
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    config = LRSchedulerConfig(decay=decay, warmup_fraction=0.2, reduce_on_plateau=2, reduce_on_plateau_patience=0)
+
+    def start(num_steps: int, checkpoint: tuple | None = None):
+        # As in the trainer, the number of steps is known only after the checkpoint is loaded.
+        optimizer = SGD(module.parameters(), lr=0.5, momentum=0.9)
+        scheduler = LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=0, total_steps=0)
+        completed_steps = 0
+        if checkpoint is not None:
+            optimizer_state, scheduler_state, completed_steps = checkpoint
+            optimizer.load_state_dict(optimizer_state)
+            scheduler.load_state_dict(scheduler_state)
+        scheduler.set_steps(steps_per_checkpoint=10, total_steps=num_steps, completed_steps=completed_steps)
+        return optimizer, scheduler
+
+    progress_tracker = get_new_progress_tracker(
+        batch_size=64,
+        best_eval_metric_value=sys.float_info.max,
+        best_increase_batch_size_eval_metric=sys.float_info.max,
+        learning_rate=0.5,
+        output_features={"output1": None},
+    )
+
+    def train(optimizer, scheduler, first_step: int, last_step: int) -> list[float]:
+        lrs = []
+        for step in range(first_step, last_step):
+            lrs.append(optimizer.param_groups[0]["lr"])
+            scheduler.step()
+            if (step + 1) % 10 == 0:
+                # The loss never improves, so every evaluation after the first one reduces the learning rate.
+                progress_tracker.train_metrics["output1"]["loss"].append(TrainerMetric(epoch=0, step=step, value=1.0))
+                scheduler.eval_step(progress_tracker, "output1")
+        return lrs
+
+    expected = train(*start(total_steps), 0, total_steps)
+
+    # The run that is interrupted may have fewer steps than the one that resumes it.
+    optimizer, scheduler = start(40)
+    train(optimizer, scheduler, 0, interrupted_step)
+    resumed = start(total_steps, checkpoint=(optimizer.state_dict(), scheduler.state_dict(), interrupted_step))
+    assert train(*resumed, interrupted_step, total_steps) == pytest.approx(expected[interrupted_step:])
+
+
+def test_reduce_on_plateau_applies_each_reduction_once():
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    optimizer = SGD(module.parameters(), lr=1.0)
+    config = LRSchedulerConfig(reduce_on_plateau=3, reduce_on_plateau_patience=0, reduce_on_plateau_rate=0.1)
+    scheduler = LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=1, total_steps=10)
+    progress_tracker = get_new_progress_tracker(
+        batch_size=64,
+        best_eval_metric_value=sys.float_info.max,
+        best_increase_batch_size_eval_metric=sys.float_info.max,
+        learning_rate=1.0,
+        output_features={"output1": None},
+    )
+
+    # The loss never improves, so every evaluation after the first one reduces the learning rate.
+    lrs = []
+    for step in range(5):
+        scheduler.step()
+        progress_tracker.train_metrics["output1"]["loss"].append(TrainerMetric(epoch=0, step=step, value=1.0))
+        scheduler.eval_step(progress_tracker, "output1")
+        lrs.append(optimizer.param_groups[0]["lr"])
+    assert lrs == pytest.approx([1.0, 0.1, 0.01, 0.001, 0.001])
+
+
+def test_continuing_the_schedule_logs_each_reduction_once(caplog):
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    optimizer = SGD(module.parameters(), lr=1.0)
+    config = LRSchedulerConfig(reduce_on_plateau=1, reduce_on_plateau_patience=0)
+    scheduler = LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=0, total_steps=0)
+    state = scheduler.state_dict()
+    state["eval_scheduler_state"]["_num_reduce_lr"] = 1
+    scheduler.load_state_dict(state)
+
+    with caplog.at_level("INFO", logger="ludwig"):
+        scheduler.set_steps(steps_per_checkpoint=10, total_steps=100, completed_steps=50)
+    assert len([message for message in caplog.messages if "reducing learning rate" in message]) == 1
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(0.1)

@@ -317,7 +317,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             self.base_learning_rate,
         )
 
-        # NOTE: This is a partially configured LRScheduler. It will be updated in the first call to train_step.
+        # NOTE: This is a partially configured LRScheduler. It will be updated when the training starts.
         self.scheduler = LRScheduler(self.config.learning_rate_scheduler, self.optimizer, 0, 0)
 
     def _set_optimizer_mode(self, is_training: bool) -> None:
@@ -1099,12 +1099,11 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                         self.total_steps, final_steps_per_checkpoint, self.epochs
                     )
 
-                # Initialize the learning rate scheduler.
-                self.scheduler = LRScheduler(
-                    self.config.learning_rate_scheduler,
-                    self.optimizer,
+                # Fit the learning rate schedule to the steps of this run, and continue it if the run was resumed.
+                self.scheduler.set_steps(
                     steps_per_checkpoint=final_steps_per_checkpoint,
                     total_steps=self.total_steps,
+                    completed_steps=progress_tracker.steps,
                 )
 
                 if self.is_coordinator():
