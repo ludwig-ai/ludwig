@@ -470,18 +470,16 @@ class ParallelCNN(SequenceEncoder):
         # shape=(?, sequence_length, embedding_size)
         hidden = embedded_sequence
         if mask is not None:
-            # Padding must act like the zeros that the convolutions add at both ends.
             mask = unmask_empty_sequences(mask)
-            hidden = hidden.masked_fill(~mask.unsqueeze(-1), 0)
 
         # ================ Conv Layers ================
         hidden = self.parallel_conv1d(hidden, mask=mask)
+        if mask is not None:
+            mask = self.parallel_conv1d.get_output_mask(mask)
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
-            # The mask does not fit the output of convolutions with strides, pooling or "valid" padding.
-            has_same_length = mask is not None and hidden.shape[1] == mask.shape[1]
-            hidden = self.reduce_sequence(hidden, mask=mask if has_same_length else None)
+            hidden = self.reduce_sequence(hidden, mask=mask)
 
             # ================ FC Layers ================
             hidden = self.fc_stack(hidden, mask=mask)
@@ -748,7 +746,8 @@ class StackedCNN(SequenceEncoder):
         Args:
             inputs: The input sequence fed into the encoder.
                 Shape: [batch x sequence length], type torch.int32.
-            mask: Input mask (unused, not yet implemented).
+            mask: Input mask, False for the padding.
+                Shape: [batch x sequence length].
         """
         # ================ Embeddings ================
         if self.should_embed:
@@ -760,13 +759,17 @@ class StackedCNN(SequenceEncoder):
 
         # shape=(?, sequence_length, embedding_size)
         hidden = embedded_sequence
+        if mask is not None:
+            mask = unmask_empty_sequences(mask)
 
         # ================ Conv Layers ================
         hidden = self.conv1d_stack(hidden, mask=mask)
+        if mask is not None:
+            mask = self.conv1d_stack.get_output_mask(mask)
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=mask)
 
             # ================ FC Layers ================
             hidden = self.fc_stack(hidden, mask=mask)
@@ -993,7 +996,8 @@ class StackedParallelCNN(SequenceEncoder):
         Args:
             inputs: The input sequence fed into the encoder.
                 Shape: [batch x sequence length], type torch.int32.
-            mask: Input mask (unused, not yet implemented).
+            mask: Input mask, False for the padding.
+                Shape: [batch x sequence length].
         """
         # ================ Embeddings ================
         if self.should_embed:
@@ -1005,13 +1009,17 @@ class StackedParallelCNN(SequenceEncoder):
 
         # shape=(?, sequence_length, embedding_size)
         hidden = embedded_sequence
+        if mask is not None:
+            mask = unmask_empty_sequences(mask)
 
         # ================ Conv Layers ================
         hidden = self.parallel_conv1d_stack(hidden, mask=mask)
+        if mask is not None:
+            mask = self.parallel_conv1d_stack.get_output_mask(mask)
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=mask)
 
             # ================ FC Layers ================
             hidden = self.fc_stack(hidden, mask=mask)
@@ -1455,7 +1463,8 @@ class StackedCNNRNN(SequenceEncoder):
         Args:
             inputs: The input sequence fed into the encoder.
                 Shape: [batch x sequence length], type torch.int32.
-            mask: Input mask (unused, not yet implemented).
+            mask: Input mask, False for the padding.
+                Shape: [batch x sequence length].
         """
         # ================ Embeddings ================
         if self.should_embed:
@@ -1467,16 +1476,20 @@ class StackedCNNRNN(SequenceEncoder):
 
         # shape=(?, sequence_length, embedding_size)
         hidden = embedded_sequence
+        if mask is not None:
+            mask = unmask_empty_sequences(mask)
 
         # ================ Conv Layers ================
         hidden = self.conv1d_stack(hidden, mask=mask)
+        if mask is not None:
+            mask = self.conv1d_stack.get_output_mask(mask)
 
         # ================ Recurrent Layers ================
-        hidden, final_state = self.recurrent_stack(hidden)
+        hidden, final_state = self.recurrent_stack(hidden, mask=mask)
 
         # ================ Sequence Reduction ================
         if self.reduce_output is not None:
-            hidden = self.reduce_sequence(hidden)
+            hidden = self.reduce_sequence(hidden, mask=mask)
 
             # ================ FC Layers ================
             hidden = self.fc_stack(hidden, mask=mask)

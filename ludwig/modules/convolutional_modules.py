@@ -21,7 +21,7 @@ import torch.nn as nn
 
 from ludwig.modules.initializer_modules import get_initializer
 from ludwig.utils.image_utils import get_img_output_shape
-from ludwig.utils.torch_utils import get_activation, LudwigModule
+from ludwig.utils.torch_utils import fill_padding, get_activation, LudwigModule
 
 logger = logging.getLogger(__name__)
 
@@ -123,10 +123,54 @@ class Conv1DLayer(LudwigModule):
         """Returns the size of the input tensor without the batch dimension."""
         return torch.Size([self.max_sequence_length, self.in_channels])
 
+    def get_output_mask(self, mask: torch.Tensor) -> torch.Tensor:
+        """Returns the mask of the output, which is shorter than the input with strides, pooling or "valid" padding.
+
+        An output element counts if the input elements that it covers have any that is not padding. "same" convolutions
+        only cover the center of the kernel, so that they do not make the sequence longer.
+
+        Args:
+            mask: [batch_size, seq_size], False for the padding.
+
+        Returns:
+            Boolean mask [batch_size, output_seq_size].
+
+        Example:
+            >>> layer = Conv1DLayer(pool_size=2)
+            >>> layer.get_output_mask(torch.tensor([[True, True, True, False, False, False]]))
+            tensor([[ True,  True, False]])
+        """
+        if self.padding == "same":
+            kernel_size, use_ceil = self.stride, True
+        else:
+            kernel_size, use_ceil = self.dilation * (self.kernel_size - 1) + 1, False
+        mask = nn.functional.max_pool1d(mask.float().unsqueeze(1), kernel_size, self.stride, ceil_mode=use_ceil)
+        if self.pool_size is not None:
+            mask = nn.functional.max_pool1d(mask, self.pool_size, self.pool_strides, self.pool_padding)
+        return mask.squeeze(1) > 0
+
     def forward(self, inputs, training=None, mask=None):
+        """Applies the convolution, normalization, activation, dropout and pooling.
+
+        Args:
+            inputs: [batch_size, seq_size, in_channels]
+            training: Not used.
+            mask: [batch_size, seq_size], False for the padding, whose content then does not change the output.
+
+        Returns:
+            [batch_size, output_seq_size, out_channels], which is zero for the padding if there is a mask.
+
+        Example:
+            >>> inputs, mask = torch.ones(1, 4, 1), torch.tensor([[True, True, False, False]])
+            >>> Conv1DLayer(out_channels=8, pool_size=2)(inputs, mask=mask).shape
+            torch.Size([1, 2, 8])
+        """
         # inputs: [batch_size, seq_size, in_channels]
         # in Torch nomenclature (N, L, C)
         hidden = inputs
+        if mask is not None:
+            # Padding must act like the zeros that the convolution adds at both ends.
+            hidden = fill_padding(hidden, mask, 0)
 
         # put in torch compatible form [batch_size, in_channels, seq_size]
         hidden = hidden.transpose(1, 2)
@@ -138,6 +182,8 @@ class Conv1DLayer(LudwigModule):
 
         # revert back to normal form [batch_size, seq_size, out_channels]
         hidden = hidden.transpose(1, 2)
+        if mask is not None:
+            hidden = fill_padding(hidden, self.get_output_mask(mask), 0)
 
         return hidden  # (batch_size, seq_size, out_channels)
 
@@ -273,12 +319,19 @@ class Conv1DStack(LudwigModule):
         """Returns the size of the input tensor without the batch dimension."""
         return torch.Size([self.max_sequence_length, self.in_channels])
 
+    def get_output_mask(self, mask: torch.Tensor) -> torch.Tensor:
+        """Returns the mask of the output, see ``Conv1DLayer.get_output_mask``."""
+        for layer in self.stack:
+            mask = layer.get_output_mask(mask)
+        return mask
+
     def forward(self, inputs, mask=None):
         hidden = inputs
 
-        # todo: enumerate for debugging, remove after testing
-        for _i, layer in enumerate(self.stack):
-            hidden = layer(hidden)
+        for layer in self.stack:
+            hidden = layer(hidden, mask=mask)
+            if mask is not None:
+                mask = layer.get_output_mask(mask)
 
         if hidden.shape[1] == 0:
             raise ValueError(
@@ -400,6 +453,13 @@ class ParallelConv1D(LudwigModule):
         """Returns the size of the input tensor without the batch dimension."""
         return torch.Size([self.max_sequence_length, self.in_channels])
 
+    def get_output_mask(self, mask: torch.Tensor) -> torch.Tensor:
+        """Returns the mask of the output, where an element counts if it does in any of the parallel layers.
+
+        See ``Conv1DLayer.get_output_mask``.
+        """
+        return torch.stack([layer.get_output_mask(mask) for layer in self.parallel_layers]).any(dim=0)
+
     def forward(self, inputs, mask=None):
         # inputs: [batch_size, seq_size, in_channels)
 
@@ -407,7 +467,7 @@ class ParallelConv1D(LudwigModule):
         hiddens = []
 
         for layer in self.parallel_layers:
-            hiddens.append(layer(hidden))
+            hiddens.append(layer(hidden, mask=mask))
         hidden = torch.cat(hiddens, 2)
 
         if hidden.shape[1] == 0:
@@ -525,11 +585,19 @@ class ParallelConv1DStack(LudwigModule):
         """Returns the size of the input tensor without the batch dimension."""
         return torch.Size([self.max_sequence_length, self.in_channels])
 
+    def get_output_mask(self, mask: torch.Tensor) -> torch.Tensor:
+        """Returns the mask of the output, see ``Conv1DLayer.get_output_mask``."""
+        for layer in self.stack:
+            mask = layer.get_output_mask(mask)
+        return mask
+
     def forward(self, inputs, mask=None):
         hidden = inputs
 
         for layer in self.stack:
-            hidden = layer(hidden)
+            hidden = layer(hidden, mask=mask)
+            if mask is not None:
+                mask = layer.get_output_mask(mask)
 
         if hidden.shape[2] == 0:
             raise ValueError(

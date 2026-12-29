@@ -165,7 +165,60 @@ def test_transformer_ignores_padding(reduce_output: str, position_encoding: str)
     assert not torch.allclose(output, other_tokens, atol=1e-3)
 
 
-def test_parallel_cnn_with_pooling_accepts_a_mask():
-    encoder = ParallelCNN(vocab=list("abcdef"), max_sequence_length=9, num_filters=8, pool_size=2)
-    tokens = torch.tensor([[1, 3, 4, 5, 3, 1, 2, 2, 2]])
-    assert encoder(tokens, mask=tokens != 2)[ENCODER_OUTPUT].shape[1:] == encoder.output_shape
+@pytest.mark.parametrize("reduce_output", ["last", "sum", "mean", "max", "attention", None])
+@pytest.mark.parametrize(
+    "encoder_type,parameters",
+    [
+        (ParallelCNN, {"pool_size": 2}),
+        (StackedCNN, {"num_conv_layers": 2, "filter_size": 3, "pool_size": 2}),
+        (StackedCNN, {"num_conv_layers": 2, "filter_size": 3, "pool_size": 2, "pool_function": "average"}),
+        (StackedCNN, {"num_conv_layers": 2, "filter_size": 3, "padding": "valid", "strides": 2, "pool_size": None}),
+        (StackedParallelCNN, {"num_stacked_layers": 2}),
+        (StackedParallelCNN, {"num_stacked_layers": 2, "pool_size": 2}),
+        (StackedCNNRNN, {"num_conv_layers": 2, "filter_size": 3, "pool_size": 2}),
+    ],
+)
+def test_cnn_encoders_ignore_padding(encoder_type: type, parameters: dict, reduce_output: str | None):
+    """These encoders make the sequence shorter, so it is the content of the padding that must not matter."""
+    torch.manual_seed(RANDOM_SEED)
+    encoder = encoder_type(
+        vocab=list("abcdef"), max_sequence_length=24, num_filters=8, reduce_output=reduce_output, **parameters
+    ).eval()
+    is_right_padded = torch.arange(24) < 9
+    mask = torch.stack([is_right_padded, is_right_padded.flip(0)])
+    tokens = torch.randint(3, 6, (2, 24)).masked_fill(~mask, 2)
+
+    output = encoder(tokens, mask=mask)[ENCODER_OUTPUT]
+    other_padding = encoder(tokens.masked_fill(~mask, 0), mask=mask)[ENCODER_OUTPUT]
+    other_tokens = encoder(torch.where(mask, (tokens + 1) % 6, tokens), mask=mask)[ENCODER_OUTPUT]
+
+    assert output.shape[1:] == encoder.output_shape
+    torch.testing.assert_close(output, other_padding)
+    assert not torch.allclose(output, other_tokens, atol=1e-4)
+
+
+@pytest.mark.parametrize("reduce_output", ["last", "sum", "mean", "max"])
+@pytest.mark.parametrize("encoder_type", [StackedCNN, StackedCNNRNN])
+def test_amount_of_padding_does_not_change_the_output_of_cnn_encoders(encoder_type: type, reduce_output: str):
+    torch.manual_seed(RANDOM_SEED)
+    encoder = encoder_type(
+        vocab=list("abcdef"),
+        max_sequence_length=32,
+        num_filters=8,
+        num_conv_layers=2,
+        filter_size=3,
+        pool_size=2,
+        reduce_output=reduce_output,
+    ).eval()
+    # The pooling makes the sequence 4 times shorter, so padding on the left must have a multiple of that length.
+    tokens = torch.tensor([[1, 3, 4, 5, 3, 1, 4, 5]])
+    padding = torch.full((1, 16), 2)
+    outputs = []
+    for padded_tokens in (
+        torch.cat([tokens, padding[:, :8]], dim=1),
+        torch.cat([tokens, padding], dim=1),
+        torch.cat([padding[:, :8], tokens, padding[:, :8]], dim=1),
+    ):
+        outputs.append(encoder(padded_tokens, mask=padded_tokens != 2)[ENCODER_OUTPUT])
+    torch.testing.assert_close(outputs[1], outputs[0], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(outputs[2], outputs[0], atol=1e-5, rtol=1e-5)

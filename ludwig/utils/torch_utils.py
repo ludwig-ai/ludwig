@@ -156,6 +156,25 @@ def sequence_mask(lengths: torch.Tensor, maxlen: int | None = None, dtype: torch
 
 
 @DeveloperAPI
+def fill_padding(sequence: torch.Tensor, mask: torch.Tensor, value: float) -> torch.Tensor:
+    """Fills the padding of sequences.
+
+    Args:
+        sequence: A tensor of shape [batch size x sequence length x ...].
+        mask: A boolean tensor of shape [batch size x sequence length], False for the padding.
+        value: The value to fill it with.
+
+    Returns:
+        A tensor of the shape of the sequence.
+
+    Example:
+        >>> fill_padding(torch.tensor([[1.0, 2.0, 3.0]]), torch.tensor([[True, True, False]]), 0)
+        tensor([[1., 2., 0.]])
+    """
+    return sequence.masked_fill(~mask.view(*mask.shape, *[1] * (sequence.dim() - 2)), value)
+
+
+@DeveloperAPI
 def unmask_empty_sequences(mask: torch.Tensor) -> torch.Tensor:
     """Keeps all elements of the sequences that only have padding: there must be something to average or attend to.
 
