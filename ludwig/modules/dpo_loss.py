@@ -24,6 +24,11 @@ def compute_token_log_probs(logits: torch.Tensor, labels: torch.Tensor) -> torch
     Returns:
         Per-example sum of log probabilities (only for non-ignored tokens).
         Shape: [batch]
+
+    Example:
+        >>> logits, labels = torch.zeros(1, 3, 4), torch.tensor([[-100, -100, 1]])
+        >>> round(compute_token_log_probs(logits, labels).item(), 4)  # log(1 / 4) for the only scored token
+        -1.3863
     """
     # Shift for next-token prediction: logits predict next token
     shift_labels = labels[:, 1:].contiguous()
