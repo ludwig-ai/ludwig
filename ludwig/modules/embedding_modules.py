@@ -213,14 +213,14 @@ class EmbedSet(LudwigModule):
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         """
         Params:
-            inputs: Boolean multi-hot tensor of size [batch x vocab_size], where
-                    inputs[b, i] indicates that token i is present in sample b.
+            inputs: Multi-hot tensor of size [batch x vocab_size], where inputs[b, i] indicates that token i is present
+                    in sample b. Fractions weigh the tokens, so the mean of several sets gives their mean embedding,
+                    which is the baseline of explanations.
         """
-        present = inputs.bool()
-        indices = present.long() * self.vocab_indices
+        indices = (inputs != 0).long() * self.vocab_indices
         embedded = self.embeddings(indices)
-        # Zero out absent tokens with the original multi-hot mask, not the indices.
-        embedded = embedded * present.unsqueeze(-1)
+        # Absent tokens look up the embedding of token 0, so weigh by the inputs, which are 0 for them.
+        embedded = embedded * inputs.unsqueeze(-1).to(embedded.dtype)
         # Sum over all positive tokens
         embedded = self.aggregation_function(embedded, dim=1)
         if self.dropout:

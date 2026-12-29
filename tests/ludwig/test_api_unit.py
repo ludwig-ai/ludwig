@@ -1,6 +1,9 @@
 """Unit tests for LudwigModel API edge cases."""
 
+import json
 import logging
+import os
+from collections.abc import Callable
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -487,3 +490,41 @@ def test_evaluate_callbacks_fire_in_order(tmpdir):
     assert "on_evaluation_start" in cb.calls
     assert "on_evaluation_end" in cb.calls
     assert cb.calls.index("on_evaluation_start") < cb.calls.index("on_evaluation_end")
+
+
+def test_saved_models_with_outdated_set_embeddings_warn(tmpdir, caplog):
+    """Loading or resuming a model with set inputs from before 0.18.15 warns that it has to be trained again."""
+    df = pd.DataFrame({"tags": ["a b", "b c", "a c", "c"] * 25, "y": [0.0, 1.0, 2.0, 3.0] * 25})
+    config = {
+        "input_features": [{"name": "tags", "type": "set"}],
+        "output_features": [{"name": "y", "type": "number"}],
+        "trainer": {"train_steps": 1, "batch_size": 32},
+    }
+    model = LudwigModel(config, backend="local", logging_level=logging.WARNING)
+    results = model.train(df, output_directory=str(tmpdir), skip_save_processed_input=True)
+    output_directory = results.output_directory
+    model_dir = os.path.join(output_directory, "model")
+    config_path = os.path.join(model_dir, "model_hyperparameters.json")
+    with open(config_path) as f:
+        saved_config = json.load(f)
+
+    def warnings_with_version(version: str, action: Callable) -> list[str]:
+        with open(config_path, "w") as f:
+            json.dump({**saved_config, "ludwig_version": version}, f)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="ludwig"):
+            action()
+        return [message for message in caplog.messages if "Train the model again" in message]
+
+    def load():
+        LudwigModel.load(model_dir, backend="local", logging_level=logging.WARNING)
+
+    def resume():
+        LudwigModel(config, backend="local", logging_level=logging.WARNING).train(
+            df, model_resume_path=output_directory, skip_save_processed_input=True
+        )
+
+    for action in (load, resume):
+        (warning,) = warnings_with_version("0.18.14", action)
+        assert "['tags']" in warning
+    assert not warnings_with_version("0.18.15", load)

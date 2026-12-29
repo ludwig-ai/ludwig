@@ -126,3 +126,10 @@ def test_embed_set_dense_weights_and_gradients_are_unscaled():
     outputs.sum().backward()
     expected_grad = torch.tensor([[1.0], [0.0], [0.0], [1.0]], device=DEVICE).expand_as(weights)
     torch.testing.assert_close(embed.embeddings.weight.grad, expected_grad)
+
+
+def test_embed_set_of_mean_input_is_mean_embedding():
+    """The baseline of explanations is the mean of the samples, which has fractions."""
+    embed = EmbedSet(vocab=["a", "b", "c", "d"], embedding_size=3).to(DEVICE)
+    inputs = torch.tensor([[1.0, 0.0, 0.0, 1.0], [1.0, 1.0, 0.0, 0.0]], device=DEVICE)
+    torch.testing.assert_close(embed(inputs.mean(dim=0, keepdim=True)), embed(inputs).mean(dim=0, keepdim=True))
