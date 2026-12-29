@@ -201,29 +201,29 @@ class EmbedSet(LudwigModule):
         else:
             self.dropout = None
 
-        if aggregation_function == "sum":
-            self.aggregation_function = torch.sum
-        elif aggregation_function == "avg":
-            self.aggregation_function = torch.mean
-        else:
+        if aggregation_function not in {"sum", "avg"}:
             raise ValueError(f"Unsupported aggregation function {aggregation_function}")
+        self.aggregation_function = aggregation_function
 
         self.register_buffer("vocab_indices", torch.arange(self.vocab_size))
 
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         """
         Params:
-            inputs: Boolean multi-hot tensor of size [batch x vocab_size], where
-                    inputs[b, i] indicates that token i is present in sample b.
+            inputs: Multi-hot tensor of size [batch x vocab_size], where inputs[b, i] indicates that token i is present
+                    in sample b. Fractions weigh the tokens, so the mean of several sets gives their mean embedding,
+                    which is the baseline of explanations.
         """
-        # Convert multi-hot input to input of indices
-        inputs = inputs.int() * self.vocab_indices
-        embedded = self.embeddings(inputs.long())
-        # Mask out the 0th embedding
-        mask = torch.unsqueeze(inputs, -1)
-        embedded = embedded * mask
+        indices = (inputs != 0).long() * self.vocab_indices
+        embedded = self.embeddings(indices)
+        # Absent tokens look up the embedding of token 0, so weigh by the inputs, which are 0 for them.
+        weights = inputs.unsqueeze(-1).to(embedded.dtype)
         # Sum over all positive tokens
-        embedded = self.aggregation_function(embedded, dim=1)
+        embedded = torch.sum(embedded * weights, dim=1)
+        if self.aggregation_function == "avg":
+            # Average over the tokens of the set, not over the vocabulary. The embedding of an empty set is 0.
+            total_weights = torch.sum(weights, dim=1)
+            embedded = embedded / total_weights.masked_fill(total_weights == 0, 1)
         if self.dropout:
             embedded = self.dropout(embedded)
         return embedded

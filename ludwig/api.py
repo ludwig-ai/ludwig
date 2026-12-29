@@ -54,6 +54,7 @@ from ludwig.constants import (
     MODEL_LLM,
     MODEL_TYPE,
     PROC_COLUMN,
+    SET,
     TEST,
     TIMESERIES,
     TRAINER,
@@ -144,6 +145,28 @@ def _get_response_start_token_version(config: ModelConfigDict) -> str | None:
     if not is_trained_llm or version is None or Version(version).release >= (0, 18, 3):
         return None
     return version
+
+
+def _warn_if_set_embeddings_are_outdated(config: ModelConfigDict) -> None:
+    """Warns if a saved model has set input features whose embeddings were trained with the wrong weights.
+
+    Before 0.18.15, the embedding of each element of a set was multiplied by its index in the vocabulary.
+
+    Args:
+        config: The saved config of the model, as it is in the file.
+
+    Example:
+        >>> _warn_if_set_embeddings_are_outdated({"input_features": [], "ludwig_version": "0.18.14"})
+    """
+    if Version(config.get("ludwig_version", "0.0")).release >= (0, 18, 15):
+        return
+    names = [feature["name"] for feature in config.get("input_features") or [] if feature.get(TYPE) == SET]
+    if names:
+        logger.warning(
+            f"The set input features {names} of this model were trained by a version of Ludwig before 0.18.15, which "
+            "multiplied the embedding of each element by its index in the vocabulary. This is fixed, so the "
+            "predictions of the model are different now. Train the model again from scratch."
+        )
 
 
 def _adds_start_token(model: BaseModel) -> bool:
@@ -355,7 +378,10 @@ class LudwigModel:
                 output_directory = model_resume_path
                 saved_config_path = os.path.join(model_resume_path, MODEL_FILE_NAME, MODEL_HYPERPARAMETERS_FILE_NAME)
                 if path_exists(saved_config_path):
-                    response_start_token_version = _get_response_start_token_version(load_json(saved_config_path))
+                    saved_config = load_json(saved_config_path)
+                    response_start_token_version = _get_response_start_token_version(saved_config)
+                    if self.backend.is_coordinator():
+                        _warn_if_set_embeddings_are_outdated(saved_config)
                 # The weights belong to the vocabularies and statistics of the original training. They can differ from
                 # those of the dataset, if the file changed or the run started from another model.
                 saved_metadata_path = os.path.join(model_resume_path, MODEL_FILE_NAME, TRAIN_SET_METADATA_FILE_NAME)
@@ -1693,6 +1719,8 @@ class LudwigModel:
         logger.info(f"Loading model from {model_dir}")
         config = backend.broadcast_return(lambda: load_json(os.path.join(model_dir, MODEL_HYPERPARAMETERS_FILE_NAME)))
 
+        if backend.is_coordinator():
+            _warn_if_set_embeddings_are_outdated(config)
         response_start_token_version = _get_response_start_token_version(config)
         config.pop(RESPONSE_START_TOKEN_VERSION, None)
 
