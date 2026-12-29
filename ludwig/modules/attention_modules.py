@@ -18,7 +18,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ludwig.utils.torch_utils import get_activation, LudwigModule
+from ludwig.utils.torch_utils import get_activation, LudwigModule, unmask_empty_sequences
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +173,7 @@ class TransformerBlock(LudwigModule):
 
     def forward(self, inputs, mask=None):
         # inputs [b, s, h]
-        attn_output = self.self_attention(inputs)  # [b, s, h]
+        attn_output = self.self_attention(inputs, mask=mask)  # [b, s, h]
         attn_output = self.dropout1(attn_output)  # [b, s, h]
         ln1_output = self.layernorm1(inputs + attn_output)  # [b, s, h]
         fc_output = self.fully_connected(ln1_output)  # [b, s, h]
@@ -228,6 +228,23 @@ class TransformerStack(LudwigModule):
         return torch.Size([self.max_sequence_length, self.input_size])
 
     def forward(self, inputs, mask=None):
+        """Applies the transformer blocks.
+
+        Args:
+            inputs: [batch, sequence, input_size]
+            mask: [batch, sequence], False for the padding, which the other elements do not attend to.
+
+        Returns:
+            [batch, sequence, hidden_size]
+
+        Example:
+            >>> stack = TransformerStack(input_size=8, max_sequence_length=3, hidden_size=8, num_heads=2)
+            >>> stack(torch.zeros(1, 3, 8), mask=torch.tensor([[True, True, False]])).shape
+            torch.Size([1, 3, 8])
+        """
+        if mask is not None:
+            # Attention has a mask for each head and query: [batch, heads, queries, keys].
+            mask = unmask_empty_sequences(mask)[:, None, None, :]
         hidden = inputs
         for layer in self.layers:
             hidden = layer(hidden, mask=mask)
