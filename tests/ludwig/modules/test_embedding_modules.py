@@ -93,3 +93,36 @@ def test_token_and_position_embedding(
     inputs = torch.randint(0, 2, size=(2, 10)).to(DEVICE)
     outputs = embed(inputs)
     assert outputs.shape[1:] == embed.output_shape
+
+
+@pytest.mark.parametrize("dtype", [torch.bool, torch.int64, torch.float32])
+def test_embed_set_sparse_is_binary_multi_hot(dtype: torch.dtype):
+    vocab = ["a", "b", "c", "d"]
+    embed = EmbedSet(vocab=vocab, embedding_size=len(vocab), representation="sparse").to(DEVICE)
+    inputs = torch.tensor(
+        [
+            [1, 0, 0, 1],
+            [1, 0, 0, 0],
+            [0, 0, 0, 0],
+        ],
+        dtype=dtype,
+        device=DEVICE,
+    )
+    outputs = embed(inputs)
+    torch.testing.assert_close(outputs, inputs.float())
+
+
+def test_embed_set_dense_weights_and_gradients_are_unscaled():
+    vocab = ["a", "b", "c", "d"]
+    embed = EmbedSet(vocab=vocab, embedding_size=3, representation="dense").to(DEVICE)
+    weights = torch.arange(12, dtype=torch.float32, device=DEVICE).reshape(4, 3)
+    with torch.no_grad():
+        embed.embeddings.weight.copy_(weights)
+    inputs = torch.tensor([[True, False, False, True]], device=DEVICE)
+
+    outputs = embed(inputs)
+    torch.testing.assert_close(outputs, (weights[0] + weights[3]).unsqueeze(0))
+
+    outputs.sum().backward()
+    expected_grad = torch.tensor([[1.0], [0.0], [0.0], [1.0]], device=DEVICE).expand_as(weights)
+    torch.testing.assert_close(embed.embeddings.weight.grad, expected_grad)

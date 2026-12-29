@@ -216,12 +216,11 @@ class EmbedSet(LudwigModule):
             inputs: Boolean multi-hot tensor of size [batch x vocab_size], where
                     inputs[b, i] indicates that token i is present in sample b.
         """
-        # Convert multi-hot input to input of indices
-        inputs = inputs.int() * self.vocab_indices
-        embedded = self.embeddings(inputs.long())
-        # Mask out the 0th embedding
-        mask = torch.unsqueeze(inputs, -1)
-        embedded = embedded * mask
+        present = inputs.bool()
+        indices = present.long() * self.vocab_indices
+        embedded = self.embeddings(indices)
+        # Zero out absent tokens with the original multi-hot mask, not the indices.
+        embedded = embedded * present.unsqueeze(-1)
         # Sum over all positive tokens
         embedded = self.aggregation_function(embedded, dim=1)
         if self.dropout:
