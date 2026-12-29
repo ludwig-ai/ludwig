@@ -17,6 +17,7 @@ import logging
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pandas as pd
 import torch
 
 from ludwig.constants import COLUMN, HIDDEN, LOGITS, NAME, PREDICTIONS, PROC_COLUMN, TIMESERIES
@@ -78,7 +79,12 @@ def _to_strings(column: Series, backend: "Backend") -> Series:
 
 
 def create_time_delay_embedding(
-    series: Series, window_size: int, horizon: int, padding_value: int, backend: "Backend"
+    series: Series,
+    window_size: int,
+    horizon: int,
+    padding_value: int,
+    backend: "Backend",
+    marks_padding: bool = False,
 ) -> Series:
     """Time delay embedding from:
 
@@ -89,12 +95,19 @@ def create_time_delay_embedding(
         window_size: Size of the lookback sliding window for timeseries inputs.
         horizon: Size of the forward-looking horizon for timeseries outputs.
         padding_value: Value to pad out the window when there is not enough data around the observation.
+        marks_padding: Whether to pad with NaN instead. Missing observations always have the padding value.
 
     Returns:
         A column of timeseries window arrays in row-major format for training.
+
+    Example:
+        >>> from ludwig.backend import LOCAL_BACKEND
+        >>> series = pd.Series(["1", "nan", "3"])
+        >>> create_time_delay_embedding(series, 2, 0, 0, LOCAL_BACKEND, marks_padding=True).tolist()
+        [array([nan,  1.], dtype=float32), array([1., 0.], dtype=float32), array([0., 3.], dtype=float32)]
     """
-    # Replace default fill value of "" with nan as we will be assuming numeric values here
-    series = series.replace("", np.nan)
+    # Missing observations are strings, "nan" or the default fill value "", unlike the gaps that the shifts leave.
+    series = series.replace("", "nan")
 
     # Create the list of shifts we want to perform over the series.
     # For backwards looking shifts, we want to include the current element, while for forward looking shifts we do not.
@@ -105,7 +118,16 @@ def create_time_delay_embedding(
     shifts = [series.shift(i) for i in shift_offsets]
     df = backend.df_engine.df_lib.concat(shifts, axis=1)
     df.columns = [f"__tmp_column_{j}" for j in shift_offsets]
-    return df.apply(lambda x: np.nan_to_num(np.array(x.tolist()).astype(np.float32), nan=padding_value), axis=1)
+
+    def to_window(row) -> np.ndarray:
+        is_padding = np.array([pd.isna(value) for value in row])
+        values = [np.nan if is_gap else value for value, is_gap in zip(row, is_padding)]
+        window = np.nan_to_num(np.array(values).astype(np.float32), nan=padding_value)
+        if marks_padding:
+            window[is_padding] = np.nan
+        return window
+
+    return df.apply(to_window, axis=1)
 
 
 class _TimeseriesPreprocessing(BasePreprocessingModule):
@@ -123,6 +145,7 @@ class _TimeseriesPreprocessing(BasePreprocessingModule):
         self.padding_value = float(metadata["preprocessing"]["padding_value"])
         self.max_timeseries_length = int(metadata["max_timeseries_length"])
         self.computed_fill_value = metadata["preprocessing"]["computed_fill_value"]
+        self.marks_padding = bool(metadata.get("marks_padding", False))
 
     def _process_str_sequence(self, sequence: list[str], limit: int) -> torch.Tensor:
         float_sequence = [float(s) for s in sequence[:limit]]
@@ -140,7 +163,10 @@ class _TimeseriesPreprocessing(BasePreprocessingModule):
     def _pad(self, rows: list[torch.Tensor], device: torch.device) -> torch.Tensor:
         """Returns the [len(rows), max_timeseries_length] matrix of the first values of each row, padded."""
         timeseries_matrix = torch.full(
-            [len(rows), self.max_timeseries_length], self.padding_value, dtype=torch.float32, device=device
+            [len(rows), self.max_timeseries_length],
+            float("nan") if self.marks_padding else self.padding_value,
+            dtype=torch.float32,
+            device=device,
         )
         for sample_idx, row in enumerate(rows):
             # Missing values within a row are filled with the padding value, as in build_matrix.
@@ -192,10 +218,14 @@ class TimeseriesFeatureMixin(FeaturePreprocessingMixin):
         backend,
         is_input_feature: bool,
     ) -> FeatureMetadataDict:
+        # Any number can be an observation, also the padding value, so the padding of inputs is NaN for the model to know
+        # it. The metadata of models that were trained before does not have this, and they still have the same inputs.
+        padding_metadata = {"marks_padding": True} if is_input_feature else {}
+
         window_size = preprocessing_parameters.get("window_size", 0) or preprocessing_parameters.get("horizon", 0)
         if window_size > 0:
             # Column-major data
-            return {"max_timeseries_length": window_size}
+            return {"max_timeseries_length": window_size, **padding_metadata}
 
         column = _to_strings(column, backend)
         tokenizer = get_tokenizer_from_registry(preprocessing_parameters["tokenizer"])()
@@ -205,10 +235,10 @@ class TimeseriesFeatureMixin(FeaturePreprocessingMixin):
             max_length = max(max_length, len(processed_line))
         max_length = min(preprocessing_parameters["timeseries_length_limit"], max_length)
 
-        return {"max_timeseries_length": max_length}
+        return {"max_timeseries_length": max_length, **padding_metadata}
 
     @staticmethod
-    def build_matrix(timeseries, tokenizer_name, length_limit, padding_value, padding, backend):
+    def build_matrix(timeseries, tokenizer_name, length_limit, padding_value, padding, backend, marks_padding=False):
         tokenizer = get_tokenizer_from_registry(tokenizer_name)()
 
         ts_vectors = backend.df_engine.map_objects(
@@ -223,7 +253,7 @@ class TimeseriesFeatureMixin(FeaturePreprocessingMixin):
         max_length = length_limit
 
         def pad(vector):
-            padded = np.full((max_length,), padding_value, dtype=np.float32)
+            padded = np.full((max_length,), np.nan if marks_padding else padding_value, dtype=np.float32)
             limit = min(vector.shape[0], max_length)
             if padding == "right":
                 padded[:limit] = vector[:limit]
@@ -236,12 +266,15 @@ class TimeseriesFeatureMixin(FeaturePreprocessingMixin):
     @staticmethod
     def feature_data(column, metadata, preprocessing_parameters: PreprocessingConfigDict, backend):
         padding_value = preprocessing_parameters["padding_value"]
+        marks_padding = metadata.get("marks_padding", False)
 
         window_size = preprocessing_parameters.get("window_size", 0)
         horizon = preprocessing_parameters.get("horizon", 0)
         if window_size > 0 or horizon > 0:
             # Column-major data. Convert the column into the row-major embedding
-            return create_time_delay_embedding(column, window_size, horizon, padding_value, backend)
+            return create_time_delay_embedding(
+                column, window_size, horizon, padding_value, backend, marks_padding=marks_padding
+            )
 
         timeseries_data = TimeseriesFeatureMixin.build_matrix(
             column,
@@ -250,6 +283,7 @@ class TimeseriesFeatureMixin(FeaturePreprocessingMixin):
             padding_value,
             preprocessing_parameters["padding"],
             backend,
+            marks_padding=marks_padding,
         )
         return timeseries_data
 
@@ -280,8 +314,15 @@ class TimeseriesInputFeature(TimeseriesFeatureMixin, SequenceInputFeature):
 
         # SequenceInputFeauture's constructor initializes the encoder.
         super().__init__(input_feature_config, encoder_obj=encoder_obj, **kwargs)
+        self.padding_value = input_feature_config.preprocessing.padding_value
 
     def forward(self, inputs, mask=None):
+        """Encodes the time series.
+
+        Args:
+            inputs: [batch, sequence], NaN for the padding. The encoders get the padding value there.
+            mask: [batch, sequence], False for the padding. The elements that are not NaN by default.
+        """
         if not isinstance(inputs, torch.Tensor):
             raise TypeError(f"Timeseries feature forward expects a torch.Tensor, got {type(inputs).__name__}.")
         _valid_dtypes = (torch.float16, torch.float32, torch.float64)
@@ -291,6 +332,10 @@ class TimeseriesInputFeature(TimeseriesFeatureMixin, SequenceInputFeature):
             raise ValueError(f"Timeseries feature inputs must be 2D, got shape {tuple(inputs.shape)}.")
 
         inputs_exp = inputs.type(torch.float32)
+        is_padding = inputs_exp.isnan()
+        if mask is None:
+            mask = ~is_padding
+        inputs_exp = inputs_exp.masked_fill(is_padding, self.padding_value)
         encoder_output = self.encoder_obj(inputs_exp, mask=mask)
 
         return encoder_output

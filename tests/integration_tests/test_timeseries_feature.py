@@ -71,15 +71,16 @@ def test_timeseries_preprocessing_with_nan():
 
     assert len(out_df.columns) == len(df.columns)
 
+    # Missing values have the padding value, and the padding is NaN so that the model can tell them apart.
     expected_df = pd.DataFrame(
         [
             [np.array([1.53, 2.3, 42.0, 6.4, 3.0]), 1.0],
-            [np.array([1.53, 2.3, 2.0, 42.0, 42.0]), 2.0],
-            [np.array([1.53, 42.0, 3.0, 2.0, 42.0]), 3.0],
+            [np.array([1.53, 2.3, 2.0, np.nan, np.nan]), 2.0],
+            [np.array([1.53, 42.0, 3.0, 2.0, np.nan]), 3.0],
         ],
         columns=out_df.columns.to_list(),
     )
 
     for row1, row2 in zip(out_df.values, expected_df.values):
-        assert np.allclose(row1[0], row2[0])
+        assert np.allclose(row1[0], row2[0], equal_nan=True)
         assert row1[1] == row2[1]
