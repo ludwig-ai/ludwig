@@ -133,3 +133,12 @@ def test_embed_set_of_mean_input_is_mean_embedding():
     embed = EmbedSet(vocab=["a", "b", "c", "d"], embedding_size=3).to(DEVICE)
     inputs = torch.tensor([[1.0, 0.0, 0.0, 1.0], [1.0, 1.0, 0.0, 0.0]], device=DEVICE)
     torch.testing.assert_close(embed(inputs.mean(dim=0, keepdim=True)), embed(inputs).mean(dim=0, keepdim=True))
+
+
+@pytest.mark.parametrize("dtype", [torch.bool, torch.int64, torch.float32])
+def test_embed_set_avg_is_mean_over_present_tokens(dtype: torch.dtype):
+    embed = EmbedSet(vocab=["a", "b", "c", "d"], embedding_size=3, aggregation_function="avg").to(DEVICE)
+    inputs = torch.tensor([[1, 0, 0, 1], [0, 1, 0, 0], [0, 0, 0, 0]], dtype=dtype, device=DEVICE)
+    weights = embed.embeddings.weight
+    expected = torch.stack([(weights[0] + weights[3]) / 2, weights[1], torch.zeros_like(weights[0])])
+    torch.testing.assert_close(embed(inputs), expected)

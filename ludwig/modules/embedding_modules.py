@@ -201,12 +201,9 @@ class EmbedSet(LudwigModule):
         else:
             self.dropout = None
 
-        if aggregation_function == "sum":
-            self.aggregation_function = torch.sum
-        elif aggregation_function == "avg":
-            self.aggregation_function = torch.mean
-        else:
+        if aggregation_function not in {"sum", "avg"}:
             raise ValueError(f"Unsupported aggregation function {aggregation_function}")
+        self.aggregation_function = aggregation_function
 
         self.register_buffer("vocab_indices", torch.arange(self.vocab_size))
 
@@ -220,9 +217,13 @@ class EmbedSet(LudwigModule):
         indices = (inputs != 0).long() * self.vocab_indices
         embedded = self.embeddings(indices)
         # Absent tokens look up the embedding of token 0, so weigh by the inputs, which are 0 for them.
-        embedded = embedded * inputs.unsqueeze(-1).to(embedded.dtype)
+        weights = inputs.unsqueeze(-1).to(embedded.dtype)
         # Sum over all positive tokens
-        embedded = self.aggregation_function(embedded, dim=1)
+        embedded = torch.sum(embedded * weights, dim=1)
+        if self.aggregation_function == "avg":
+            # Average over the tokens of the set, not over the vocabulary. The embedding of an empty set is 0.
+            total_weights = torch.sum(weights, dim=1)
+            embedded = embedded / total_weights.masked_fill(total_weights == 0, 1)
         if self.dropout:
             embedded = self.dropout(embedded)
         return embedded
