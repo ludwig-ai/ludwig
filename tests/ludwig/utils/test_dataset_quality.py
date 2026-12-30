@@ -14,8 +14,13 @@
 # ==============================================================================
 """Unit tests for ludwig.utils.dataset_quality."""
 
+import datetime
+import decimal
+import uuid
+
 import numpy as np
 import pandas as pd
+import pytest
 
 from ludwig.utils.dataset_quality import (
     check_dataset_quality,
@@ -146,6 +151,77 @@ def test_id_columns_only_contains_ids():
     details = {c.name: c.details for c in report.checks}
     assert details["id_columns"] == {"id_columns": list(ids.columns)}
     assert list(drop_quality_issues(df, report).columns) == [*features.columns, "target"]
+
+
+NUM_ROWS = 300
+DAYS = pd.date_range("2024-01-01", periods=NUM_ROWS)
+MEASUREMENTS = np.random.default_rng(7).normal(scale=50, size=NUM_ROWS)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(np.random.default_rng(8).permutation(10**6)[:NUM_ROWS], id="integers"),
+        pytest.param(pd.array([None, *range(1, NUM_ROWS)], dtype="Int64"), id="nullable_integers"),
+        pytest.param([10**25 + i for i in range(NUM_ROWS)], id="large_integers"),
+        pytest.param([f"{i:06d}" for i in range(NUM_ROWS)], id="integers_as_text"),
+        pytest.param([i if i % 2 else f"a{i}" for i in range(NUM_ROWS)], id="mixed"),
+        pytest.param([uuid.UUID(int=i) for i in range(NUM_ROWS)], id="uuid"),
+        pytest.param([str(uuid.UUID(int=i)) for i in range(NUM_ROWS)], id="uuid_as_text"),
+        pytest.param([f"INV-2024-{i:05d}" for i in range(NUM_ROWS)], id="invoice"),
+        pytest.param([f"user{i}@example.com" for i in range(NUM_ROWS)], id="email"),
+        pytest.param(pd.Categorical([f"user_{i}" for i in range(NUM_ROWS)]), id="category"),
+    ],
+)
+def test_ids_are_dropped(values):
+    df = pd.DataFrame({"column": values, "label": np.arange(NUM_ROWS) % 2})
+    report = check_dataset_quality(df, target_column="label")
+    assert list(drop_quality_issues(df, report).columns) == ["label"]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param([str(day.date()) for day in DAYS], id="date_as_text"),
+        pytest.param([day.strftime("%m/%d/%Y") for day in DAYS], id="us_date_as_text"),
+        pytest.param([day.isoformat() for day in DAYS], id="datetime_as_text"),
+        pytest.param([day.date() for day in DAYS], id="date"),
+        pytest.param([datetime.time(i // 60, i % 60) for i in range(NUM_ROWS)], id="time"),
+        pytest.param(DAYS.to_period("D"), id="period"),
+        pytest.param([f"images/{i}.png" for i in range(NUM_ROWS)], id="path"),
+        pytest.param([f"image_{i}.png" for i in range(NUM_ROWS)], id="file_name"),
+        pytest.param([f"https://example.com/{i}" for i in range(NUM_ROWS)], id="url"),
+        pytest.param([f"\u5f88\u597d{chr(0x4E00 + i)}" for i in range(NUM_ROWS)], id="text_without_spaces"),
+        pytest.param([format(i, "0200b").translate({48: "A", 49: "C"}) for i in range(NUM_ROWS)], id="dna"),
+        pytest.param([f"{value:.4f},{value:.2f}" for value in MEASUREMENTS], id="vector_as_text"),
+        pytest.param([f"${value:,.4f}" for value in MEASUREMENTS], id="money"),
+        pytest.param([decimal.Decimal(f"{value:.6f}") for value in MEASUREMENTS], id="decimal"),
+        pytest.param(np.where(np.arange(NUM_ROWS) == 1, np.inf, MEASUREMENTS), id="infinity"),
+        pytest.param(np.arange(NUM_ROWS) - 150, id="negative_integers"),
+        pytest.param(MEASUREMENTS + 1j, id="complex"),
+        pytest.param([bytes([i // 256, i % 256]) for i in range(NUM_ROWS)], id="bytes"),
+        pytest.param([[i, i + 1] for i in range(NUM_ROWS)], id="list"),
+        pytest.param([{"key": i} for i in range(NUM_ROWS)], id="dictionary"),
+        pytest.param([None, *(np.eye(1, 2000, i)[0] for i in range(1, NUM_ROWS))], id="array"),
+    ],
+)
+@pytest.mark.parametrize("is_target", [False, True])
+def test_columns_that_differ_in_every_row_are_kept(values, is_target: bool):
+    df = pd.DataFrame({"column": pd.Series(values), "other": np.arange(NUM_ROWS) % 2})
+    report = check_dataset_quality(df, target_column="column" if is_target else "other")
+    assert list(drop_quality_issues(df, report).columns) == ["column", "other"]
+
+
+def test_constant_lists_are_dropped():
+    df = pd.DataFrame({"list": [[1, 2]] * NUM_ROWS, "label": np.arange(NUM_ROWS) % 2})
+    report = check_dataset_quality(df, target_column="label")
+    assert list(drop_quality_issues(df, report).columns) == ["label"]
+    assert df["list"].iloc[0] == [1, 2]
+
+
+def test_repeated_column_names_raise():
+    with pytest.raises(ValueError, match=r"repeated: \['a'\]"):
+        check_dataset_quality(pd.DataFrame([[1, 2, 3]], columns=["a", "a", "b"]))
 
 
 def test_class_imbalance_warns():

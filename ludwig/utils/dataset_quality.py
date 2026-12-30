@@ -33,8 +33,11 @@ target_leakage.
 from __future__ import annotations
 
 import logging
+import re
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -266,19 +269,37 @@ def _check_target_leakage(df: pd.DataFrame, target_column: str, threshold: float
     )
 
 
+# As inferred by pandas. Dates, durations, periods, booleans, complex numbers and bytes are not among them.
+_TYPES_OF_IDS = {"string", "integer", "floating", "decimal", "mixed-integer", "mixed-integer-float"}
+# Letters, digits and separators, as in `user_12`, `INV-2024-001`, UUIDs, hashes and email addresses.
+_IDENTIFIER = re.compile(r"[A-Za-z0-9_\-.:@#+]{1,64}")
+_DATE = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})(\D.*)?")
+_FILE_NAME = re.compile(r"[^@]*\.[A-Za-z][A-Za-z0-9]{1,4}")
+
+
 def _looks_like_id(series: pd.Series) -> bool:
-    """Whether a column has a different integer or a different word in every row."""
+    """Whether a column has a different whole number or a different identifier in every row.
+
+    Removing a feature is worse than keeping an ID, so everything else is not an ID: measurements, dates, file names and
+    paths, texts, vectors, and other objects.
+    """
     series = series.dropna()
     if len(series) == 0 or series.nunique() < len(series):
         return False
-    if pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_timedelta64_dtype(series):
+
+    series = series.astype(object)
+    if pd.api.types.infer_dtype(series) not in _TYPES_OF_IDS and not isinstance(series.iloc[0], uuid.UUID):
         return False
-    numbers = pd.to_numeric(series.astype(object), errors="coerce")
+    numbers = pd.to_numeric(series, errors="coerce")
     if numbers.notna().all():
-        # Measurements differ in every row, too. Integers are stored as floats if some of them are missing.
-        return bool((numbers % 1 == 0).all())
-    # Texts with several words are not identifiers.
-    return not series.astype(str).str.strip().str.contains(r"\s").any()
+        # Integers are stored as floats if some of them are missing.
+        return bool(((numbers % 1 == 0) & (numbers >= 0)).all())
+    words = series.astype(str).str.strip()
+    return bool(
+        words.str.fullmatch(_IDENTIFIER).all()
+        and not words.str.fullmatch(_DATE).all()
+        and not words.str.fullmatch(_FILE_NAME).all()
+    )
 
 
 def _check_id_columns(df: pd.DataFrame, target_column: str | None = None) -> CheckResult:
@@ -393,6 +414,24 @@ def _check_single_class(df: pd.DataFrame, target_column: str) -> CheckResult:
 # ---------------------------------------------------------------------------
 
 
+def _make_hashable(df: pd.DataFrame) -> pd.DataFrame:
+    """Replaces lists, arrays and other values that pandas cannot compare with their text."""
+    replacements = {}
+    for col in df.columns[[pd.api.types.is_object_dtype(dtype) for dtype in df.dtypes]]:
+        try:
+            df[col].nunique()
+        except TypeError:
+            replacements[col] = df[col].map(_describe, na_action="ignore")
+    if not replacements:
+        return df
+    return pd.DataFrame({col: replacements.get(col, df[col]) for col in df.columns})
+
+
+def _describe(value: Any) -> str:
+    # The text of long arrays leaves out most of their elements.
+    return repr(value.tolist() if isinstance(value, np.ndarray) else value)
+
+
 @DeveloperAPI
 def check_dataset_quality(
     df: pd.DataFrame,
@@ -414,7 +453,8 @@ def check_dataset_quality(
     5. **near_duplicate_columns**: column pairs with Pearson |r| > *max_correlation_threshold* → WARN.
     6. **target_leakage**: any non-target feature with |r| > 0.99 with target → FAIL
        (only when *target_column* is provided).
-    7. **id_columns**: non-target columns that look like IDs (a different integer or word in every row) → WARN.
+    7. **id_columns**: non-target columns that look like IDs (a different whole number or identifier in every row,
+       but not dates, file names, texts or measurements) → WARN.
     8. **class_imbalance**: if target is categorical and minority class < 1% of rows → WARN
        (only when *target_column* is provided).
     9. **single_class**: if target has only 1 distinct value → FAIL
@@ -433,6 +473,10 @@ def check_dataset_quality(
     # Return
     :return: (DatasetQualityReport) report containing all check results.
     """
+    if not df.columns.is_unique:
+        duplicates = df.columns[df.columns.duplicated()].unique().tolist()
+        raise ValueError(f"The names of the columns must be unique, but these are repeated: {duplicates}.")
+    df = _make_hashable(df)
     checks: list[CheckResult] = []
 
     checks.append(_check_minimum_size(df, min_rows))
