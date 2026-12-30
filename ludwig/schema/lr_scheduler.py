@@ -29,7 +29,7 @@ class LRSchedulerConfig(schema_utils.LudwigBaseConfig, ABC):
         default=0.96,
         min=0,
         max=1,
-        description="Decay per epoch (%): Factor to decrease the Learning rate.",
+        description="Factor that the learning rate is multiplied by every `decay_steps` steps.",
         parameter_metadata=TRAINER_METADATA[MODEL_ECD]["learning_rate_scheduler"]["decay_rate"],
     )
 

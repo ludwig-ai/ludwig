@@ -309,9 +309,9 @@ def exponential_decay(current_step: int, num_training_steps: int, num_warmup_ste
     decay_rate = float(config.decay_rate)
     decay_steps = float(config.decay_steps)
     step = float(current_step)
-    exponent = 1 + step / decay_steps
+    exponent = step / decay_steps
     if config.staircase:
-        exponent = math.ceil(exponent)
+        exponent = math.floor(exponent)
     return math.pow(decay_rate, exponent)
 
 
