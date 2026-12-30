@@ -155,8 +155,9 @@ def _check_missing_values(df: pd.DataFrame, max_missing_pct: float) -> CheckResu
     )
 
 
-def _check_constant_columns(df: pd.DataFrame) -> CheckResult:
-    constant_cols = [c for c in df.columns if df[c].nunique(dropna=True) <= 1]
+def _check_constant_columns(df: pd.DataFrame, target_column: str | None = None) -> CheckResult:
+    # The single_class check reports a constant target.
+    constant_cols = [c for c in df.columns if c != target_column and df[c].nunique(dropna=True) <= 1]
     if constant_cols:
         return CheckResult(
             name="constant_columns",
@@ -270,11 +271,12 @@ def _looks_like_id(series: pd.Series) -> bool:
     series = series.dropna()
     if len(series) == 0 or series.nunique() < len(series):
         return False
-    if pd.api.types.is_datetime64_any_dtype(series):
+    if pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_timedelta64_dtype(series):
         return False
-    if pd.api.types.is_float_dtype(series):
+    numbers = pd.to_numeric(series.astype(object), errors="coerce")
+    if numbers.notna().all():
         # Measurements differ in every row, too. Integers are stored as floats if some of them are missing.
-        return bool((series % 1 == 0).all())
+        return bool((numbers % 1 == 0).all())
     # Texts with several words are not identifiers.
     return not series.astype(str).str.strip().str.contains(r"\s").any()
 
@@ -408,7 +410,7 @@ def check_dataset_quality(
     1. **minimum_size**: at least *min_rows* rows → FAIL if not.
     2. **minimum_features**: at least *min_features* non-target columns → FAIL if not.
     3. **missing_values**: overall missing value % > *max_missing_pct* → WARN.
-    4. **constant_columns**: columns with only 1 distinct value → WARN (lists them).
+    4. **constant_columns**: non-target columns with only 1 distinct value → WARN (lists them).
     5. **near_duplicate_columns**: column pairs with Pearson |r| > *max_correlation_threshold* → WARN.
     6. **target_leakage**: any non-target feature with |r| > 0.99 with target → FAIL
        (only when *target_column* is provided).
@@ -436,7 +438,7 @@ def check_dataset_quality(
     checks.append(_check_minimum_size(df, min_rows))
     checks.append(_check_minimum_features(df, target_column, min_features))
     checks.append(_check_missing_values(df, max_missing_pct))
-    checks.append(_check_constant_columns(df))
+    checks.append(_check_constant_columns(df, target_column))
     checks.append(_check_near_duplicate_columns(df, max_correlation_threshold))
     checks.append(_check_id_columns(df, target_column))
 
@@ -469,6 +471,8 @@ def drop_quality_issues(df: pd.DataFrame, report: DatasetQualityReport) -> pd.Da
 
     - Constant columns (identified by the *constant_columns* check).
     - Likely ID columns (identified by the *id_columns* check).
+
+    The target column of the report is always kept.
 
     # Inputs
     :param df: (pd.DataFrame) the original dataset.

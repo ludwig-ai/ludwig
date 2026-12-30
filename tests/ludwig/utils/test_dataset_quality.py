@@ -125,6 +125,7 @@ def test_id_columns_only_contains_ids():
         {
             "id": rng.permutation(n) + 5000,
             "id_with_missing_values": [None, *range(1, n)],
+            "id_as_text": [f"{i:06d}" for i in range(n)],
             "name": [f" user-{i}" for i in range(n)],
         }
     )
@@ -133,7 +134,9 @@ def test_id_columns_only_contains_ids():
             "age": np.arange(n) % 60 + 18,
             "is_member": np.arange(n) % 2,
             "price": rng.gamma(2, 50, n),
+            "price_as_text": [f"{price:.6f}" for price in rng.gamma(2, 50, n)],
             "time": pd.date_range("2024-01-01", periods=n),
+            "duration": pd.to_timedelta(range(n), unit="h"),
             "review": [f"I bought this {i} days ago" for i in range(n)],
         }
     )
@@ -192,6 +195,13 @@ def test_drop_quality_issues_removes_id():
     report = check_dataset_quality(df, target_column="label")
     cleaned = drop_quality_issues(df, report)
     assert list(cleaned.columns) == ["feature", "label"]
+
+
+def test_drop_quality_issues_keeps_a_constant_target():
+    df = pd.DataFrame({"feature": np.random.default_rng(5).standard_normal(300), "constant": 0, "label": 1})
+    report = check_dataset_quality(df, target_column="label")
+    assert "single_class" in {check.name for check in report.failures}
+    assert list(drop_quality_issues(df, report).columns) == ["feature", "label"]
 
 
 def test_summary_string():
