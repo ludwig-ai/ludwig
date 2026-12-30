@@ -44,6 +44,7 @@ from ludwig.constants import (
 from ludwig.globals import MODEL_FILE_NAME, MODEL_WEIGHTS_FILE_NAME
 from ludwig.models.llm import LLM
 from ludwig.schema.model_types.base import ModelConfig
+from ludwig.utils.batch_size_tuner import LLMFinetuneTrainerBatchSizeEvaluator
 from ludwig.utils.fs_utils import list_file_names_in_directory
 from ludwig.utils.types import DataFrame
 from tests.integration_tests.utils import category_feature, generate_data, text_feature
@@ -1616,7 +1617,15 @@ def test_llm_encoding(llm_encoder_config, adapter, quantization, tmpdir):
     model.train(dataset=dataset_path, output_directory=str(tmpdir))
 
 
-def test_llm_batch_size_tuning():
+def test_llm_batch_size_tuning(monkeypatch):
+    evaluate = LLMFinetuneTrainerBatchSizeEvaluator.evaluate
+
+    def evaluate_with_fixed_throughput(evaluator, batch_size, *args, **kwargs):
+        # Runs the training steps, but their duration depends on how busy the machine is.
+        evaluate(evaluator, batch_size, *args, **kwargs)
+        return {1: 1.0, 2: 2.0, 4: 3.0}.get(batch_size, 0.5)
+
+    monkeypatch.setattr(LLMFinetuneTrainerBatchSizeEvaluator, "evaluate", evaluate_with_fixed_throughput)
     dataset = pd.DataFrame({"instruction": ["a"] * 100, "output": ["a"] * 100})
     config = yaml.safe_load("""
     model_type: llm
@@ -1645,7 +1654,7 @@ def test_llm_batch_size_tuning():
         """)
     model = LudwigModel(config=config)
     model.train(dataset=dataset)
-    assert model.config_obj.trainer.batch_size > 1
+    assert model.config_obj.trainer.batch_size == 4
 
 
 # The first 10 rows of https://github.com/sahil280114/codealpaca, which the token counts of the test depend on.
