@@ -99,14 +99,17 @@ class UncertaintyLossBalancer(LossBalancer):
 class FAMOLossBalancer(LossBalancer):
     """Fast Adaptive Multitask Optimization (Liu et al., NeurIPS 2023).
 
-    Maintains learnable softmax weights updated via EMA of loss ratios. O(1) overhead, no gradient hooks needed.
+    Maintains softmax weights updated from the loss ratios after each step. O(1) overhead, no gradient hooks needed.
     """
 
     def __init__(self, output_feature_names: list[str], alpha: float = 0.1, lr: float = 0.01):
         super().__init__(output_feature_names)
         self.alpha = alpha
         self.lr = lr
-        self.log_weights = nn.ParameterDict({name: nn.Parameter(torch.zeros(1)) for name in output_feature_names})
+        # `post_step` updates the weights, so the optimizer of the model must not train them.
+        self.log_weights = nn.ParameterDict(
+            {name: nn.Parameter(torch.zeros(1), requires_grad=False) for name in output_feature_names}
+        )
         self._prev_losses: dict[str, float] = {}
 
     def forward(self, per_task_losses, per_task_weights):
@@ -141,7 +144,10 @@ class GradNormLossBalancer(LossBalancer):
     def __init__(self, output_feature_names: list[str], alpha: float = 1.5, **kwargs):
         super().__init__(output_feature_names)
         self.alpha = alpha
-        self.task_weights = nn.ParameterDict({name: nn.Parameter(torch.ones(1)) for name in output_feature_names})
+        # `post_step` updates the weights, so the optimizer of the model must not train them.
+        self.task_weights = nn.ParameterDict(
+            {name: nn.Parameter(torch.ones(1), requires_grad=False) for name in output_feature_names}
+        )
         self._initial_losses: dict[str, float] = {}
 
     def forward(self, per_task_losses, per_task_weights):
@@ -191,7 +197,10 @@ class NashMTLLossBalancer(LossBalancer):
         super().__init__(output_feature_names)
         self.update_rate = update_rate
         n = len(output_feature_names)
-        self.task_weights = nn.ParameterDict({name: nn.Parameter(torch.ones(1) / n) for name in output_feature_names})
+        # `post_step` updates the weights, so the optimizer of the model must not train them.
+        self.task_weights = nn.ParameterDict(
+            {name: nn.Parameter(torch.ones(1) / n, requires_grad=False) for name in output_feature_names}
+        )
 
     def forward(self, per_task_losses, per_task_weights):
         total = next(iter(per_task_losses.values())).new_zeros(1).squeeze()
