@@ -1099,7 +1099,7 @@ def _keep_bias_of_convolutions_in_cnn_encoders(config: ModelConfigDict) -> Model
 def _keep_patches_of_patchtst_encoders(config: ModelConfigDict) -> ModelConfigDict:
     """Keeps the patches of the PatchTST encoders of a saved model.
 
-    Earlier versions did not pad the time series, so the saved weights can have a position less.
+    Earlier versions did not pad the time series, so the saved weights can have one position fewer.
     """
     if _is_saved_before(config, "0.18.18"):
         for feature in config.get(INPUT_FEATURES, []):
