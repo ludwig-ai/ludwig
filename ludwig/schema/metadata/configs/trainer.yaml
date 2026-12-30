@@ -566,12 +566,12 @@ ecd:
             ui_display_name: Decay
         decay_rate:
             default_value_reasoning:
-                4-5% decay each step is an empirically useful decay
+                4-5% decay every `decay_steps` is an empirically useful decay
                 rate to start with.
             description_implications:
-                Increasing the decay rate will lower the learning rate
+                Decreasing the decay rate will lower the learning rate
                 faster. This could make the model more robust to a bad (too high) initial
-                learning rate, but a decay rate that is too high could prohibit the model
+                learning rate, but a decay rate that is too low could prohibit the model
                 from learning anything at all.
             expected_impact: 2
             literature_references:
@@ -581,8 +581,8 @@ ecd:
                 - learning_rate
             suggested_values: 0.9 - 0.96
             suggested_values_reasoning:
-                Since this controls exponential decay, even a small
-                decay rate will still be strongly impactful.
+                Since this controls exponential decay, even a value
+                slightly below 1 will still be strongly impactful.
             ui_display_name: Decay Rate
         decay_steps:
             default_value_reasoning:
@@ -601,13 +601,11 @@ ecd:
                 - learning_rate
             suggested_values: 10000 +/- 500 at a time
             suggested_values_reasoning:
-                The decay in the learning rate is calculated as the
-                training step divided by the `decay_steps`. Then the `decay_rate`
-                is raised to the power of this exponent which is then multiplied to the current
-                learning rate. All this to say that the learning rate is only decayed by a
-                factor of the set `decay_rate` when the training step reaches the `decay_steps`
-                and then subsequently when it reaches any multiple of `decay_steps`. You can
-                think of `decay_steps` as a rate of decay for the `decay_rate`.
+                The configured learning rate is multiplied by the `decay_rate` raised to
+                the power of the training step divided by the `decay_steps`. So the learning rate has
+                decayed by a factor of `decay_rate` when the training step reaches the `decay_steps`, and
+                by the same factor again at every multiple of it. In between it decays gradually, or stays
+                the same with `staircase`.
             ui_display_name: Decay Steps
         staircase:
             default_value_reasoning: Performs learning rate decay in stepwise discrete manner.
