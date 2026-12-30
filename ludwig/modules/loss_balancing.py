@@ -23,7 +23,11 @@ logger = logging.getLogger(__name__)
 
 
 class LossBalancer(LudwigModule, ABC):
-    """Base class for multi-task loss balancing strategies."""
+    """Base class for multi-task loss balancing strategies.
+
+    Weights that `post_step` updates are parameters with `requires_grad=False`, so that the optimizer of the model does
+    not train them too. Checkpoints still contain them, unlike other frozen parameters.
+    """
 
     def __init__(self, output_feature_names: list[str]):
         super().__init__()
@@ -106,7 +110,6 @@ class FAMOLossBalancer(LossBalancer):
         super().__init__(output_feature_names)
         self.alpha = alpha
         self.lr = lr
-        # `post_step` updates the weights, so the optimizer of the model must not train them.
         self.log_weights = nn.ParameterDict(
             {name: nn.Parameter(torch.zeros(1), requires_grad=False) for name in output_feature_names}
         )
@@ -144,7 +147,6 @@ class GradNormLossBalancer(LossBalancer):
     def __init__(self, output_feature_names: list[str], alpha: float = 1.5, **kwargs):
         super().__init__(output_feature_names)
         self.alpha = alpha
-        # `post_step` updates the weights, so the optimizer of the model must not train them.
         self.task_weights = nn.ParameterDict(
             {name: nn.Parameter(torch.ones(1), requires_grad=False) for name in output_feature_names}
         )
@@ -197,7 +199,6 @@ class NashMTLLossBalancer(LossBalancer):
         super().__init__(output_feature_names)
         self.update_rate = update_rate
         n = len(output_feature_names)
-        # `post_step` updates the weights, so the optimizer of the model must not train them.
         self.task_weights = nn.ParameterDict(
             {name: nn.Parameter(torch.ones(1) / n, requires_grad=False) for name in output_feature_names}
         )
