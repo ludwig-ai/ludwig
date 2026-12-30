@@ -80,7 +80,7 @@ def test_lr_scheduler_warmup_decay():
         elif step == warmup_steps:
             assert linear_lr == base_lr, f"step: {step}"
             assert cosine_lr == base_lr, f"step: {step}"
-            assert exp_lr < base_lr, f"step: {step}"
+            assert exp_lr == base_lr, f"step: {step}"
         else:
             assert linear_lr < base_lr, f"step: {step}"
             assert exp_lr < base_lr, f"step: {step}"
@@ -235,6 +235,29 @@ def test_lr_scheduler_decay_after_warmup(decay: str):
     # 4 warmup steps, then a straight line from the base learning rate to 0 in the 6 steps which are left. This is what
     # polynomial decay does too with the default power of 1.
     assert lrs == pytest.approx([0, 1 / 4, 2 / 4, 3 / 4, 1, 5 / 6, 4 / 6, 3 / 6, 2 / 6, 1 / 6, 0])
+
+
+@pytest.mark.parametrize(
+    "staircase, expected_lrs",
+    [
+        (False, {0: 1.0, 5: 0.5**0.5, 10: 0.5, 15: 0.5**1.5, 20: 0.25}),
+        (True, {0: 1.0, 1: 1.0, 9: 1.0, 10: 0.5, 19: 0.5, 20: 0.25}),
+    ],
+)
+def test_lr_scheduler_exponential_decay_starts_at_the_base_learning_rate(
+    staircase: bool, expected_lrs: dict[int, float]
+):
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    optimizer = SGD(module.parameters(), lr=1.0)
+    config = LRSchedulerConfig(decay="exponential", decay_rate=0.5, decay_steps=10, staircase=staircase)
+    scheduler = LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=10, total_steps=20)
+
+    lrs = [optimizer.param_groups[0]["lr"]]
+    for _ in range(20):
+        scheduler.step()
+        lrs.append(optimizer.param_groups[0]["lr"])
+
+    assert {step: lrs[step] for step in expected_lrs} == pytest.approx(expected_lrs)
 
 
 def test_lr_scheduler_save_load():

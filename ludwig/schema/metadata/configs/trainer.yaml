@@ -602,7 +602,7 @@ ecd:
             suggested_values: 10000 +/- 500 at a time
             suggested_values_reasoning:
                 The decay in the learning rate is calculated as the
-                training step divided by the `decay_steps` plus one. Then the `decay_rate`
+                training step divided by the `decay_steps`. Then the `decay_rate`
                 is raised to the power of this exponent which is then multiplied to the current
                 learning rate. All this to say that the learning rate is only decayed by a
                 factor of the set `decay_rate` when the training step reaches the `decay_steps`
