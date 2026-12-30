@@ -125,8 +125,8 @@ class TestGRPOLoss:
         assert torch.isfinite(loss)
         assert loss.shape == ()
 
-    @pytest.mark.parametrize("rewards", [[1.0, 0.0], [0.0, 0.0]])
-    def test_large_clipped_ratio_has_finite_gradient(self, rewards):
+    @pytest.mark.parametrize("rewards,other_gradient_sign", [([1.0, 0.0], 1), ([0.0, 0.0], 0)])
+    def test_large_clipped_ratio_has_finite_gradient(self, rewards, other_gradient_sign):
         logits = torch.zeros(2, 2, 2, requires_grad=True)
         labels = torch.zeros(2, 2, dtype=torch.long)
         old_lp = compute_token_log_probs(logits.detach(), labels) - torch.tensor([100.0, 0.0])
@@ -137,8 +137,8 @@ class TestGRPOLoss:
         assert loss.item() == pytest.approx(-0.1 * rewards[0] / math.sqrt(2))
         assert torch.equal(logits.grad[0], torch.zeros_like(logits.grad[0]))
         assert torch.isfinite(logits.grad).all()
-        if rewards[0]:
-            assert logits.grad[1, 0, 0] > 0
+        # A completion that is worse than the other gets less likely.
+        assert logits.grad[1, 0, 0].sign() == other_gradient_sign
 
     def test_negative_advantage_keeps_large_unclipped_ratio(self):
         logits = torch.zeros(2, 2, 2, requires_grad=True)
