@@ -118,6 +118,33 @@ def test_id_column_warns():
     assert check_statuses["id_columns"] == CheckStatus.WARN
 
 
+def test_id_columns_only_contains_ids():
+    n = 300
+    rng = np.random.default_rng(6)
+    ids = pd.DataFrame(
+        {
+            "id": rng.permutation(n) + 5000,
+            "id_with_missing_values": [None, *range(1, n)],
+            "name": [f" user-{i}" for i in range(n)],
+        }
+    )
+    features = pd.DataFrame(
+        {
+            "age": np.arange(n) % 60 + 18,
+            "is_member": np.arange(n) % 2,
+            "price": rng.gamma(2, 50, n),
+            "time": pd.date_range("2024-01-01", periods=n),
+            "review": [f"I bought this {i} days ago" for i in range(n)],
+        }
+    )
+    df = pd.concat([ids, features], axis=1).assign(target=range(n))
+
+    report = check_dataset_quality(df, target_column="target")
+    details = {c.name: c.details for c in report.checks}
+    assert details["id_columns"] == {"id_columns": list(ids.columns)}
+    assert list(drop_quality_issues(df, report).columns) == [*features.columns, "target"]
+
+
 def test_class_imbalance_warns():
     rng = np.random.default_rng(4)
     n = 10_000
@@ -164,7 +191,7 @@ def test_drop_quality_issues_removes_id():
     )
     report = check_dataset_quality(df, target_column="label")
     cleaned = drop_quality_issues(df, report)
-    assert "id_col" not in cleaned.columns
+    assert list(cleaned.columns) == ["feature", "label"]
 
 
 def test_summary_string():

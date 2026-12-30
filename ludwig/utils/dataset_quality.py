@@ -265,25 +265,23 @@ def _check_target_leakage(df: pd.DataFrame, target_column: str, threshold: float
     )
 
 
-def _check_id_columns(df: pd.DataFrame) -> CheckResult:
-    """Identifies columns that look like identifiers."""
-    id_cols: list[str] = []
-    for col in df.columns:
-        series = df[col].dropna()
-        n = len(series)
-        if n == 0:
-            continue
-        n_distinct = series.nunique()
-        if n_distinct == n:
-            id_cols.append(col)
-            continue
-        if pd.api.types.is_integer_dtype(series):
-            unique_sorted = sorted(series.unique())
-            if len(unique_sorted) >= 2:
-                # Check sequential without allocating a full range list
-                lo, hi = int(unique_sorted[0]), int(unique_sorted[-1])
-                if hi - lo + 1 == len(unique_sorted):
-                    id_cols.append(col)
+def _looks_like_id(series: pd.Series) -> bool:
+    """Whether a column has a different integer or a different word in every row."""
+    series = series.dropna()
+    if len(series) == 0 or series.nunique() < len(series):
+        return False
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return False
+    if pd.api.types.is_float_dtype(series):
+        # Measurements differ in every row, too. Integers are stored as floats if some of them are missing.
+        return bool((series % 1 == 0).all())
+    # Texts with several words are not identifiers.
+    return not series.astype(str).str.strip().str.contains(r"\s").any()
+
+
+def _check_id_columns(df: pd.DataFrame, target_column: str | None = None) -> CheckResult:
+    """Identifies feature columns that look like identifiers."""
+    id_cols = [col for col in df.columns if col != target_column and _looks_like_id(df[col])]
 
     if id_cols:
         return CheckResult(
@@ -414,7 +412,7 @@ def check_dataset_quality(
     5. **near_duplicate_columns**: column pairs with Pearson |r| > *max_correlation_threshold* → WARN.
     6. **target_leakage**: any non-target feature with |r| > 0.99 with target → FAIL
        (only when *target_column* is provided).
-    7. **id_columns**: columns that look like IDs (all-unique values or sequential ints) → WARN.
+    7. **id_columns**: non-target columns that look like IDs (a different integer or word in every row) → WARN.
     8. **class_imbalance**: if target is categorical and minority class < 1% of rows → WARN
        (only when *target_column* is provided).
     9. **single_class**: if target has only 1 distinct value → FAIL
@@ -440,7 +438,7 @@ def check_dataset_quality(
     checks.append(_check_missing_values(df, max_missing_pct))
     checks.append(_check_constant_columns(df))
     checks.append(_check_near_duplicate_columns(df, max_correlation_threshold))
-    checks.append(_check_id_columns(df))
+    checks.append(_check_id_columns(df, target_column))
 
     if target_column is not None:
         checks.append(_check_target_leakage(df, target_column, threshold=max_correlation_threshold))
