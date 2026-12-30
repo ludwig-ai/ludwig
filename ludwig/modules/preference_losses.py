@@ -186,7 +186,8 @@ def grpo_loss(
     and advantage = (reward - mean(reward)) / std(reward)
 
     Without old_log_probs the call is on-policy: the ratio is 1 in the forward pass, but gradients still flow
-    through the policy log probs. A group of one completion gets zero advantage, since its std is undefined.
+    through the policy log probs. A group of one completion gets zero advantage, since its std is undefined, and so does
+    a group with equal rewards.
     The KL term uses the non-negative k3 estimator, exp(r) - r - 1 with r = log_ref - log_policy, computed on
     sequence-level log probs, with r capped at 20 to avoid overflow.
 
@@ -201,11 +202,24 @@ def grpo_loss(
 
     Returns:
         (loss, mean_advantage)
+
+    Example:
+        >>> logits, labels = torch.zeros(2, 2, 2), torch.tensor([[-100, 0], [-100, 1]])
+        >>> old_log_probs = torch.log(torch.tensor([0.4, 0.5]))  # the better completion is now more likely
+        >>> loss, _ = grpo_loss(logits, labels, torch.tensor([1.0, 0.0]), old_log_probs=old_log_probs)
+        >>> round(loss.item(), 4)  # its ratio of 1.25 is clipped to 1.2: -(1.2 - 1) * 0.7071 / 2
+        -0.0707
     """
     policy_lp = compute_token_log_probs(policy_logits, labels)
+    # The epsilon of the normalization rounds to zero in float16.
+    if rewards.dtype in (torch.float16, torch.bfloat16):
+        rewards = rewards.float()
 
     # Group-relative advantage normalization (avoid NaN std on singleton groups)
     if rewards.numel() > 1:
+        # The mean of equal rewards can be rounded, and the division by their tiny std would turn that into large
+        # advantages. Differences from the first reward are exactly zero instead.
+        rewards = rewards - rewards[0]
         advantages = (rewards - rewards.mean()) / (rewards.std() + 1e-8)
     else:
         advantages = torch.zeros_like(rewards)
@@ -228,7 +242,8 @@ def grpo_loss(
         # whenever the policy is far above the reference, and policy_lp is a sum over tokens, so gaps of
         # tens of nats are common. Past the upper bound the penalty saturates and stops pulling.
         log_ratio = (reference_log_probs.detach() - policy_lp).clamp(max=20.0)
-        kl_penalty = (torch.exp(log_ratio) - log_ratio - 1.0).mean()
+        # Subtract 1 inside expm1 to retain the small penalty when the policies nearly match.
+        kl_penalty = (torch.expm1(log_ratio) - log_ratio).mean()
 
     loss = policy_loss + beta * kl_penalty
 
