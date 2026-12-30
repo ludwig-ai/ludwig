@@ -75,6 +75,7 @@ ______________________________________________________________________
 | **N-gram tokenizer**       | `tokenizer: ngram` works again and adds the n-grams up to `ngram_size` to text and sequence features (0.18.11)         |
 | **Few-shot retrieval**     | Labels stay out of the examples retrieved for a prompt, and a training row isn't among its own (0.18.12)               |
 | **Padding**                | Encoders of text, sequences, time series and audio ignore the padding, on either side (0.18.17)                        |
+| **PatchTST**               | Forecasts use the newest values of the series, whatever its length and the size of the patches (0.18.18)               |
 | **LLM reliability**        | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
 | **torchao backend**        | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
 
