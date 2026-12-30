@@ -86,7 +86,7 @@ class TestUncertaintyLossBalancer:
 
 
 class TestFAMOLossBalancer:
-    def test_has_learnable_parameters(self):
+    def test_has_one_weight_per_task(self):
         balancer = FAMOLossBalancer(FEATURE_NAMES)
         params = list(balancer.parameters())
         assert len(params) == 3  # one log_weight per task
@@ -103,12 +103,12 @@ class TestFAMOLossBalancer:
         losses = _make_losses([1.0, 2.0, 3.0])
         total = balancer(losses, _make_weights())
         total.backward()
-        for name in FEATURE_NAMES:
-            assert balancer.log_weights[name].grad is not None
+        for loss in losses.values():
+            assert loss.grad is not None
 
 
 class TestGradNormLossBalancer:
-    def test_has_learnable_parameters(self):
+    def test_has_one_weight_per_task(self):
         balancer = GradNormLossBalancer(FEATURE_NAMES)
         params = list(balancer.parameters())
         assert len(params) == 3  # one task_weight per task
@@ -130,6 +130,35 @@ class TestGradNormLossBalancer:
         balancer.post_step(losses2)
         # The fast-improving task should get higher weight
         assert balancer.task_weights["output_1"].item() != initial_weights["output_1"]
+
+
+class TestWeightsAreNotTrained:
+    @pytest.mark.parametrize("strategy", ["famo", "gradnorm", "nash_mtl"])
+    def test_optimizer_leaves_the_weights_to_post_step(self, strategy):
+        balancer = create_loss_balancer(strategy, FEATURE_NAMES)
+        initial = {name: value.clone() for name, value in balancer.state_dict().items()}
+        optimizer = torch.optim.Adam(balancer.parameters(), lr=0.1)
+
+        balancer(_make_losses([1.0, 2.0, 3.0]), _make_weights()).backward()
+        optimizer.step()
+
+        assert initial.keys() == balancer.state_dict().keys()
+        for name, value in balancer.state_dict().items():
+            assert torch.equal(value, initial[name])
+
+    def test_famo_does_not_favor_the_lowest_loss(self):
+        balancer = FAMOLossBalancer(FEATURE_NAMES)
+        optimizer = torch.optim.Adam(balancer.parameters(), lr=0.001)
+        for _ in range(100):
+            # The losses stay the same, so no task needs more weight than another.
+            losses = _make_losses([0.1, 1.0, 10.0])
+            optimizer.zero_grad()
+            balancer(losses, _make_weights()).backward()
+            optimizer.step()
+            balancer.post_step(losses)
+
+        weights = torch.cat([balancer.log_weights[name] for name in FEATURE_NAMES]).softmax(dim=0)
+        assert torch.allclose(weights, torch.full((3,), 1 / 3), atol=1e-4)
 
 
 class TestCreateLossBalancer:
@@ -171,7 +200,7 @@ class TestCreateLossBalancer:
 
 
 class TestNashMTLLossBalancer:
-    def test_has_learnable_parameters(self):
+    def test_has_one_weight_per_task(self):
         balancer = NashMTLLossBalancer(FEATURE_NAMES)
         params = list(balancer.parameters())
         assert len(params) == 3
@@ -187,8 +216,8 @@ class TestNashMTLLossBalancer:
         losses = _make_losses([1.0, 2.0, 3.0])
         total = balancer(losses, _make_weights())
         total.backward()
-        for name in FEATURE_NAMES:
-            assert balancer.task_weights[name].grad is not None
+        for loss in losses.values():
+            assert loss.grad is not None
 
     def test_post_step_updates_weights(self):
         balancer = NashMTLLossBalancer(FEATURE_NAMES)

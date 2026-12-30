@@ -21,6 +21,7 @@ from torch.optim import Optimizer
 
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.globals import MODEL_WEIGHTS_FILE_NAME
+from ludwig.modules.loss_balancing import LossBalancer
 from ludwig.modules.lr_scheduler import LRScheduler
 
 if TYPE_CHECKING:
@@ -251,6 +252,10 @@ class MultiNodeCheckpoint(Checkpoint):
         # Remove frozen parameter weights from state_dict for adapters and pretrained models, along with the metadata
         # bitsandbytes saves for them. Without the weights it is useless, and loading it back fails.
         frozen = {n for n, p in self.model.named_parameters() if not p.requires_grad}
+        # The weights of loss balancers change during the training, although the optimizer does not train them.
+        for module_name, module in self.model.named_modules():
+            if isinstance(module, LossBalancer):
+                frozen -= {f"{module_name}.{name}" for name, _ in module.named_parameters()}
         return {key: value for key, value in state.items() if key not in frozen and not _describes_any(key, frozen)}
 
     def is_local_rank_0(self) -> bool:
