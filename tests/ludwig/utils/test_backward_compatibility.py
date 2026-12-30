@@ -27,6 +27,7 @@ from ludwig.constants import (
     TYPE,
 )
 from ludwig.encoders.sequence_encoders import ParallelCNN, StackedCNN, StackedCNNRNN, StackedParallelCNN
+from ludwig.encoders.timeseries_encoders import PatchTSTEncoder
 from ludwig.schema.model_config import ModelConfig
 from ludwig.schema.trainer import ECDTrainerConfig
 from ludwig.utils.backward_compatibility import (
@@ -1142,3 +1143,17 @@ def test_saved_cnn_encoders_without_bias_keep_their_convolutions(
     linear_layers = [layer for layer in upgraded_encoder.modules() if isinstance(layer, torch.nn.Linear)]
     assert all(layer.bias is None for layer in linear_layers)
     assert linear_layers or encoder_class is StackedCNNRNN
+
+
+def test_saved_patchtst_encoders_keep_their_patches():
+    def upgrade(**version):
+        encoder = {"type": "patchtst", "d_model": 16, "num_heads": 2, "num_layers": 1}
+        config = {"input_features": [{"name": "x", "type": "timeseries", "encoder": encoder}], **version}
+        config = config_transformation_registry.update_config(config, "0.18.17", "0.18.18")
+        parameters = {name: value for name, value in config["input_features"][0]["encoder"].items() if name != "type"}
+        return PatchTSTEncoder(max_sequence_length=30, **parameters)
+
+    # The saved weights have a position for each of the 2 patches that fit 30 values.
+    assert upgrade(ludwig_version="0.18.17").pos_embed.shape == (1, 2, 16)
+    for version in ({}, {"ludwig_version": "0.18.18"}):
+        assert upgrade(**version).pos_embed.shape == (1, 3, 16)

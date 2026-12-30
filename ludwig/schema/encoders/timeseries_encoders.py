@@ -80,6 +80,15 @@ class PatchTSTConfig(BaseEncoderConfig):
         ),
     )
 
+    pad_end: bool = schema_utils.Boolean(
+        default=True,
+        description=(
+            "Whether to repeat the last value if the patches do not fit the length of the time series. Without it, "
+            "the newest values are in no patch, as in models that were trained before Ludwig 0.18.18."
+        ),
+        parameter_metadata=INTERNAL_ONLY,
+    )
+
 
 @DeveloperAPI
 @register_encoder_config("nbeats", [TIMESERIES])

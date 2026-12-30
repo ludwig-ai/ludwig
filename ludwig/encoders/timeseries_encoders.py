@@ -37,6 +37,7 @@ class PatchTSTEncoder(Encoder):
         dropout: float = 0.1,
         output_size: int = 256,
         reduce_output: str = "mean",
+        pad_end: bool = True,
         encoder_config: PatchTSTConfig | None = None,
         **kwargs,
     ):
@@ -56,8 +57,11 @@ class PatchTSTEncoder(Encoder):
         # Patch projection
         self.patch_proj = nn.Linear(patch_size, d_model)
 
+        # If the patches do not fit the length, the last value is repeated so that the newest values are in a patch.
+        self.num_repeated_values = -(max_sequence_length - patch_size) % patch_stride if pad_end else 0
+
         # Positional encoding (learnable)
-        num_patches = max(1, (max_sequence_length - patch_size) // patch_stride + 1)
+        num_patches = (max_sequence_length + self.num_repeated_values - patch_size) // patch_stride + 1
         self.pos_embed = nn.Parameter(torch.zeros(1, num_patches, d_model))
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 
@@ -79,6 +83,8 @@ class PatchTSTEncoder(Encoder):
     def forward(self, inputs: torch.Tensor, mask: torch.Tensor | None = None) -> EncoderOutputDict:
         """Encodes time series as patches.
 
+        With `pad_end`, the last value is repeated until the last patch is complete.
+
         Args:
             inputs: [batch, seq_len] or [batch, seq_len, channels]
             mask: [batch, seq_len], False for the padding. It is zero for the encoder, and patches that only have padding
@@ -95,8 +101,12 @@ class PatchTSTEncoder(Encoder):
             mask = torch.ones(B, T, dtype=torch.bool, device=x.device)
         mask = unmask_empty_sequences(mask)
         x = x.masked_fill(~mask.unsqueeze(-1), 0)
+        if self.num_repeated_values:
+            x = torch.cat([x, x[:, -1:].expand(-1, self.num_repeated_values, -1)], dim=1)
+            mask = torch.cat([mask, mask[:, -1:].expand(-1, self.num_repeated_values)], dim=1)
+            T += self.num_repeated_values
         patch_mask = mask.unfold(dimension=1, size=self.patch_size, step=self.patch_stride).any(dim=-1)
-        # The values that do not fill a patch at the end are not in any of them.
+        # Without `pad_end`, or with gaps between the patches, some values are not in any of them.
         patch_mask = unmask_empty_sequences(patch_mask).repeat_interleave(C, dim=0)  # [B*C, num_patches]
 
         # Process each channel independently by merging into batch dimension
