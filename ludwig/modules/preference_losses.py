@@ -8,6 +8,8 @@ Implements:
 They train models to prefer certain completions over others.
 """
 
+import math
+
 import torch
 import torch.nn.functional as F
 
@@ -227,7 +229,13 @@ def grpo_loss(
     # Importance sampling ratio: use stop-grad policy_lp in on-policy mode so
     # forward ratio is 1.0 while gradients still flow through policy_lp.
     old_lp = old_log_probs.detach() if old_log_probs is not None else policy_lp.detach()
-    ratio = torch.exp(policy_lp - old_lp)
+    log_ratio = policy_lp - old_lp
+    if old_log_probs is not None:
+        # For nonnegative advantages the objective cannot use ratios above 1 + epsilon.
+        # Clip before exp to avoid inf * 0 in the loss or backward pass. Negative
+        # advantages still need the full ratio to penalize more likely bad completions.
+        log_ratio = torch.where(advantages >= 0, log_ratio.clamp(max=math.log1p(epsilon)), log_ratio)
+    ratio = torch.exp(log_ratio)
 
     # PPO-style clipped objective
     surr1 = ratio * advantages
