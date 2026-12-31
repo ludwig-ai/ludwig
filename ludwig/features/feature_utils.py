@@ -127,7 +127,11 @@ def compute_feature_hash(feature: dict) -> str:
         "preprocessing": feature.get(PREPROCESSING, {}),
         "type": feature[TYPE],
     }
-    return sanitize(feature[NAME]) + "_" + hash_dict(feature_data).decode("ascii")
+    sanitized_name = sanitize(feature[NAME])
+    if sanitized_name != feature[NAME]:
+        # Other names can have the same sanitized name, like "price ($)" and "price (€)".
+        feature_data["name"] = feature[NAME]
+    return sanitized_name + "_" + hash_dict(feature_data).decode("ascii")
 
 
 def get_input_size_with_dependencies(
