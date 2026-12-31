@@ -19,6 +19,7 @@ import math
 import os
 import queue
 import threading
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -308,6 +309,31 @@ class RayDatasetShard(Dataset):
         raise NotImplementedError("RayDatasetShard does not support to_scalar_df; use full RayDataset instead.")
 
 
+def _iterate_in_thread(batches: Iterator[dict[str, np.ndarray]]) -> Iterator[dict[str, np.ndarray]]:
+    """Yields the items of `batches`, which are computed ahead in a thread, and raises the exception it ends with."""
+    q = queue.Queue(maxsize=100)
+
+    def producer():
+        end = None
+        try:
+            for batch in batches:
+                q.put(batch)
+        except BaseException as error:
+            end = error
+        q.put(end)
+
+    t = threading.Thread(target=producer)
+    t.start()
+    while True:
+        item = q.get(block=True)
+        if item is None or isinstance(item, BaseException):
+            break
+        yield item
+    t.join()
+    if item is not None:
+        raise item
+
+
 class _BaseBatcher(Batcher):
     """Shared batching logic for preparing batches from pandas DataFrames."""
 
@@ -427,28 +453,14 @@ class RayDatasetBatcher(_BaseBatcher):
         self._fetch_next_batch()
 
     def _create_async_reader(self, dataset: RayNativeDataset):
-        q = queue.Queue(maxsize=100)
         batch_size = self.batch_size
         to_tensors = self._to_tensors_fn()
 
-        def producer():
+        def read_batches():
             for batch in dataset.iter_batches(prefetch_batches=4, batch_size=batch_size, batch_format="pandas"):
-                batch = to_tensors(batch)
-                res = self._prepare_batch(batch)
-                q.put(res)
-            q.put(None)
+                yield self._prepare_batch(to_tensors(batch))
 
-        def async_read():
-            t = threading.Thread(target=producer)
-            t.start()
-            while True:
-                batch = q.get(block=True)
-                if batch is None:
-                    break
-                yield batch
-            t.join()
-
-        return async_read()
+        return _iterate_in_thread(read_batches())
 
 
 class RayDatasetShardBatcher(_BaseBatcher):
@@ -473,29 +485,15 @@ class RayDatasetShardBatcher(_BaseBatcher):
         self._fetch_next_batch()
 
     def _create_async_reader(self):
-        q = queue.Queue(maxsize=100)
         batch_size = self.batch_size
         to_tensors = self._to_tensors_fn()
 
-        def producer():
+        def read_batches():
             for batch in self.data_iterator.iter_batches(
                 batch_size=batch_size,
                 batch_format="pandas",
                 prefetch_batches=4,
             ):
-                batch = to_tensors(batch)
-                res = self._prepare_batch(batch)
-                q.put(res)
-            q.put(None)
+                yield self._prepare_batch(to_tensors(batch))
 
-        def async_read():
-            t = threading.Thread(target=producer)
-            t.start()
-            while True:
-                batch = q.get(block=True)
-                if batch is None:
-                    break
-                yield batch
-            t.join()
-
-        return async_read()
+        return _iterate_in_thread(read_batches())

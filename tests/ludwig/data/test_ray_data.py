@@ -113,6 +113,32 @@ def test_async_reader_error():
     assert batcher.last_batch()
 
 
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("batcher_cls", [RayDatasetBatcher, RayDatasetShardBatcher])
+@pytest.mark.parametrize("num_batches", [0, 2])
+def test_async_reader_raises_errors_of_the_dataset(batcher_cls, num_batches):
+    """An error while reading must reach the consumer, which would wait forever for the next batch otherwise."""
+
+    def iter_batches(**kwargs):
+        for _ in range(num_batches):
+            yield pd.DataFrame({"num1": [1.0, 2.0]})
+        raise OSError("cannot read the block")
+
+    batches = []
+    with pytest.raises(OSError, match="cannot read the block"):
+        batcher = batcher_cls(
+            mock.Mock(iter_batches=iter_batches),
+            features={"num1": {"name": "num1", "type": "number"}},
+            training_set_metadata={"num1": {}},
+            batch_size=2,
+            samples_per_epoch=100,
+        )
+        while not batcher.last_batch():
+            batches.append(batcher.next_batch())
+    # The batcher reads one batch ahead, so the error comes with the last batch that could be read.
+    assert len(batches) == max(num_batches - 1, 0)
+
+
 @pytest.fixture(scope="module")
 def parquet_file(ray_cluster_2cpu) -> str:
     """Write a multi-file parquet dataset to the cwd.

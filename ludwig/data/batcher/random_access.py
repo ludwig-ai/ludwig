@@ -134,6 +134,7 @@ class RandomAccessBatcher(Batcher):
         self._async_next = None
 
         def producer():
+            end = None
             try:
                 while not stop.is_set() and not self._sync_exhausted():
                     batch = self._fetch_sync()
@@ -145,12 +146,15 @@ class RandomAccessBatcher(Batcher):
                             break
                         except queue.Full:
                             continue
+            except BaseException as error:
+                # Nobody sees an exception of this thread, so next_batch raises it in place of the batch.
+                end = error
             finally:
-                # Sentinel is only useful for the normal-exhaustion case.
+                # Sentinel is only useful for the normal-exhaustion case and for errors.
                 # When stopped externally, _stop_async drains the queue before
                 # this put, so there is always a free slot.
                 if not stop.is_set():
-                    q.put(None)
+                    q.put(end)
                 else:
                     # Best-effort: there is always at least one free slot after
                     # _stop_async drains, so this won't block.
@@ -205,6 +209,10 @@ class RandomAccessBatcher(Batcher):
             # Fast path: return the already-decoded batch and kick off advance
             # of the next one (which overlaps with GPU work on the returned batch).
             batch = self._async_next
+            if isinstance(batch, BaseException):
+                self._async_last = True
+                self._async_next = None
+                raise batch
             self._async_advance()
             return batch
 

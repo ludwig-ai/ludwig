@@ -6,6 +6,7 @@ Covers:
   - set_epoch correctly resets state and re-starts the producer
   - last_batch() is accurate before and after exhaustion
   - Empty dataset terminates immediately
+  - Errors of the producer are raised instead of ending the epoch
   - PandasDataset auto-enables prefetch when lazy columns are present
   - Audio lazy columns use a small max_workers to avoid CPU over-subscription
 """
@@ -189,6 +190,37 @@ def test_batch_size_larger_than_dataset(prefetch_size):
     batches = _collect_batches(batcher)
     assert len(batches) == 1
     assert len(batches[0]["feat"]) == n
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("prefetch_size", [0, 1, 2, 4])
+@pytest.mark.parametrize("failing_batch", [0, 2, 4])
+def test_errors_of_the_dataset_are_raised(prefetch_size, failing_batch):
+    """A batch that cannot be read must not look like the end of the epoch, nor take the batches before it away."""
+    n, batch_size = 20, 4
+    dataset = _SimpleDataset(n)
+    error = ValueError("cannot decode")
+    is_broken = True
+
+    def get(col, idx):
+        if is_broken and failing_batch * batch_size in idx:
+            raise error
+        return dataset._data[col][idx]
+
+    dataset.get = get
+    sampler = DistributedSampler(n, shuffle=False)
+    batcher = RandomAccessBatcher(dataset, sampler, batch_size=batch_size, prefetch_size=prefetch_size)
+    for _ in range(failing_batch):
+        assert len(batcher.next_batch()["feat"]) == batch_size
+    assert not batcher.last_batch()
+    with pytest.raises(ValueError) as raised:
+        batcher.next_batch()
+    assert raised.value is error
+
+    # The next epoch starts from the beginning.
+    is_broken = False
+    batcher.set_epoch(1, batch_size)
+    assert sum(len(b["feat"]) for b in _collect_batches(batcher)) == n
 
 
 # ─────────────────────────────────────────────────────────────────────────────
