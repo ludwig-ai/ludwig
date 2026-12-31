@@ -199,7 +199,9 @@ class StepInfo:
             num_warmup_steps = max(self.config.warmup_fraction * self.num_training_steps, num_warmup_steps)
         if self.config.warmup_evaluations > 0:
             num_warmup_steps = max(self.config.warmup_evaluations * self.steps_per_checkpoint, num_warmup_steps)
-        self.num_warmup_steps = num_warmup_steps
+        # SequentialLR switches on a whole step. Round up once for both phases, ignoring a one-ulp
+        # overshoot from multiplication (e.g. 0.07 * 100 is 7.000000000000001).
+        self.num_warmup_steps = math.ceil(math.nextafter(num_warmup_steps, 0.0))
 
 
 def get_schedule_with_warmup_and_decay(

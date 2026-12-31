@@ -237,6 +237,32 @@ def test_lr_scheduler_decay_after_warmup(decay: str):
     assert lrs == pytest.approx([0, 1 / 4, 2 / 4, 3 / 4, 1, 5 / 6, 4 / 6, 3 / 6, 2 / 6, 1 / 6, 0])
 
 
+@pytest.mark.parametrize("decay", ["linear", "polynomial"])
+@pytest.mark.parametrize(
+    "warmup, total_steps, peak_step",
+    [
+        ({"warmup_fraction": 0.25}, 10, 3),
+        ({"warmup_evaluations": 0.5}, 10, 3),
+        ({"warmup_fraction": 0.07}, 100, 7),
+    ],
+)
+def test_warmup_and_decay_use_the_same_step_boundary(decay, warmup, total_steps, peak_step):
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    optimizer = SGD(module.parameters(), lr=1.0)
+    config = LRSchedulerConfig(decay=decay, **warmup)
+    scheduler = LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=5, total_steps=total_steps)
+
+    lrs = [optimizer.param_groups[0]["lr"]]
+    for _ in range(total_steps):
+        scheduler.step()
+        lrs.append(optimizer.param_groups[0]["lr"])
+
+    assert lrs[peak_step - 1] == pytest.approx((peak_step - 1) / peak_step)
+    assert lrs[peak_step] == pytest.approx(1.0)
+    assert lrs[peak_step + 1] == pytest.approx(1 - 1 / (total_steps - peak_step))
+    assert lrs[-1] == pytest.approx(0.0)
+
+
 @pytest.mark.parametrize(
     "staircase, expected_lrs",
     [
