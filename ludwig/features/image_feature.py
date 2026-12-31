@@ -747,7 +747,9 @@ class ImageFeatureMixin(FeaturePreprocessingMixin):
         """Return a per-path decode function suitable for use in ``LazyColumn``.
 
         The returned callable is stateless (captures only plain values / arrays)
-        so it is safe to share across DataLoader worker threads.
+        so it is safe to share across DataLoader worker threads. With ``strict=True``
+        it raises an error for unreadable files instead of returning a default,
+        and for images that do not have the shape of the others.
         """
         _resize_fn = partial(
             ImageFeatureMixin._read_image_if_bytes_obj_and_resize,
@@ -761,10 +763,15 @@ class ImageFeatureMixin(FeaturePreprocessingMixin):
             channel_class_map=channel_class_map,
         )
 
-        def decode(path_or_bytes) -> np.ndarray:
+        def decode(path_or_bytes, strict: bool = False) -> np.ndarray:
             result = _resize_fn(path_or_bytes)
             if not isinstance(result, np.ndarray):
+                if strict:
+                    raise ValueError("The file cannot be read.")
                 return default_image
+            if strict and result.shape != default_image.shape:
+                # Such an image only fails later, when it is stacked with the other images of its batch.
+                raise ValueError(f"The image has shape {result.shape}, but {default_image.shape} is expected.")
             return result
 
         decode.__name__ = "image_lazy_decode"

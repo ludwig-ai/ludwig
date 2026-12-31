@@ -23,7 +23,7 @@ import uuid
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 import numpy as np
 
@@ -267,6 +267,47 @@ def is_lazy_column(col) -> bool:
 def is_cached_lazy_column(col) -> bool:
     """Return True if *col* is a ``CachedLazyColumn`` instance."""
     return isinstance(col, CachedLazyColumn)
+
+
+class UndecodableFile(NamedTuple):
+    """A media file that cannot be used for training, and the row of the dataset split that refers to it."""
+
+    row: int
+    path: str
+    reason: str
+
+
+def find_undecodable_files(column: LazyColumn | CachedLazyColumn) -> list[UndecodableFile]:
+    """Decode all files of a lazy column, without keeping them, and return those that fail.
+
+    Files that cannot be read count as failures here, whereas training replaces them with a default. Files are decoded
+    even if their column is fully cached, because the cache can contain such defaults.
+
+    Args:
+        column: The column to check. Its decode function must accept ``strict=True``.
+
+    Returns:
+        The files that cannot be decoded, in the order of the rows.
+
+    Example:
+        >>> find_undecodable_files(dataset.dataset["photo_a1b2"])  # doctest: +SKIP
+        [UndecodableFile(row=3, path='/data/3.png', reason='ValueError: The file cannot be read.')]
+    """
+
+    def get_failure(path) -> str | None:
+        try:
+            column._decode_fn(path, strict=True)
+        except Exception as error:
+            return f"{type(error).__name__}: {error}"
+        return None
+
+    with ThreadPoolExecutor(max_workers=column._max_workers) as executor:
+        failures = list(executor.map(get_failure, column._paths))
+    return [
+        UndecodableFile(row, str(column._paths[row]), reason)
+        for row, reason in enumerate(failures)
+        if reason is not None
+    ]
 
 
 def cache_media_file(

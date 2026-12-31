@@ -422,12 +422,15 @@ class AudioFeatureMixin(FeaturePreprocessingMixin):
         """Return a per-path decode function suitable for use in ``LazyColumn``.
 
         The returned callable is stateless (captures only plain values) so it
-        is safe to share across DataLoader worker threads.
+        is safe to share across DataLoader worker threads. With ``strict=True``
+        it raises an error for unreadable files instead of returning a default.
         """
 
-        def decode(path: str) -> np.ndarray:
+        def decode(path: str, strict: bool = False) -> np.ndarray:
             audio_and_sampling_rate = read_audio_from_path(path)
             if audio_and_sampling_rate is None:
+                if strict:
+                    raise ValueError("The file cannot be read.")
                 # The file could not be read. As for images, use an empty one, because the others are not loaded here.
                 return np.full((max_length, feature_dim), padding_value, dtype=np.float32)
             audio, sr = audio_and_sampling_rate

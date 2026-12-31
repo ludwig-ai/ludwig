@@ -22,13 +22,66 @@ import pandas as pd
 from ludwig.api import LudwigModel
 from ludwig.backend import ALL_BACKENDS, Backend, initialize_backend
 from ludwig.callbacks import Callback
+from ludwig.constants import AUDIO, IMAGE, NAME, TYPE
 from ludwig.contrib import add_contrib_callback_args
+from ludwig.data.dataset.pandas import PandasDataset
+from ludwig.data.lazy_utils import find_undecodable_files, is_lazy_column
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.utils.data_utils import load_yaml, parse_yaml
 from ludwig.utils.defaults import default_random_seed
 from ludwig.utils.print_utils import get_logging_level_registry, print_ludwig
 
 logger = logging.getLogger(__name__)
+
+
+class UndecodableDataError(ValueError):
+    """Raised when the data check finds image or audio files that cannot be decoded."""
+
+
+def check_media_files(datasets: dict[str, PandasDataset | None]) -> None:
+    """Decode all image and audio files that training would decode lazily, and report all that fail at once.
+
+    Args:
+        datasets: Split name -> preprocessed split, or None if there is no such split.
+
+    Raises:
+        UndecodableDataError: If any file cannot be read or decoded. The message lists all of them.
+
+    Example:
+        >>> preprocessed = model.preprocess(dataset="data.csv")  # doctest: +SKIP
+        >>> check_media_files({"training": preprocessed.training_set})  # doctest: +SKIP
+    """
+    failures = []
+    num_checked = 0
+    eager_features = set()
+    for split_name, dataset in datasets.items():
+        if dataset is None:
+            continue
+        for proc_column, feature in dataset.features.items():
+            if feature[TYPE] not in {AUDIO, IMAGE}:
+                continue
+            column = dataset.dataset[proc_column]
+            if not is_lazy_column(column):
+                eager_features.add(feature[NAME])
+                continue
+            logger.info(f"Checking {len(column)} files of feature `{feature[NAME]}` in the {split_name} set")
+            num_checked += len(column)
+            failures += [
+                f"{split_name} set, row {file.row}, feature `{feature[NAME]}`: {file.path}: {file.reason}"
+                for file in find_undecodable_files(column)
+            ]
+
+    if eager_features:
+        # Preprocessing has decoded these already, and only their arrays are left.
+        logger.warning(
+            f"The data check does not cover the features {sorted(eager_features)}, because they are decoded eagerly. "
+            "Preprocessing fails if it cannot process one of their files, but replaces unreadable files with a default."
+        )
+    if failures:
+        raise UndecodableDataError(
+            f"{len(failures)} of {num_checked} image and audio files cannot be decoded:\n" + "\n".join(failures)
+        )
+    logger.info(f"Data check passed: decoded {num_checked} image and audio files")
 
 
 def preprocess_cli(
@@ -43,6 +96,7 @@ def preprocess_cli(
     logging_level: int = logging.INFO,
     callbacks: list[Callback] | None = None,
     backend: Backend | str = None,
+    check_data: bool = False,
     **kwargs,
 ) -> None:
     """Preprocess a dataset and cache the result to disk.
@@ -68,6 +122,17 @@ def preprocess_cli(
         callbacks: List of ``Callback`` objects providing hooks into the
             Ludwig pipeline.
         backend: Backend or string name of the backend to use.
+        check_data: Whether to decode all image and audio files once after
+            preprocessing, to find those that training could not use. Not
+            supported by the Ray backend.
+
+    Raises:
+        ValueError: If `check_data` is set with the Ray backend.
+        UndecodableDataError: If `check_data` is set and finds files that
+            cannot be decoded.
+
+    Example:
+        >>> preprocess_cli("config.yaml", dataset="data.csv", check_data=True)  # doctest: +SKIP
     """
     model = LudwigModel(
         config=preprocessing_config,
@@ -75,7 +140,9 @@ def preprocess_cli(
         callbacks=callbacks,
         backend=backend,
     )
-    model.preprocess(
+    if check_data and model.backend.BACKEND_TYPE == "ray":
+        raise ValueError("The data check does not support the Ray backend. Run it with `--backend local`.")
+    preprocessed = model.preprocess(
         dataset=dataset,
         training_set=training_set,
         validation_set=validation_set,
@@ -85,6 +152,14 @@ def preprocess_cli(
         skip_save_processed_input=False,
         random_seed=random_seed,
     )
+    if check_data:
+        check_media_files(
+            {
+                "training": preprocessed.training_set,
+                "validation": preprocessed.validation_set,
+                "test": preprocessed.test_set,
+            }
+        )
 
 
 def cli(sys_argv):
@@ -181,6 +256,13 @@ def cli(sys_argv):
         choices=ALL_BACKENDS,
     )
     parser.add_argument(
+        "--check_data",
+        action="store_true",
+        help="after preprocessing, decode all image and audio files once and list those that cannot be decoded, "
+        "which training would only find when it reaches them. Exits with an error if there are any. "
+        "Not supported by the ray backend",
+    )
+    parser.add_argument(
         "-l",
         "--logging_level",
         default="info",
@@ -204,7 +286,12 @@ def cli(sys_argv):
     if args.backend.is_coordinator():
         print_ludwig("Preprocess", LUDWIG_VERSION)
 
-    preprocess_cli(**vars(args))
+    try:
+        preprocess_cli(**vars(args))
+    except UndecodableDataError as error:
+        # The traceback would hide the list of files, which is what the user needs.
+        logger.error(error)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
