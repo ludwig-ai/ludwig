@@ -261,6 +261,34 @@ def test_model_with_tuned_batch_size_keeps_the_effective_batch_size_and_loads(tm
     assert set(accumulation_steps) == {2}
 
 
+def test_gradient_accumulation_restarts_after_each_update(tmp_path):
+    """A checkpoint, the end of an epoch and the last training step can each cut a window short."""
+    updates = []
+
+    class RecordUpdates(Callback):
+        def on_batch_end(self, trainer, progress_tracker, save_path, sync_step=True):
+            if sync_step:
+                updates.append(progress_tracker.steps)
+
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "number"}],
+        "trainer": {
+            "batch_size": 2,
+            "gradient_accumulation_steps": 2,
+            "steps_per_checkpoint": 3,
+            "train_steps": 10,
+            "skip_all_evaluation": True,
+        },
+    }
+    model = LudwigModel(config, callbacks=[RecordUpdates()], backend="local", logging_level=logging.WARN)
+    data = pd.DataFrame({"x": range(14), "y": range(14)})  # seven batches per epoch
+    model.train(training_set=data, output_directory=str(tmp_path), skip_save_processed_input=True)
+
+    # Step 3 ends the first short window. The next full one covers steps 4 and 5.
+    assert updates == [2, 3, 5, 6, 7, 9, 10]
+
+
 def _make_forecast_mock(output_features, input_features=None):
     """Return a MagicMock LudwigModel wired for forecast() boundary tests."""
     model = MagicMock(spec=LudwigModel)
