@@ -36,6 +36,7 @@ from ludwig.utils.backward_compatibility import (
     _remove_bin_edges_of_encoders,
     _remove_ignored_calibration_of_decoders,
     _remove_number_of_layers_that_cnn_encoders_ignored,
+    _remove_options_that_combiners_ignored,
     _remove_options_that_losses_ignored,
     _remove_packing_of_inference_only_trainer,
     _remove_parameters_that_encoders_ignored,
@@ -1026,6 +1027,19 @@ def test_transformation_of_nested_section():
     )
     upgraded_config = registry.update_config({"defaults": {"text": {}, "number": {}}}, "0.1", "0.2")
     assert upgraded_config["defaults"] == {"text": {"is_upgraded": True}, "number": {}}
+
+
+def test_options_that_combiners_ignored_are_removed_from_saved_models():
+    def upgrade(combiner_type, **version):
+        config = {"combiner": {"type": combiner_type, "num_layers": 3, "fc_residual": True}, **version}
+        return _remove_options_that_combiners_ignored(config)["combiner"]
+
+    assert upgrade("cross_attention", ludwig_version="0.18.19") == {"type": "cross_attention"}
+    # This combiner used the number of layers.
+    assert upgrade("transformer", ludwig_version="0.18.19") == {"type": "transformer", "num_layers": 3}
+    for version in ({}, {"ludwig_version": "0.18.20"}):
+        assert upgrade("transformer", **version) == {"type": "transformer", "num_layers": 3, "fc_residual": True}
+    assert _remove_options_that_combiners_ignored({"ludwig_version": "0.18.19"}) == {"ludwig_version": "0.18.19"}
 
 
 def test_calibration_that_was_ignored_is_removed_from_saved_models():

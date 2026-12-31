@@ -562,7 +562,7 @@ class TransformerCombiner(Combiner):
                 default_norm_params=config.norm_params,
                 default_activation=config.fc_activation,
                 default_dropout=config.fc_dropout,
-                fc_residual=config.fc_residual,
+                residual=config.fc_residual,
             )
 
     def forward(
@@ -713,7 +713,7 @@ class TabTransformerCombiner(Combiner):
             default_norm_params=config.norm_params,
             default_activation=config.fc_activation,
             default_dropout=config.fc_dropout,
-            fc_residual=config.fc_residual,
+            residual=config.fc_residual,
         )
 
         self._empty_hidden = torch.empty([1, 0])
@@ -1093,7 +1093,7 @@ class FTTransformerCombiner(Combiner):
             default_norm_params=config.norm_params,
             default_activation=config.fc_activation,
             default_dropout=config.fc_dropout,
-            fc_residual=config.fc_residual,
+            residual=config.fc_residual,
         )
 
     def forward(self, inputs) -> dict:
@@ -1132,6 +1132,7 @@ class CrossAttentionCombiner(Combiner):
         self.name = "CrossAttentionCombiner"
         logger.debug(f" {self.name}")
         self.num_features = len(input_features)
+        self.num_layers = config.num_layers
         self.hidden_size = config.hidden_size
 
         if self.num_features < 2:
@@ -1151,15 +1152,18 @@ class CrossAttentionCombiner(Combiner):
             ]
         )
 
+        # The modules of all features in the first layer, then those in the second one, etc.
         self.cross_attn_layers = ModuleList(
             [
                 torch.nn.MultiheadAttention(
                     config.hidden_size, config.num_heads, dropout=config.dropout, batch_first=True
                 )
-                for _ in range(self.num_features)
+                for _ in range(self.num_layers * self.num_features)
             ]
         )
-        self.layer_norms = ModuleList([torch.nn.LayerNorm(config.hidden_size) for _ in range(self.num_features)])
+        self.layer_norms = ModuleList(
+            [torch.nn.LayerNorm(config.hidden_size) for _ in range(self.num_layers * self.num_features)]
+        )
 
         logger.debug("  FCStack")
         self.fc_stack = FCStack(
@@ -1182,21 +1186,29 @@ class CrossAttentionCombiner(Combiner):
         encoder_outputs = [torch.reshape(eo, [batch_size, -1]) for eo in encoder_outputs]
         projected = [self.projectors[i](eo) for i, eo in enumerate(encoder_outputs)]
 
-        fused = []
-        for i in range(self.num_features):
-            query = projected[i].unsqueeze(1)
-            others = [projected[j] for j in range(self.num_features) if j != i]
-            if others:
-                kv = torch.stack(others, dim=1)
-                attended, _ = self.cross_attn_layers[i](query, kv, kv)
-                attended = attended.squeeze(1)
-            else:
-                attended = torch.zeros_like(projected[i])
-            fused.append(self.layer_norms[i](projected[i] + attended))
+        fused = projected
+        for layer in range(self.num_layers):
+            fused = self._attend_to_other_features(fused, layer)
 
         hidden = torch.cat(fused, dim=-1)
         hidden = self.fc_stack(hidden)
         return {"combiner_output": hidden}
+
+    def _attend_to_other_features(self, features: list[torch.Tensor], layer: int) -> list[torch.Tensor]:
+        """Applies one layer, in which each feature [batch, hidden_size] attends to all the others."""
+        fused = []
+        for i in range(self.num_features):
+            module_index = layer * self.num_features + i
+            query = features[i].unsqueeze(1)
+            others = [features[j] for j in range(self.num_features) if j != i]
+            if others:
+                kv = torch.stack(others, dim=1)
+                attended, _ = self.cross_attn_layers[module_index](query, kv, kv)
+                attended = attended.squeeze(1)
+            else:
+                attended = torch.zeros_like(features[i])
+            fused.append(self.layer_norms[module_index](features[i] + attended))
+        return fused
 
 
 @register_combiner(PerceiverCombinerConfig)

@@ -933,6 +933,20 @@ def _keep_encoder_of_sequence_combiner(config: ModelConfigDict) -> ModelConfigDi
     return config
 
 
+@register_config_transformation("0.18.20")
+def _remove_options_that_combiners_ignored(config: ModelConfigDict) -> ModelConfigDict:
+    """Keeps the layers of the combiner of a saved model.
+
+    Earlier versions ignored `fc_residual`, and the number of layers of the cross-attention combiner.
+    """
+    if _is_saved_before(config, "0.18.20"):
+        combiner = config.get(COMBINER) or {}
+        combiner.pop("fc_residual", None)
+        if combiner.get(TYPE) == "cross_attention":
+            combiner.pop("num_layers", None)
+    return config
+
+
 @register_config_transformation("0.18.3")
 def _remove_parameters_that_encoders_ignored(config: ModelConfigDict) -> ModelConfigDict:
     """Keeps the encoders that a saved model was trained with, if they ignored some of their parameters."""
