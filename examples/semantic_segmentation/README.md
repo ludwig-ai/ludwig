@@ -99,6 +99,7 @@ decoder:
 decoder:
   type: segformer
   hidden_size: 256  # MLP projection width
+  feature_map_size: 16  # rows and columns of the feature map before upsampling
   dropout: 0.1
 ```
 
