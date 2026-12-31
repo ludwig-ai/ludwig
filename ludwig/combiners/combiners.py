@@ -164,7 +164,7 @@ class ConcatCombiner(Combiner):
         if getattr(config, "batch_ensemble", False):
             from ludwig.modules.batch_ensemble import BatchEnsembleLinear
 
-            fc_output_size = config.output_size
+            fc_output_size = self.fc_stack.output_shape[-1]
             num_members = getattr(config, "num_ensemble_members", 4)
             self.batch_ensemble_layer = BatchEnsembleLinear(
                 in_features=fc_output_size,
@@ -551,7 +551,7 @@ class TransformerCombiner(Combiner):
         if self.reduce_output is not None:
             logger.debug("  FCStack")
             self.fc_stack = FCStack(
-                self.transformer_stack.output_shape[-1],
+                self.reduce_sequence.output_shape[-1],
                 layers=config.fc_layers,
                 num_layers=config.num_fc_layers,
                 default_output_size=config.output_size,
@@ -864,7 +864,7 @@ class ComparatorCombiner(Combiner):
                 default_dropout=config.dropout,
             )
 
-        self.last_fc_layer_output_size = fc_layers[-1]["output_size"]
+        self.last_fc_layer_output_size = self.e1_fc_stack.output_shape[-1]
 
         # todo: set initializer and regularization
         self.register_buffer(
@@ -1253,7 +1253,7 @@ class PerceiverCombiner(Combiner):
         if config.reduce_output is not None:
             logger.debug("  FCStack")
             self.fc_stack = FCStack(
-                config.latent_dim,
+                self.reduce_sequence.output_shape[-1],
                 layers=config.fc_layers,
                 num_layers=config.num_fc_layers,
                 default_output_size=config.output_size,
