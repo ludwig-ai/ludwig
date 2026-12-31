@@ -209,6 +209,17 @@ class TestLoadRewardFunction:
 
 
 class TestGRPOCompletionHandling:
+    @pytest.mark.parametrize("reward", [math.nan, math.inf, -math.inf, 1e40])
+    def test_rejects_rewards_that_are_nonfinite_in_float32(self, reward):
+        trainer = GRPOTrainer.__new__(GRPOTrainer)
+        trainer.model = SimpleNamespace(tokenizer=MagicMock(pad_token_id=1, bos_token_id=0))
+        trainer.reward_function_path = "my_rewards:score"
+        trainer._reward_function = MagicMock(side_effect=[0.0, reward])
+        completions = [[torch.tensor([20]), torch.tensor([21])]]
+
+        with pytest.raises(ValueError, match="my_rewards:score.*finite"):
+            trainer._score_completions(torch.tensor([[0, 10]]), torch.tensor([[0, 11]]), completions)
+
     def test_strip_after_eos_drops_eos_and_everything_after(self):
         assert torch.equal(GRPOTrainer._strip_after_eos(torch.tensor([5, 6, 2, 7, 2]), 2), torch.tensor([5, 6]))
 

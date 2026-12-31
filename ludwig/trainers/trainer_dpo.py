@@ -913,7 +913,11 @@ class GRPOTrainer(AlignmentTrainer):
                         f"got {type(reward).__name__}: {reward!r}"
                     ) from e
             rewards.append(group_rewards)
-        return torch.tensor(rewards, dtype=torch.float32)
+        # A finite Python float can still overflow when converted to float32.
+        reward_tensor = torch.tensor(rewards, dtype=torch.float32)
+        if not torch.isfinite(reward_tensor).all():
+            raise ValueError(f"GRPO reward function `{self.reward_function_path}` must return finite float32 values.")
+        return reward_tensor
 
     def _completion_labels(
         self, merged_ids: torch.Tensor, prompt_ids: torch.Tensor, completions: list[list[torch.Tensor]]
