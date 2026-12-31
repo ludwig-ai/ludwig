@@ -470,7 +470,15 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         return metrics
 
     def clip_grads(self, variables):
-        """Applies gradient clipping."""
+        """Applies all configured kinds of gradient clipping, one after the other.
+
+        Args:
+            variables: The parameters whose gradients to clip, in place.
+
+        Example:
+            >>> self.clip_grads(self.dist_model.parameters())
+        """
+        variables = list(variables)  # each kind of clipping goes through all of them, and parameters() works only once
         if self.gradient_clipping_config.clipglobalnorm:
             torch.nn.utils.clip_grad_norm_(variables, self.gradient_clipping_config.clipglobalnorm)
         if self.gradient_clipping_config.clipnorm:
