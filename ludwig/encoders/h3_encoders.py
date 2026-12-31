@@ -76,7 +76,9 @@ class H3Embed(Encoder):
 
         self.embedding_size = embedding_size
         self.reduce_output = reduce_output
-        self.reduce_sequence = SequenceReducer(reduce_mode=reduce_output)
+        self.reduce_sequence = SequenceReducer(
+            reduce_mode=reduce_output, max_sequence_length=H3_VECTOR_LENGTH, encoding_size=embedding_size
+        )
 
         logger.debug("  mode Embed")
         self.embed_mode = Embed(
@@ -146,7 +148,7 @@ class H3Embed(Encoder):
 
         logger.debug("  FCStack")
         self.fc_stack = FCStack(
-            first_layer_input_size=embedding_size,
+            first_layer_input_size=self.reduce_sequence.output_shape[-1],
             layers=fc_layers,
             num_layers=num_fc_layers,
             default_output_size=output_size,
@@ -208,7 +210,8 @@ class H3Embed(Encoder):
 
     @property
     def output_shape(self) -> torch.Size:
-        return self.fc_stack.output_shape
+        # The fully connected layers only change the last dimension. There is another one without reduction.
+        return self.reduce_sequence.output_shape[:-1] + self.fc_stack.output_shape
 
 
 @DeveloperAPI
@@ -266,7 +269,7 @@ class H3WeightedSum(Encoder):
 
         logger.debug("  FCStack")
         self.fc_stack = FCStack(
-            first_layer_input_size=self.h3_embed.output_shape[0],
+            first_layer_input_size=self.h3_embed.output_shape[-1],
             layers=fc_layers,
             num_layers=num_fc_layers,
             default_output_size=output_size,
@@ -372,7 +375,7 @@ class H3RNN(Encoder):
 
         logger.debug("  RecurrentStack")
         self.recurrent_stack = RecurrentStack(
-            input_size=self.h3_embed.output_shape[0],
+            input_size=self.h3_embed.output_shape[-1],
             max_sequence_length=H3_VECTOR_LENGTH,
             hidden_size=hidden_size,
             cell_type=cell_type,
@@ -380,6 +383,12 @@ class H3RNN(Encoder):
             bidirectional=bidirectional,
             use_bias=use_bias,
             dropout=recurrent_dropout,
+        )
+        self.reduce_output = reduce_output
+        self.reduce_sequence = SequenceReducer(
+            reduce_mode=reduce_output,
+            max_sequence_length=H3_VECTOR_LENGTH,
+            encoding_size=self.recurrent_stack.output_shape[-1],
         )
 
     def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
@@ -397,6 +406,9 @@ class H3RNN(Encoder):
         # ================ RNN ================
         hidden, final_state = self.recurrent_stack(embedded_h3[ENCODER_OUTPUT])
 
+        # ================ Reduce ================
+        hidden = self.reduce_sequence(hidden)
+
         return {ENCODER_OUTPUT: hidden, ENCODER_OUTPUT_STATE: final_state}
 
     @staticmethod
@@ -409,4 +421,4 @@ class H3RNN(Encoder):
 
     @property
     def output_shape(self) -> torch.Size:
-        return self.recurrent_stack.output_shape
+        return self.reduce_sequence.output_shape

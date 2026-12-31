@@ -38,6 +38,7 @@ from ludwig.constants import (
     EVAL_BATCH_SIZE,
     EXECUTOR,
     FORCE_SPLIT,
+    H3,
     HEIGHT,
     HYPEROPT,
     IMAGE,
@@ -1106,4 +1107,19 @@ def _keep_patches_of_patchtst_encoders(config: ModelConfigDict) -> ModelConfigDi
             encoder = feature.get(ENCODER) or {}
             if encoder.get(TYPE) == "patchtst":
                 encoder.setdefault("pad_end", False)
+    return config
+
+
+@register_config_transformation("0.18.20")
+def _keep_sequences_of_h3_rnn_encoders(config: ModelConfigDict) -> ModelConfigDict:
+    """Keeps the output of the RNN encoders for H3 of a saved model.
+
+    Earlier versions ignored `reduce_output`, and always returned the whole sequence.
+    """
+    if _is_saved_before(config, "0.18.20"):
+        features = [feature for feature in config.get(INPUT_FEATURES, []) if feature.get(TYPE) == H3]
+        for section in [*features, (config.get(DEFAULTS) or {}).get(H3) or {}]:
+            encoder = section.get(ENCODER) or {}
+            if encoder.get(TYPE) == "rnn":
+                encoder["reduce_output"] = None
     return config

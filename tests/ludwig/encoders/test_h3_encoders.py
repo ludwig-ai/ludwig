@@ -1,5 +1,6 @@
 import logging
 
+import pytest
 import torch
 
 from ludwig.constants import ENCODER_OUTPUT
@@ -78,3 +79,39 @@ def test_h3_rnn_embed():
     target = torch.randn(outputs[ENCODER_OUTPUT].shape)
     fpc, tpc, upc, not_updated = check_module_parameters_updated(embed, (inputs,), target)
     assert tpc == upc, f"Failed to update parameters. Parameters not updated: {not_updated}"
+
+
+@pytest.mark.parametrize("num_fc_layers", [0, 1])
+@pytest.mark.parametrize(
+    "reduce_output, reduced_shape",
+    [("last", ()), ("mean", ()), ("concat", ()), ("attention", ()), ("none", (19,)), (None, (19,))],
+)
+def test_reduce_output_of_h3_embed(reduce_output: str | None, reduced_shape: tuple, num_fc_layers: int):
+    set_random_seed(RANDOM_SEED)
+    encoder = h3_encoders.H3Embed(
+        embedding_size=6, reduce_output=reduce_output, num_fc_layers=num_fc_layers, output_size=4
+    ).to(DEVICE)
+    inputs = torch.tensor([[2, 0, 14, 102, 7, 0, 3, 5, 0, 5, 5, 0, 5, 7, 7, 7, 7, 7, 7]] * 2, device=DEVICE)
+
+    size = 4 if num_fc_layers else 6 * 19 if reduce_output == "concat" else 6
+    assert encoder.output_shape == (*reduced_shape, size)
+    assert encoder(inputs)[ENCODER_OUTPUT].shape == (2, *encoder.output_shape)
+
+
+@pytest.mark.parametrize("cell_type", ["rnn", "gru", "lstm"])
+@pytest.mark.parametrize("bidirectional", [False, True])
+@pytest.mark.parametrize("reduce_output", ["last", "mean", "concat", "attention", None])
+def test_reduce_output_of_h3_rnn(reduce_output: str | None, bidirectional: bool, cell_type: str):
+    set_random_seed(RANDOM_SEED)
+    parameters = {"hidden_size": 6, "bidirectional": bidirectional, "cell_type": cell_type}
+    encoder = h3_encoders.H3RNN(reduce_output=reduce_output, **parameters).to(DEVICE)
+    inputs = torch.tensor([[2, 0, 14, 102, 7, 0, 3, 5, 0, 5, 5, 0, 5, 7, 7, 7, 7, 7, 7]] * 2, device=DEVICE)
+
+    size = 12 if bidirectional else 6
+    expected_shapes = {"concat": (19 * size,), None: (19, size)}
+    assert encoder.output_shape == expected_shapes.get(reduce_output, (size,))
+    output = encoder(inputs)[ENCODER_OUTPUT]
+    assert output.shape == (2, *encoder.output_shape)
+    if reduce_output == "last":
+        sequence = encoder.recurrent_stack(encoder.h3_embed(inputs)[ENCODER_OUTPUT])[0]
+        assert torch.equal(output, sequence[:, -1])
