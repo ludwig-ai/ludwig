@@ -62,6 +62,22 @@ class TestKTOLoss:
         assert policy.grad[0] < 0 < policy.grad[1]
         assert not rewards.requires_grad
 
+    @pytest.mark.parametrize(
+        "margin,dtype", [(15, torch.float32), (20, torch.float32), (-20, torch.float32), (40, torch.float64)]
+    )
+    def test_loss_and_gradients_at_large_margins(self, margin, dtype):
+        # A gap of 200 nats over a whole response gives a margin of 20 at the default beta.
+        policy = torch.tensor([-500 + 10 * margin, -500 - 10 * margin], dtype=dtype, requires_grad=True)
+        reference = torch.full_like(policy, -500.0)
+
+        loss, _ = kto_loss(policy, reference, torch.tensor([True, False]), 0.0)
+        loss.backward()
+
+        expected_grad = 0.1 * _sigmoid(margin) * _sigmoid(-margin) / 2
+        tolerance = 1e-6 if dtype == torch.float32 else 1e-12
+        assert loss.item() == pytest.approx(_sigmoid(-margin), rel=tolerance, abs=0)
+        assert policy.grad.tolist() == pytest.approx([-expected_grad, expected_grad], rel=tolerance, abs=0)
+
     @pytest.mark.parametrize("is_desirable", [True, False])
     def test_batch_with_a_single_kind_of_label(self, is_desirable):
         loss, _ = kto_loss(torch.zeros(2), torch.zeros(2), torch.tensor([is_desirable] * 2), 0.0)

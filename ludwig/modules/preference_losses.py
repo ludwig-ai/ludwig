@@ -78,7 +78,10 @@ def kto_loss(
     is_desirable = is_desirable.bool()
     direction = torch.where(is_desirable, 1.0, -1.0)
     weights = torch.where(is_desirable, desirable_weight, undesirable_weight)
-    losses = weights * (1 - torch.sigmoid(beta * direction * (log_ratios - kl_divergence)))
+    margins = (log_ratios - kl_divergence) * direction * beta
+    # 1 - sigmoid(m) rounds to zero for large positive m. Computing sigmoid(-m) via
+    # logsigmoid also preserves its gradient for large negative m when it rounds to one.
+    losses = weights * F.logsigmoid(-margins).exp()
     return losses.mean(), beta * log_ratios.detach()
 
 
