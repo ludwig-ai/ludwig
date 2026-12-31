@@ -140,8 +140,9 @@ def open_and_replace(path: str, mode: str = "wb"):
 @DeveloperAPI
 def get_fs_and_path(url):
     protocol, path = split_protocol(url)
-    # Parse the url to get only the escaped url path
-    path = unquote(urlparse(path).path)
+    if protocol is not None:
+        # Parse the url to get only the escaped url path. Local paths are not escaped, and can contain "#", "?" or "%20".
+        path = unquote(urlparse(path).path)
     # Create a windows compatible path from url path
     path = os.fspath(pathlib.PurePosixPath(path))
     fs = fsspec.filesystem(protocol)

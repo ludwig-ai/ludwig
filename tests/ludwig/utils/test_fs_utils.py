@@ -2,6 +2,7 @@ import logging
 import os
 import platform
 import tempfile
+from pathlib import PurePosixPath
 from urllib.parse import quote
 
 import pytest
@@ -10,10 +11,15 @@ from ludwig.utils.fs_utils import (
     get_bytes_obj_from_path,
     get_fs_and_path,
     list_file_names_in_directory,
+    makedirs,
+    open_file,
+    path_exists,
     safe_move_directory,
+    to_url,
 )
 
 logger = logging.getLogger(__name__)
+not_on_windows = pytest.mark.skipif(platform.system() == "Windows", reason="Not allowed in names on Windows.")
 
 
 def create_file(url):
@@ -39,6 +45,29 @@ def test_get_fs_and_path_query_string():
 @pytest.mark.filesystem
 def test_get_fs_and_path_decode():
     assert create_file("http://a//b%20c.jpg") == os.path.join("a", "b c.jpg")
+
+
+@pytest.mark.filesystem
+@pytest.mark.parametrize("name", ["run #1", "a%20b", "100%25", "a;b", pytest.param("a?b", marks=not_on_windows)])
+def test_local_paths_with_special_characters(tmp_path, name: str):
+    directory = tmp_path / name
+    makedirs(str(directory))
+    path = directory / f"{name}.csv"
+    with open_file(str(path), "w") as f:
+        f.write(name)
+
+    assert path.read_text() == name
+    assert path_exists(str(path))
+    assert get_fs_and_path(str(path))[1] == str(path)
+    # The special characters are escaped in URLs.
+    with open_file(to_url(str(path)), "r") as f:
+        assert f.read() == name
+
+
+@pytest.mark.filesystem
+@pytest.mark.parametrize("path", ["D:/data/a.csv", "data/a.csv", "/data/a.csv"])
+def test_get_fs_and_path_keeps_local_paths(path: str):
+    assert get_fs_and_path(path)[1] == os.fspath(PurePosixPath(path))
 
 
 @pytest.mark.filesystem
