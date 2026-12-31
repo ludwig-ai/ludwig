@@ -110,31 +110,11 @@ class AlignmentTrainer(FineTuneTrainer):
         Example:
             >>> self._backward_and_step(loss, should_step=True)
         """
-        if self.use_amp:
-            self.scaler.scale(loss).backward()
-        else:
-            self.distributed.backward(loss, self.dist_model)
-
+        self._backward_pass(loss)
         if not should_step:
             return
 
-        self.distributed.wait_optimizer_synced(self.optimizer)
-
-        if self.use_amp:
-            self.scaler.unscale_(self.optimizer)
-
-        if self.distributed.allow_clip_gradients():
-            self.clip_grads(self.dist_model.parameters())
-
-        with self.distributed.prepare_optimizer_update(self.optimizer):
-            if self.use_amp:
-                self.scaler.step(self.optimizer)
-            else:
-                self.distributed.step(self.optimizer)
-
-        if self.use_amp:
-            self.scaler.update()
-
+        self._optimizer_step(self.dist_model.parameters())
         self.distributed.zero_grad(self.optimizer)
 
         if profiler:

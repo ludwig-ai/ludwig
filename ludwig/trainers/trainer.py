@@ -210,6 +210,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             if self.distributed.allow_gradient_accumulation() and config.gradient_accumulation_steps != AUTO
             else 1
         )
+        self._accumulated_batches = 0
         self.resume = resume
         self.skip_save_model = skip_save_model
         self.skip_save_progress = skip_save_progress
@@ -435,6 +436,15 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         # Wait for gradient aggregation to complete before clipping the gradients.
         # When using AMP, we need to do this before unscaling.
         self.distributed.wait_optimizer_synced(self.optimizer)
+
+        # Each loss was divided by the configured window size. If the window ended early, average over the
+        # batches that actually contributed, before AMP checks for overflow and before gradient clipping.
+        if 0 < self._accumulated_batches < self.gradient_accumulation_steps:
+            scale = self.gradient_accumulation_steps / self._accumulated_batches
+            variables = list(variables)  # clipping needs the same parameters
+            for variable in variables:
+                if variable.grad is not None:
+                    variable.grad.mul_(scale)
 
         if self.use_amp:
             # In-place unscaling of all gradients before weights update
@@ -1324,7 +1334,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 Indicates whether the model weights contain NaN or Inf values.
         """
         self.distributed.zero_grad(self.optimizer)
-        batch_idx = 0
+        self._accumulated_batches = 0
         should_break = False
         has_nan_or_inf_tensors = False
         while not batcher.last_batch() and progress_tracker.steps < self.total_steps and not should_break:
@@ -1334,16 +1344,24 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             # obtain batch
             batch = batcher.next_batch()
 
-            # determine whether we need to accumulate gradients as trigger a full parameter update
-            should_sync_grads = (batch_idx + 1) % self.gradient_accumulation_steps == 0
-            is_checkpoint_step = (progress_tracker.steps + 1) % final_steps_per_checkpoint == 0
-            should_step = should_sync_grads or is_checkpoint_step
-            batch_idx += 1
+            # Flush pending gradients before a checkpoint, an epoch reset or the end of training.
+            self._accumulated_batches += 1
+            next_step = progress_tracker.steps + 1
+            is_checkpoint_step = next_step % final_steps_per_checkpoint == 0
+            is_epoch_end = batcher.last_batch()
+            should_step = (
+                self._accumulated_batches == self.gradient_accumulation_steps
+                or is_checkpoint_step
+                or is_epoch_end
+                or next_step == self.total_steps
+            )
 
             inputs, targets = self._batch_to_tensors(batch)
 
             self._set_optimizer_mode(is_training=True)
             loss, all_losses, used_tokens = self.train_step(inputs, targets, should_step=should_step, profiler=profiler)
+            if should_step:
+                self._accumulated_batches = 0
 
             # Update LR scheduler here instead of train loop to avoid updating during batch size tuning, etc.
             self.scheduler.step()
@@ -1375,10 +1393,10 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             self.callback(lambda c: c.on_batch_end(self, progress_tracker, save_path, sync_step=should_step))
 
             # Increment epoch before evaluation so metrics are reported with the correct epoch number.
-            if batcher.last_batch():
+            if is_epoch_end:
                 progress_tracker.epoch += 1
 
-            if progress_tracker.steps % final_steps_per_checkpoint == 0:
+            if is_checkpoint_step:
                 should_break, has_nan_or_inf_tensors = self._eval_and_checkpoint(
                     loss=loss,
                     all_losses=all_losses,
@@ -1399,7 +1417,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 if has_nan_or_inf_tensors:
                     return True, has_nan_or_inf_tensors
 
-            if batcher.last_batch():
+            if is_epoch_end:
                 self.callback(lambda c: c.on_epoch_end(self, progress_tracker, save_path))
 
         return should_break, has_nan_or_inf_tensors

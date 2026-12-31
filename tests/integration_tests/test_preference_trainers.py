@@ -201,14 +201,15 @@ def test_reference_model_stays_frozen(tmp_path, base_model_path, monkeypatch, ad
 
 
 @pytest.mark.parametrize("trainer_type", ["dpo", "orpo"])
-def test_gradient_accumulation_matches_a_full_batch(tmp_path, base_model_path, trainer_type):
+@pytest.mark.parametrize("accumulation_steps", [2, 4], ids=["full-window", "short-window"])
+def test_gradient_accumulation_matches_a_full_batch(tmp_path, base_model_path, trainer_type, accumulation_steps):
     # ORPO averages its supervised term over tokens, so only equally long responses make micro-batches add up.
     dataset = _pairs(prefer_first=True).assign(chosen=["red green", "apple pear"] * 8)
     weights = []
     # should_shuffle is off so that both runs see the same examples before their only optimizer step.
     for name, overrides in {
         "full": {"batch_size": 4, "train_steps": 1},
-        "accumulated": {"batch_size": 2, "train_steps": 2, "gradient_accumulation_steps": 2},
+        "accumulated": {"batch_size": 2, "train_steps": 2, "gradient_accumulation_steps": accumulation_steps},
     }.items():
         config = _config(base_model_path, trainer_type, optimizer={"type": "sgd"}, should_shuffle=False, **overrides)
         config["trainer"]["steps_per_checkpoint"] = overrides["train_steps"]
