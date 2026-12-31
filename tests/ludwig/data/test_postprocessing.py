@@ -1,6 +1,42 @@
+import numpy as np
+import pandas as pd
+import pytest
 import torch
 
-from ludwig.data.postprocessing import convert_dict_to_df
+from ludwig.backend import LOCAL_BACKEND
+from ludwig.data.postprocessing import convert_dict_to_df, postprocess
+from ludwig.models.predictor import save_prediction_outputs
+
+
+class LabelFeature:
+    """Adds a column with the probabilities of each class, like the output features of categories."""
+
+    def __init__(self, classes: list[str]):
+        self.classes = classes
+
+    def postprocess_predictions(self, predictions: pd.DataFrame, metadata: dict) -> pd.DataFrame:
+        probabilities = np.stack(predictions["label_probabilities"])
+        return predictions.assign(
+            **{f"label_probabilities_{c}": probabilities[:, i] for i, c in enumerate(self.classes)}
+        )
+
+
+@pytest.mark.parametrize("classes", [["no", "yes"], ["+", "-"], ["a b", "a-b"], ["<UNK>", "UNK"]])
+def test_files_of_classes_with_special_characters(tmp_path, classes: list[str]):
+    probabilities = np.array([[0.1, 0.9], [0.7, 0.3], [0.6, 0.4]])
+    predictions = pd.DataFrame({"label_probabilities": list(probabilities)})
+    features = {"label": LabelFeature(classes)}
+
+    predictions = postprocess(predictions, features, {"label": {}}, str(tmp_path))
+    save_prediction_outputs(predictions, features, str(tmp_path), LOCAL_BACKEND)
+
+    expected = [probabilities.tolist(), *probabilities.T.tolist()]
+    arrays = {path.stem: np.load(path).tolist() for path in tmp_path.glob("*.npy")}
+    assert arrays["label_probabilities"] == expected[0]
+    assert sorted(map(str, arrays.values())) == sorted(map(str, expected))
+    tables = {path.stem: np.loadtxt(path, delimiter=",").tolist() for path in tmp_path.glob("*.csv")}
+    assert tables["label_probabilities"] == expected[0]
+    assert sorted(map(str, tables.values())) == sorted(map(str, expected))
 
 
 def test_convert_dict_to_df():

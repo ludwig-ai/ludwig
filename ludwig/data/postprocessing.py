@@ -26,7 +26,7 @@ from ludwig.utils.data_utils import DATAFRAME_FORMATS, DICT_FORMATS
 from ludwig.utils.dataframe_utils import to_numpy_dataset
 from ludwig.utils.fs_utils import has_remote_protocol, open_file
 from ludwig.utils.misc_utils import get_from_registry
-from ludwig.utils.strings_utils import make_safe_filename
+from ludwig.utils.strings_utils import make_unique_safe_filename
 from ludwig.utils.types import DataFrame
 
 
@@ -43,8 +43,9 @@ def postprocess(
         skip_save_unprocessed_output = True
 
     saved_keys = set()
+    names_by_filename = {}
     if not skip_save_unprocessed_output:
-        _save_as_numpy(predictions, output_directory, saved_keys, backend)
+        _save_as_numpy(predictions, output_directory, saved_keys, names_by_filename, backend)
 
     def postprocess_batch(df):
         for of_name, output_feature in output_features.items():
@@ -61,23 +62,24 @@ def postprocess(
 
     # Save any new columns but do not save the original columns again
     if not skip_save_unprocessed_output:
-        _save_as_numpy(predictions, output_directory, saved_keys, backend)
+        _save_as_numpy(predictions, output_directory, saved_keys, names_by_filename, backend)
 
     return predictions
 
 
-def _save_as_numpy(predictions, output_directory, saved_keys, backend):
+def _save_as_numpy(predictions, output_directory, saved_keys, names_by_filename, backend):
     predictions = predictions[[c for c in predictions.columns if c not in saved_keys]]
     npy_filename = os.path.join(output_directory, "{}.npy")
     numpy_predictions = to_numpy_dataset(predictions, backend)
     for k, v in numpy_predictions.items():
         k = k.replace("<", "[").replace(">", "]")  # Replace <UNK> and <PAD> with [UNK], [PAD]
         if k not in saved_keys:
+            path = npy_filename.format(make_unique_safe_filename(k, names_by_filename))
             if has_remote_protocol(output_directory):
-                with open_file(npy_filename.format(make_safe_filename(k)), mode="wb") as f:
+                with open_file(path, mode="wb") as f:
                     np.save(f, v)
             else:
-                np.save(npy_filename.format(make_safe_filename(k)), v)
+                np.save(path, v)
             saved_keys.add(k)
 
 

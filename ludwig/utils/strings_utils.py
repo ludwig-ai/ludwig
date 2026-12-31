@@ -65,6 +65,32 @@ def make_safe_filename(s):
     return "".join(safe_char(c) for c in s).rstrip("_")
 
 
+def make_unique_safe_filename(name: str, names_by_filename: dict[str, list[str]]) -> str:
+    """Returns a safe filename for `name` that no other name has.
+
+    Special characters are replaced, so names like "probabilities" and "probabilities_+" have the same safe filename.
+    The first name gets it, and the others get a number, after a character that is not in safe filenames.
+
+    Args:
+        name: Name of what the file contains.
+        names_by_filename: The names that already have each safe filename. `name` is added to them.
+
+    Returns:
+        The filename, without extension.
+
+    Example:
+        >>> names_by_filename = {}
+        >>> [make_unique_safe_filename(name, names_by_filename) for name in ("a+b", "a-b", "a_b", "a-b", "c")]
+        ['a_b', 'a_b-2', 'a_b-3', 'a_b-2', 'c']
+    """
+    filename = make_safe_filename(name)
+    names = names_by_filename.setdefault(filename, [])
+    if name not in names:
+        names.append(name)
+    number = names.index(name) + 1
+    return filename if number == 1 else f"{filename}-{number}"
+
+
 def strip_accents(s):
     return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
 

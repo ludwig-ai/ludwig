@@ -30,7 +30,7 @@ from ludwig.constants import FULL, TEST, TRAINING, VALIDATION
 from ludwig.contrib import add_contrib_callback_args
 from ludwig.globals import LUDWIG_VERSION
 from ludwig.utils.print_utils import get_logging_level_registry, print_boxed, print_ludwig
-from ludwig.utils.strings_utils import make_safe_filename
+from ludwig.utils.strings_utils import make_unique_safe_filename
 
 logger = logging.getLogger(__name__)
 
@@ -135,8 +135,10 @@ def collect_weights(model_path: str, tensors: list[str], output_directory: str =
 
 def save_tensors(collected_tensors, output_directory):
     filenames = []
+    names_by_filename = {}
     for tensor_name, tensor_value in collected_tensors:
-        np_filename = os.path.join(output_directory, make_safe_filename(tensor_name) + ".npy")
+        filename = make_unique_safe_filename(tensor_name, names_by_filename)
+        np_filename = os.path.join(output_directory, filename + ".npy")
         if isinstance(tensor_value, torch.Tensor):
             # Skip non-tensor collected artifacts, e.g. used_tokens.
             np.save(np_filename, tensor_value.detach().cpu().numpy())

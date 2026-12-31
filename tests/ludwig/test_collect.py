@@ -35,6 +35,16 @@ class TestSaveTensors:
         expected_stem = make_safe_filename("a/b/c")
         assert os.path.basename(files[0]) == expected_stem + ".npy"
 
+    def test_names_with_the_same_safe_filename(self, tmp_path):
+        names = ["combiner.fc", "combiner_fc", "combiner/fc"]
+        files = save_tensors([(name, torch.tensor([i])) for i, name in enumerate(names)], str(tmp_path))
+        assert [os.path.basename(file) for file in files] == [
+            "combiner_fc.npy",
+            "combiner_fc-2.npy",
+            "combiner_fc-3.npy",
+        ]
+        assert [np.load(file).tolist() for file in files] == [[0], [1], [2]]
+
     def test_multiple_tensors_saved(self, tmp_path):
         tensors = [
             ("layer1", torch.ones(3)),

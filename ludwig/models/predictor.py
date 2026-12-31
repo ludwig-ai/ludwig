@@ -23,7 +23,7 @@ from ludwig.utils.data_utils import save_csv, save_json
 from ludwig.utils.dataframe_utils import from_numpy_dataset
 from ludwig.utils.print_utils import repr_ordered_dict
 from ludwig.utils.registry import Registry
-from ludwig.utils.strings_utils import make_safe_filename
+from ludwig.utils.strings_utils import make_unique_safe_filename
 from ludwig.utils.torch_utils import copy_to_tensor, get_torch_device
 
 EXCLUDE_PRED_SET = {LOGITS, LAST_HIDDEN}
@@ -304,6 +304,7 @@ class Predictor(BasePredictor):
         with tempfile.TemporaryDirectory() as tmp_dir:
             # Maps layer name -> list of per-batch .npy file paths
             batch_files: dict[str, list[str]] = {}
+            names_by_filename: dict[str, list[str]] = {}
 
             with torch.no_grad():
                 with dataset.initialize_batcher(
@@ -332,7 +333,8 @@ class Predictor(BasePredictor):
                             if name not in batch_files:
                                 batch_files[name] = []
                             if isinstance(tensor, torch.Tensor):
-                                path = os.path.join(tmp_dir, f"{make_safe_filename(name)}_{batch_idx}.npy")
+                                filename = make_unique_safe_filename(name, names_by_filename)
+                                path = os.path.join(tmp_dir, f"{filename}_{batch_idx}.npy")
                                 np.save(path, tensor.detach().cpu().numpy())
                                 batch_files[name].append(path)
                             else:
@@ -541,8 +543,10 @@ def save_prediction_outputs(
         postprocessed_dict = convert_to_dict(postprocessed_output, output_features)
         csv_filename = os.path.join(output_directory, "{}_{}.csv")
         for output_field, outputs in postprocessed_dict.items():
+            names_by_filename = {}
             for output_name, values in outputs.items():
-                save_csv(csv_filename.format(output_field, make_safe_filename(output_name)), values)
+                filename = make_unique_safe_filename(output_name, names_by_filename)
+                save_csv(csv_filename.format(output_field, filename), values)
 
 
 def save_evaluation_stats(test_stats, output_directory):
