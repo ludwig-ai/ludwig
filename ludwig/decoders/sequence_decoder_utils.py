@@ -18,8 +18,25 @@ def repeat_2D_tensor(tensor, k):
     return tensor.repeat(k, 1, 1)
 
 
+def _select_state(
+    encoder_state: torch.Tensor, combiner_outputs: dict[str, torch.Tensor], hidden_size: int | None
+) -> torch.Tensor:
+    """Returns the state of the encoder, or the output of the combiner if the decoder cannot start with this state.
+
+    The output of the combiner always has the size of the decoder. The state of the encoder has another size if there are
+    layers after the encoder that change the size, or if the encoder is bidirectional: its state is the one of the last
+    direction only.
+    """
+    if hidden_size is None or encoder_state.shape[-1] == hidden_size:
+        return encoder_state
+    return combiner_outputs[HIDDEN]
+
+
 def get_rnn_init_state(
-    combiner_outputs: dict[str, torch.Tensor], sequence_reducer: SequenceReducer, num_layers: int
+    combiner_outputs: dict[str, torch.Tensor],
+    sequence_reducer: SequenceReducer,
+    num_layers: int,
+    hidden_size: int | None = None,
 ) -> torch.Tensor:
     """Computes the hidden state that the RNN decoder should start with.
 
@@ -27,6 +44,7 @@ def get_rnn_init_state(
         combiner_outputs: Dictionary of tensors from the outputs of the combiner and other output features.
         sequence_reducer: SequenceReducer to reduce rank-3 to rank-2.
         num_layers: Number of layers the decoder uses.
+        hidden_size: Size of the decoder. If given, a state of the encoder with another size is not used.
 
     Returns:
         Tensor of [num_layers, batch_size, hidden_size].
@@ -50,6 +68,7 @@ def get_rnn_init_state(
                     + f"state: {encoder_output_state.size()} that was invalid. Please double check the compatibility "
                     + "of your encoder and decoder."
                 )
+        encoder_output_state = _select_state(encoder_output_state, combiner_outputs, hidden_size)
 
     if len(encoder_output_state.size()) > 3:
         raise ValueError("Init state for RNN decoders only works for 1d or 2d tensors (encoder_output).")
@@ -62,7 +81,10 @@ def get_rnn_init_state(
 
 
 def get_lstm_init_state(
-    combiner_outputs: dict[str, torch.Tensor], sequence_reducer: SequenceReducer, num_layers: int
+    combiner_outputs: dict[str, torch.Tensor],
+    sequence_reducer: SequenceReducer,
+    num_layers: int,
+    hidden_size: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Returns the states that the LSTM decoder should start with.
 
@@ -70,6 +92,7 @@ def get_lstm_init_state(
         combiner_outputs: Dictionary of tensors from the outputs of the combiner and other output features.
         sequence_reducer: SequenceReducer to reduce rank-3 to rank-2.
         num_layers: Number of layers the decoder uses.
+        hidden_size: Size of the decoder. If given, a state of the encoder with another size is not used.
 
     Returns:
         Tuple of 2 tensors (decoder hidden state, decoder cell state), each [num_layers, batch_size, hidden_size].
@@ -100,6 +123,8 @@ def get_lstm_init_state(
                     + f"state: {encoder_output_state} that was invalid. Please double check the compatibility of your "
                     + "encoder and decoder."
                 )
+        decoder_hidden_state = _select_state(decoder_hidden_state, combiner_outputs, hidden_size)
+        decoder_cell_state = _select_state(decoder_cell_state, combiner_outputs, hidden_size)
 
     # Check rank and reduce if necessary.
     if len(decoder_hidden_state.size()) > 3 or len(decoder_cell_state.size()) > 3:

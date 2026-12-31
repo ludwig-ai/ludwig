@@ -188,7 +188,9 @@ class SequenceRNNDecoder(nn.Module):
         Returns:
             Tensor of logits [batch_size, max_sequence_length, vocab_size].
         """
-        decoder_hidden = get_rnn_init_state(combiner_outputs, self.reduce_sequence, self.num_layers)
+        decoder_hidden = get_rnn_init_state(
+            combiner_outputs, self.reduce_sequence, self.num_layers, hidden_size=self.hidden_size
+        )
         batch_size = decoder_hidden.size()[1]
         logits = self.logits.unsqueeze(0).repeat(batch_size, 1, 1)
         decoder_input = self.decoder_input.repeat(batch_size)
@@ -267,7 +269,7 @@ class SequenceLSTMDecoder(nn.Module):
             Tensor of logits [batch_size, max_sequence_length, vocab_size].
         """
         decoder_hidden, decoder_cell_state = get_lstm_init_state(
-            combiner_outputs, self.reduce_sequence, self.num_layers
+            combiner_outputs, self.reduce_sequence, self.num_layers, hidden_size=self.hidden_size
         )
         batch_size = decoder_hidden.size()[1]
         decoder_input = self.decoder_input.repeat(batch_size)
@@ -448,10 +450,14 @@ class SequenceGeneratorDecoder(Decoder):
         device = next(self.parameters()).device
 
         if is_lstm:
-            h, c = get_lstm_init_state(combiner_outputs, inner.reduce_sequence, inner.num_layers)
+            h, c = get_lstm_init_state(
+                combiner_outputs, inner.reduce_sequence, inner.num_layers, hidden_size=inner.hidden_size
+            )
             batch_size = h.size(1)
         else:
-            h = get_rnn_init_state(combiner_outputs, inner.reduce_sequence, inner.num_layers)
+            h = get_rnn_init_state(
+                combiner_outputs, inner.reduce_sequence, inner.num_layers, hidden_size=inner.hidden_size
+            )
             batch_size = h.size(1)
 
         start_token = int(strings_utils.SpecialSymbol.START.value)
