@@ -8,6 +8,7 @@ from ludwig.decoders.sequence_decoders import (
     SequenceGeneratorDecoder,
     SequenceLSTMDecoder,
     SequenceRNNDecoder,
+    SequenceTransformerDecoder,
 )
 from ludwig.utils.misc_utils import set_random_seed
 from tests.integration_tests.parameter_update_utils import check_module_parameters_updated
@@ -131,3 +132,63 @@ def test_sequence_generator_decoder(cell_type, num_layers, batch_size):
     target = torch.randn(output[LOGITS].shape)
     fpc, tpc, upc, not_updated = check_module_parameters_updated(sequence_rnn_decoder, (combiner_outputs, None), target)
     assert upc == tpc, f"Failed to update parameters. Parameters not updated: {not_updated}"
+
+
+def _get_log_probabilities(decoder, hidden, sequences):
+    """Returns the log probabilities of sequences [num_sequences, length] for one example, from teacher forcing."""
+    logits = decoder({HIDDEN: hidden.expand(len(sequences), -1)}, target=sequences)[LOGITS]
+    return torch.log_softmax(logits, -1).gather(2, sequences.unsqueeze(-1)).sum(dim=(1, 2))
+
+
+@pytest.mark.parametrize(
+    "decoder_class, parameters",
+    [
+        (SequenceGeneratorDecoder, {"cell_type": "rnn"}),
+        (SequenceGeneratorDecoder, {"cell_type": "gru", "num_layers": 2}),
+        (SequenceGeneratorDecoder, {"cell_type": "lstm"}),
+        (SequenceGeneratorDecoder, {"cell_type": "lstm", "num_layers": 2}),
+        (SequenceTransformerDecoder, {"d_model": 16, "num_heads": 2}),
+    ],
+)
+@torch.no_grad()
+def test_beam_search(decoder_class, parameters):
+    """A beam that is wide enough for all sequences finds the most likely one, unlike greedy decoding."""
+    vocab_size, length = 4, 4
+    all_sequences = torch.cartesian_prod(*[torch.arange(vocab_size)] * length)
+    num_better_than_greedy = 0
+    for seed in range(8):
+        set_random_seed(seed)
+        decoder = decoder_class(
+            vocab_size=vocab_size,
+            max_sequence_length=length,
+            input_size=16,
+            beam_width=vocab_size**length,
+            **parameters,
+        ).eval()
+        hidden = torch.randn(3, 16)
+
+        predictions = decoder({HIDDEN: hidden})[LOGITS].argmax(-1)
+
+        decoder.beam_width = 1
+        greedy_predictions = decoder({HIDDEN: hidden})[LOGITS].argmax(-1)
+        for example in range(3):
+            log_probabilities = _get_log_probabilities(decoder, hidden[example : example + 1], all_sequences)
+            assert predictions[example].tolist() == all_sequences[log_probabilities.argmax()].tolist()
+            num_better_than_greedy += predictions[example].tolist() != greedy_predictions[example].tolist()
+    assert num_better_than_greedy > 0
+
+
+@pytest.mark.parametrize("beam_width", [2, 3, 10])
+@torch.no_grad()
+def test_beam_search_finds_better_sequences_than_greedy_decoding(beam_width):
+    set_random_seed(RANDOM_SEED)
+    decoder = SequenceGeneratorDecoder(vocab_size=6, max_sequence_length=5, input_size=16, beam_width=beam_width).eval()
+    hidden = torch.randn(20, 16)
+    predictions = decoder({HIDDEN: hidden})[LOGITS].argmax(-1)
+    decoder.beam_width = 1
+    greedy_predictions = decoder({HIDDEN: hidden})[LOGITS].argmax(-1)
+
+    def get_mean_log_probability(sequences):
+        return torch.cat([_get_log_probabilities(decoder, h[None], s[None]) for h, s in zip(hidden, sequences)]).mean()
+
+    assert get_mean_log_probability(predictions) > get_mean_log_probability(greedy_predictions)

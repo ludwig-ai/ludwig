@@ -325,7 +325,10 @@ def _beam_search_stateful(
         scores: [beam_width] length-normalised log-probability scores.
     """
     sequences = torch.full((beam_width, 1), start_token, dtype=torch.long, device=device)
-    cum_log_probs = torch.zeros(beam_width, device=device)
+    # All beams start with the same state. Only the first one counts at first, otherwise they would all find the same
+    # sequence.
+    cum_log_probs = torch.full((beam_width,), -torch.inf, device=device)
+    cum_log_probs[0] = 0
     state = init_state
 
     for _step in range(max_sequence_length):
@@ -469,7 +472,7 @@ class SequenceGeneratorDecoder(Decoder):
 
                 def state_index_lstm(state, idx):
                     h_s, c_s = state
-                    return h_s[:, idx, :].unsqueeze(1), c_s[:, idx, :].unsqueeze(1)
+                    return h_s[:, idx, :], c_s[:, idx, :]
 
                 seqs, _ = _beam_search_stateful(
                     step_fn_lstm,
@@ -490,7 +493,7 @@ class SequenceGeneratorDecoder(Decoder):
                     return torch.log_softmax(logits_out.squeeze(1), dim=-1), h_new
 
                 def state_index_rnn(state, idx):
-                    return state[:, idx, :].unsqueeze(1)
+                    return state[:, idx, :]
 
                 seqs, _ = _beam_search_stateful(
                     step_fn_rnn,
