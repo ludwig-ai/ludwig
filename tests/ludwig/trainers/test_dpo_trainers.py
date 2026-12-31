@@ -5,6 +5,7 @@ or a real LLM model. We bypass Trainer.__init__ via patch and inject a mock conf
 """
 
 import math
+import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -217,7 +218,9 @@ class TestGRPOCompletionHandling:
         trainer._reward_function = MagicMock(side_effect=[0.0, reward])
         completions = [[torch.tensor([20]), torch.tensor([21])]]
 
-        with pytest.raises(ValueError, match="my_rewards:score.*finite"):
+        with pytest.raises(
+            ValueError, match=re.escape(f"`my_rewards:score` must return finite float32 values, got {reward!r}")
+        ):
             trainer._score_completions(torch.tensor([[0, 10]]), torch.tensor([[0, 11]]), completions)
 
     def test_strip_after_eos_drops_eos_and_everything_after(self):
