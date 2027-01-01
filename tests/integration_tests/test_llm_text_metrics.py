@@ -66,6 +66,26 @@ def base_model_path(tmp_path_factory, tokenizer) -> str:
     return path
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_generate_without_quantization_on_cpu(base_model_path, tokenizer, monkeypatch, streaming):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    model = LudwigModel(
+        {
+            "model_type": "llm",
+            "base_model": base_model_path,
+            "input_features": [{"name": "prompt", "type": "text"}],
+            "output_features": [{"name": "answer", "type": "text"}],
+            "trainer": {"type": "none"},
+            "generation": {"max_new_tokens": 4, "do_sample": False},
+        },
+        backend="local",
+    )
+    inputs = tokenizer("a b", return_tensors="pt", return_token_type_ids=False)
+    expected = model.model.model.generate(**inputs, generation_config=model.model.generation)
+
+    assert model.generate("a b", streaming=streaming) == tokenizer.decode(expected[0], skip_special_tokens=True)
+
+
 def _train(
     base_model_path: str,
     tmp_path,
