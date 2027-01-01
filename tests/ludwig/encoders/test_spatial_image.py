@@ -189,3 +189,33 @@ def test_mixer_legacy_pooling(avg_pool):
     result = encoder(torch.randn(2, 3, 32, 48))
     assert SPATIAL_FEATURES not in result
     assert result[ENCODER_OUTPUT].shape == ((2, 16) if avg_pool else (2, 6, 16))
+
+
+def test_unet_spatial_bottleneck_preserves_batch():
+    config = ECDModelConfig.from_dict(
+        {
+            "input_features": [
+                {
+                    "name": "photo",
+                    "type": "image",
+                    "encoder": {"type": "unet", "height": 32, "width": 48, "num_channels": 3, "reduce_output": None},
+                }
+            ],
+            "output_features": [
+                {
+                    "name": "mask",
+                    "type": "image",
+                    "decoder": {"type": "unet", "height": 32, "width": 48, "num_classes": 2},
+                }
+            ],
+            "combiner": {"type": "concat", "num_fc_layers": 0, "flatten_inputs": True},
+        }
+    )
+    model = ECD(config).eval()
+    with torch.no_grad():
+        pixels = torch.rand(2, 3, 32, 48)
+        batched = model({"photo": pixels})["mask::logits"]
+        assert batched.shape == (2, 2, 32, 48)
+        for i in range(2):
+            single = model({"photo": pixels[i : i + 1]})["mask::logits"]
+            torch.testing.assert_close(batched[i : i + 1], single)

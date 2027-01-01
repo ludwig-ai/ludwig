@@ -609,6 +609,9 @@ class OutputFeature(BaseFeature, LudwigModule, ABC):
         source = getattr(self, "spatial_input", None)
         if source is not None:
             logits_input[SPATIAL_FEATURES] = combiner_outputs[f"{SPATIAL_FEATURES}:{source}"]
+        elif SPATIAL_FEATURES in combiner_outputs:
+            # A single-input concat combiner carries the original U-Net bottleneck alongside its skips.
+            logits_input[SPATIAL_FEATURES] = combiner_outputs[SPATIAL_FEATURES]
 
         logits = self.logits(logits_input, target=target)
 

@@ -99,8 +99,10 @@ class UNetDecoder(Decoder):
         hidden = combiner_outputs[HIDDEN]
         skips = combiner_outputs[ENCODER_OUTPUT_STATE]
 
-        # unflatten combiner outputs
-        hidden = hidden.reshape(self.input_reshape)
+        # A pooled vector cannot reconstruct the U-Net bottleneck. Use the original
+        # grid when available and keep the batch dimension fixed for legacy inputs.
+        hidden = combiner_outputs.get(SPATIAL_FEATURES, hidden)
+        hidden = hidden.reshape(hidden.shape[0], *self.input_reshape[1:])
 
         logits = self.unet(hidden, skips)
         predictions = logits.argmax(dim=1).squeeze(1).byte()
