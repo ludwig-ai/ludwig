@@ -110,6 +110,20 @@ def test_target_leakage_fails():
     assert "target_leakage" in failure_names
 
 
+@pytest.mark.parametrize("target_type", [float, str])
+@pytest.mark.parametrize("feature_name", ["leaky_feature", "__target__"])
+def test_target_leakage_with_repeated_index_fails(target_type: type, feature_name: str):
+    """Parts of a dataset that were put together with `pd.concat` keep their index."""
+    values = np.random.default_rng(2).integers(2, size=(200, 2)).astype(float)
+    df = pd.DataFrame(values, columns=[feature_name, "other"], index=[*range(100), *range(100)])
+    df["target"] = df[feature_name].astype(target_type)
+
+    report = check_dataset_quality(df, target_column="target")
+
+    (failure,) = [check for check in report.failures if check.name == "target_leakage"]
+    assert [column for column, _ in failure.details["leaking_columns"]] == [feature_name]
+
+
 def test_id_column_warns():
     df = pd.DataFrame(
         {
