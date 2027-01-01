@@ -22,14 +22,17 @@ def get_used_tokens_for_ecd(inputs: dict[str, torch.Tensor], targets: dict[str, 
     return used_tokens
 
 
-def get_used_tokens_for_llm(model_inputs: torch.Tensor, tokenizer) -> int:
+def get_used_tokens_for_llm(model_inputs: torch.Tensor, tokenizer, attention_mask: torch.Tensor | None = None) -> int:
     """Returns the number of used tokens for an LLM model.
 
     Args:
         model_inputs: torch.Tensor with the merged input and target IDs.
         tokenizer: The tokenizer used to encode the inputs.
+        attention_mask: Which positions are real tokens, including EOS when it shares the padding id.
 
     Returns:
         The total number of non-pad tokens, for all examples in the batch.
     """
+    if attention_mask is not None:
+        return attention_mask.sum().item()
     return torch.sum(model_inputs != tokenizer.pad_token_id).item()

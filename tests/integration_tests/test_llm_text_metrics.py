@@ -181,6 +181,23 @@ def test_evaluate_compares_generated_tokens_from_the_first_one(tmp_path, base_mo
     assert evaluated["answer"]["token_accuracy"] == pytest.approx(num_correct / num_tokens)
 
 
+@pytest.mark.parametrize("packing", [False, True])
+def test_training_counts_eos_when_it_is_also_padding(tmp_path, base_model_path, packing):
+    path = tmp_path / "pad_is_eos"
+    tokenizer = PreTrainedTokenizerFast.from_pretrained(base_model_path)
+    tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.save_pretrained(path)
+    LlamaForCausalLM.from_pretrained(base_model_path).save_pretrained(path)
+
+    output = tmp_path / "run"
+    _train(str(path), output, epochs=1, packing=packing, should_shuffle=False)
+
+    # Each training row contributes its prompt, answer and one EOS, regardless of how the rows are padded.
+    expected = sum(len(tokenizer.encode(x)) + len(tokenizer.encode(y)) + 1 for x, y in ROWS[:20])
+    progress = json.loads(next(output.glob("*/model/training_progress.json")).read_text())
+    assert progress["total_tokens_used"] == expected
+
+
 def test_packing_trains_the_same_model(tmp_path, base_model_path, monkeypatch):
     overrides = {"epochs": 2, "should_shuffle": False}
     model, _, _ = _train(base_model_path, tmp_path / "padded", **overrides)
