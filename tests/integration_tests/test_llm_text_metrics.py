@@ -85,6 +85,11 @@ def test_generate_without_quantization_on_cpu(base_model_path, tokenizer, monkey
 
     assert model.generate("a b", streaming=streaming) == tokenizer.decode(expected[0], skip_special_tokens=True)
 
+    # A longer prompt in the same batch must not change the shorter one's greedy continuation.
+    prompts = ["a", "a b c"]
+    expected_texts = [model.generate(prompt, streaming=streaming) for prompt in prompts]
+    assert model.generate(prompts, streaming=streaming) == expected_texts
+
 
 def _train(
     base_model_path: str,
