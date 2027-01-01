@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pandas as pd
 import pytest
+import torch
+from transformers import GenerationConfig
 
 from ludwig.api import LudwigModel
 from ludwig.callbacks import Callback
@@ -556,3 +558,14 @@ def test_saved_models_with_outdated_set_embeddings_warn(tmpdir, caplog):
         (warning,) = warnings_with_version("0.18.14", action)
         assert "['tags']" in warning
     assert not warnings_with_version("0.18.15", load)
+
+
+def test_streaming_generation_keeps_sequences_that_end_at_different_lengths():
+    model = MagicMock()
+    model.model.generation = GenerationConfig()
+    model.model.model.generate.side_effect = [torch.tensor([[5, 2]]), torch.tensor([[6, 7, 8, 2]])]
+    inputs = torch.tensor([[5], [6]])
+
+    outputs = LudwigModel._generate_streaming_outputs(model, ["a", "b"], inputs, torch.ones_like(inputs), MagicMock())
+
+    assert outputs == [[5, 2], [6, 7, 8, 2]]

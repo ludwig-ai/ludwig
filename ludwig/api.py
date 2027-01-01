@@ -959,7 +959,7 @@ class LudwigModel:
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
         streamer: TextStreamer,
-    ) -> torch.Tensor:
+    ) -> list[list[int]]:
         """Generate streaming outputs for the given input.
 
         Args:
@@ -969,7 +969,7 @@ class LudwigModel:
             streamer (Union[TextStreamer, None]): Text streamer instance for streaming output.
 
         Returns:
-            torch.Tensor: Concatenated tensor of generated outputs.
+            Token IDs for each sequence, in input order.
         """
         outputs = []
         input_strings = input_strings if isinstance(input_strings, list) else [input_strings]
@@ -987,8 +987,9 @@ class LudwigModel:
                     streamer=streamer,
                 )
                 logger.debug("----------------------")
-                outputs.append(generated_output)
-        return torch.cat(outputs, dim=0)
+                # Each prompt can reach EOS at a different step. batch_decode accepts variable-length sequences.
+                outputs.extend(generated_output.tolist())
+        return outputs
 
     def _generate_non_streaming_outputs(
         self,
