@@ -91,18 +91,16 @@ class UNetDecoder(Decoder):
             stack_depth=num_stages,
         )
 
-        self.input_reshape = list(self.unet.input_shape)
-        self.input_reshape.insert(0, -1)
         self._output_shape = (height, width)
 
     def forward(self, combiner_outputs: dict[str, torch.Tensor], target: torch.Tensor):
         hidden = combiner_outputs[HIDDEN]
         skips = combiner_outputs[ENCODER_OUTPUT_STATE]
 
-        # A pooled vector cannot reconstruct the U-Net bottleneck. Use the original
-        # grid when available and keep the batch dimension fixed for legacy inputs.
+        # The combiner may fold spatial rows into the leading dimension.
+        # The skip connections retain the original batch size even in that case.
         hidden = combiner_outputs.get(SPATIAL_FEATURES, hidden)
-        hidden = hidden.reshape(hidden.shape[0], *self.input_reshape[1:])
+        hidden = hidden.reshape(skips[0].shape[0], *self.unet.input_shape)
 
         logits = self.unet(hidden, skips)
         predictions = logits.argmax(dim=1).squeeze(1).byte()
