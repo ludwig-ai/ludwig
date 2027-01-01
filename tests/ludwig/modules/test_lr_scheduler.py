@@ -286,6 +286,41 @@ def test_lr_scheduler_exponential_decay_starts_at_the_base_learning_rate(
     assert {step: lrs[step] for step in expected_lrs} == pytest.approx(expected_lrs)
 
 
+def test_lr_scheduler_inverse_sqrt_decay_starts_at_the_base_learning_rate():
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    optimizer = SGD(module.parameters(), lr=1.0)
+    config = LRSchedulerConfig(decay="inverse_sqrt", inverse_sqrt_warmup_steps=5)
+    scheduler = LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=10, total_steps=20)
+
+    lrs = [optimizer.param_groups[0]["lr"]]
+    for _ in range(20):
+        scheduler.step()
+        lrs.append(optimizer.param_groups[0]["lr"])
+
+    # The rate peaks at inverse_sqrt_warmup_steps, and decays as 1/sqrt(step / peak) after it.
+    expected_lrs = {0: 1.0, 5: 1.0, 10: math.sqrt(5 / 10), 20: math.sqrt(5 / 20)}
+    assert {step: lrs[step] for step in expected_lrs} == pytest.approx(expected_lrs)
+
+
+def test_lr_scheduler_inverse_sqrt_decay_continues_from_the_warmup_peak():
+    module = NumberInputFeature(NumberInputFeatureConfig(name="num1", encoder=DenseEncoderConfig()))
+    optimizer = SGD(module.parameters(), lr=1.0)
+    config = LRSchedulerConfig(decay="inverse_sqrt", warmup_fraction=0.1, inverse_sqrt_warmup_steps=10)
+    scheduler = LRScheduler(config=config, optimizer=optimizer, steps_per_checkpoint=5, total_steps=100)
+
+    lrs = [optimizer.param_groups[0]["lr"]]
+    for _ in range(100):
+        scheduler.step()
+        lrs.append(optimizer.param_groups[0]["lr"])
+
+    # The warmup ends at the base learning rate, and the decay counts the steps of the whole run instead of starting
+    # over, so the rate neither drops at the boundary nor stays below the base.
+    assert lrs[9] == pytest.approx(0.9)
+    assert lrs[10] == pytest.approx(1.0)
+    assert lrs[20] == pytest.approx(math.sqrt(10 / 20))
+    assert lrs[40] == pytest.approx(0.5)
+
+
 def test_lr_scheduler_save_load():
     steps_per_checkpoint = 10
     total_steps = 100

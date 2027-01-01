@@ -404,8 +404,9 @@ def inverse_sqrt_decay(current_step: int, num_training_steps: int, num_warmup_st
     then decays as 1/sqrt(step), which is slow and keeps the LR meaningfully large for a
     long time.
 
-    The peak step count is anchored to inverse_sqrt_warmup_steps so that the decay
-    transition is predictable regardless of the global warmup setting.
+    The peak is at inverse_sqrt_warmup_steps, where the rate is the base rate, and the
+    steps count the whole run, so the decay continues from the warmup instead of starting
+    over at it.
 
     Use when: training vanilla Transformer models from scratch (NLP, speech). Standard in
     sequence-to-sequence and language model pretraining baselines.
@@ -414,8 +415,11 @@ def inverse_sqrt_decay(current_step: int, num_training_steps: int, num_warmup_st
     than linear or exponential - may be too high for very long runs without tuning
     warmup_steps.
     """
-    warmup = float(config.inverse_sqrt_warmup_steps)
-    return 1.0 / math.sqrt(max(float(current_step), warmup))
+    # SequentialLR restarts the count of a decay scheduler at 0, so the warmup steps are added back to keep the
+    # schedule continuous. The peak is the base learning rate, as it is for the other decay functions here.
+    peak = float(max(config.inverse_sqrt_warmup_steps, num_warmup_steps))
+    step = float(current_step + num_warmup_steps)
+    return math.sqrt(peak) / math.sqrt(max(step, peak))
 
 
 def polynomial_decay(current_step: int, num_training_steps: int, num_warmup_steps: int, config: LRSchedulerConfig):
