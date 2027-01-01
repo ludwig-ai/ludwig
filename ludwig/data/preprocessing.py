@@ -179,7 +179,7 @@ class DataFormatPreprocessor:
         training_set_metadata,
         backend,
         callbacks,
-        required_columns=(),
+        required_columns=None,
         random_seed=default_random_seed,
     ):
         raise NotImplementedError
@@ -251,7 +251,7 @@ class FileBasedPreprocessor(DataFormatPreprocessor):
         training_set_metadata,
         backend,
         callbacks,
-        required_columns=(),
+        required_columns=None,
         random_seed=default_random_seed,
     ):
         dataset_df = self._read_fn(dataset, backend.df_engine.df_lib)
@@ -359,7 +359,7 @@ class DictPreprocessor(DataFormatPreprocessor):
         training_set_metadata,
         backend,
         callbacks,
-        required_columns=(),
+        required_columns=None,
         random_seed=default_random_seed,
     ):
         dataset, training_set_metadata = build_dataset(
@@ -423,7 +423,7 @@ class DataFramePreprocessor(DataFormatPreprocessor):
         training_set_metadata,
         backend,
         callbacks,
-        required_columns=(),
+        required_columns=None,
         random_seed=default_random_seed,
     ):
         if isinstance(dataset, pd.DataFrame):
@@ -482,7 +482,7 @@ class HDF5Preprocessor(DataFormatPreprocessor):
         training_set_metadata,
         backend,
         callbacks,
-        required_columns=(),
+        required_columns=None,
         random_seed=default_random_seed,
     ):
         hdf5_fp = dataset
@@ -576,7 +576,7 @@ def build_dataset(
     random_seed=default_random_seed,
     skip_save_processed_input=False,
     callbacks=None,
-    required_columns=(),
+    required_columns=None,
 ):
     """Builds a dataset from a dataframe and a list of features.
 
@@ -591,7 +591,8 @@ def build_dataset(
         random_seed: Random seed
         skip_save_processed_input: Whether to skip saving the processed input
         callbacks: List of callbacks
-        required_columns: Rows without a value in one of these columns are dropped, if the dataframe has the column
+        required_columns: Rows without a value in one of these columns are dropped, if the dataframe has the column.
+            The number of each column is how many values have to follow the one of the row.
 
     Returns:
         A tuple of (dataset, metadata)
@@ -794,8 +795,8 @@ def build_dataset(
         # The split depends on the order of the rows, and joining columns with different rows can change it. To get the
         # splits of training, the rows have to be dropped here, as training does, and not earlier.
         presence_cols = {
-            f"{column}_presence": dataset_df[column].dropna()
-            for column in required_columns
+            f"{column}_presence": dataset_df[column].dropna().shift(-horizon).dropna()
+            for column, horizon in (required_columns or {}).items()
             if column in dataset_df.columns
         }
         columns_without_missing_values += list(presence_cols)
@@ -1918,9 +1919,11 @@ def preprocess_for_prediction(
             callbacks,
             # Training dropped the rows without a target before splitting. To get the same splits they have to be
             # dropped here too, even if the targets are not loaded.
-            required_columns=[]
+            required_columns=None
             if split == FULL
-            else _get_columns_of_dropped_rows(config_dict["output_features"] + preference_features),
+            else _get_columns_of_dropped_rows(
+                config_dict["output_features"] + preference_features, training_set_metadata or {}
+            ),
             random_seed=random_seed,
         )
         dataset, training_set_metadata, new_cache_fp = processed
@@ -1970,13 +1973,21 @@ def preprocess_for_prediction(
     return dataset, training_set_metadata
 
 
-def _get_columns_of_dropped_rows(features: list[FeatureConfigDict]) -> list[str]:
-    """Returns the columns of the features whose rows are dropped if they have no value."""
-    return [
-        feature[COLUMN]
-        for feature in features
-        if feature.get(PREPROCESSING, {}).get("missing_value_strategy") == DROP_ROW
-    ]
+def _get_columns_of_dropped_rows(
+    features: list[FeatureConfigDict], metadata: TrainingSetMetadataDict
+) -> dict[str, int]:
+    """Returns the columns of the features whose rows are dropped if they have no value.
+
+    The number of each column is how many values have to follow in the next rows, for the targets of forecasts.
+    """
+    columns = {}
+    for feature in features:
+        preprocessing = feature.get(PREPROCESSING, {})
+        if preprocessing.get("missing_value_strategy") == DROP_ROW:
+            drops_incomplete_horizons = metadata.get(feature[NAME], {}).get("drops_incomplete_horizons", False)
+            horizon = preprocessing["horizon"] if drops_incomplete_horizons else 0
+            columns[feature[COLUMN]] = max(horizon, columns.get(feature[COLUMN], 0))
+    return columns
 
 
 def _get_cache_hit_message(cache: DatasetCache) -> str:

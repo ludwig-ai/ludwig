@@ -1278,3 +1278,48 @@ def test_predict_split_of_sampled_dataset(sampling, split_type, tmpdir):
         model.config_obj, df, preprocessed.training_set_metadata, include_outputs=False, backend=model.backend
     )
     assert full.size == num_rows
+
+
+def test_forecast_targets_past_the_end_of_the_data_are_dropped():
+    """Rows whose horizon reaches past the end have no target. They are only used for predictions without targets."""
+    num_rows, horizon = 200, 5
+    df = pd.DataFrame({"x": np.arange(1, num_rows + 1, dtype=float)})
+    config = {
+        "input_features": [{"name": "x", "type": "timeseries", "preprocessing": {"window_size": 3}}],
+        "output_features": [
+            {"name": f"y{h}", "column": "x", "type": "timeseries", "preprocessing": {"horizon": h}}
+            for h in (horizon, 2)
+        ],
+        "trainer": {"epochs": 1},
+    }
+    model = LudwigModel(config, backend="local")
+    preprocessed = model.preprocess(df, random_seed=7, skip_save_processed_input=True)
+    metadata = preprocessed.training_set_metadata
+    x, *targets = (
+        feature.proc_column for feature in [*model.config_obj.input_features, *model.config_obj.output_features]
+    )
+
+    def preprocess(**kwargs):
+        return preprocess_for_prediction(model.config_obj, df, metadata, backend=model.backend, **kwargs)[0]
+
+    # The observations are consecutive numbers, so the last observation of the input tells what the targets are.
+    evaluated = preprocess()
+    assert evaluated.size == num_rows - horizon
+    for dataset in (preprocessed.training_set, preprocessed.validation_set, preprocessed.test_set, evaluated):
+        last_observation = dataset.dataset[x][:, -1:]
+        for target in targets:
+            steps = np.arange(1, dataset.dataset[target].shape[1] + 1)
+            np.testing.assert_array_equal(dataset.dataset[target], last_observation + steps)
+
+    # The splits of predictions have the same rows as in training, also without the targets.
+    for include_outputs in (True, False):
+        test_set = preprocess(split=TEST, include_outputs=include_outputs)
+        np.testing.assert_array_equal(test_set.dataset[x], preprocessed.test_set.dataset[x])
+    assert preprocess(include_outputs=False).size == num_rows
+
+    # Models that were trained before split all rows, and have to get the same splits.
+    for name in ("y5", "y2"):
+        del metadata[name]["drops_incomplete_horizons"]
+    assert (
+        sum(preprocess(split=split, include_outputs=False).size for split in (TRAINING, VALIDATION, TEST)) == num_rows
+    )
