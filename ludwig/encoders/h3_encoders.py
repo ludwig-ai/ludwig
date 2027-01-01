@@ -244,6 +244,7 @@ class H3WeightedSum(Encoder):
         activation: str = "relu",
         dropout: float = 0,
         encoder_config=None,
+        trainable_weights: bool = True,
         **kwargs,
     ):
         super().__init__()
@@ -263,7 +264,11 @@ class H3WeightedSum(Encoder):
             reduce_output="None",
         )
 
-        self.aggregation_weights = torch.nn.Parameter(get_initializer(weights_initializer)([H3_VECTOR_LENGTH, 1]))
+        weights = get_initializer(weights_initializer)([H3_VECTOR_LENGTH, 1])
+        if trainable_weights:
+            self.aggregation_weights = torch.nn.Parameter(weights)
+        else:
+            self.register_buffer("aggregation_weights", weights)
 
         logger.debug("  FCStack")
         self.fc_stack = FCStack(

@@ -58,3 +58,10 @@ def test_log_progress_with_few_users(caplog):
         "Negative sampling progress: 0% i",
         "Negative sampling progress: 50% ",
     ]
+
+
+def test_duplicate_positives_count_once():
+    df = pd.DataFrame({"user": [1, 1, 2, 2], "item": list("aabc"), "label": [1, 1, 0, 0]})
+    samples = negative_sample(df, "user", "item", "label")[len(df) :]
+    assert samples["user"].tolist() == [1]
+    assert samples["item"].iloc[0] in ("b", "c")

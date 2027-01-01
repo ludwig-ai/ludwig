@@ -72,27 +72,28 @@ def negative_sample(
     item_id_cat = df[item_id_col].astype("category").cat
     item_id_codes = item_id_cat.codes.values
 
-    # Create the user-item matrices of all interactions and of the positive ones. The labels cannot be used as values,
-    # because they can be 0 or cancel each other out.
+    # Keep one entry per observed pair, even when labels cancel or repeat.
     codes = (user_id_codes, item_id_codes)
-    interactions = scipy.sparse.coo_matrix((np.ones(len(df)), codes)).toarray() > 0
-    is_positive = (df[label_col] != neg_val).to_numpy(dtype=float)
-    positives = scipy.sparse.coo_matrix((is_positive, codes)).toarray() > 0
+    interactions = scipy.sparse.csr_matrix((np.ones(len(df), dtype=bool), codes))
+    is_positive = (df[label_col] != neg_val).to_numpy(dtype=bool)
+    positives = scipy.sparse.csr_matrix((is_positive, codes))
+    positives.eliminate_zeros()
+    positive_counts = positives.getnnz(axis=1)
 
-    nrows = len(interactions)
+    nrows = interactions.shape[0]
     niter_log = max(1, int(nrows * log_pct / 100))
     start_time = time.time()
 
     user_indices, item_indices = [], []
     extra_samples = 0
-    for user_idx, (interaction_row, num_positives) in enumerate(zip(interactions, positives.sum(axis=1))):
+    for user_idx, num_positives in enumerate(positive_counts):
         if log_pct > 0 and user_idx % niter_log == 0:
             logging.info(
                 f"Negative sampling progress: {float(user_idx) * 100 / nrows:0.0f}% in {time.time() - start_time:0.2f}s"
             )
 
         neg_items_for_user, extra_samples = _negative_sample_user(
-            interaction_row, num_positives, neg_pos_ratio, extra_samples
+            interactions[user_idx].toarray().ravel(), num_positives, neg_pos_ratio, extra_samples
         )
 
         # Add to negative user-item pairs

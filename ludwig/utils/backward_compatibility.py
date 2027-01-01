@@ -1136,4 +1136,7 @@ def _keep_sequences_of_h3_rnn_encoders(config: ModelConfigDict) -> ModelConfigDi
             encoder = section.get(ENCODER) or {}
             if encoder.get(TYPE) == "rnn":
                 encoder["reduce_output"] = None
+            elif encoder.get(TYPE) == "weighted_sum":
+                # Keep the original optimizer parameter groups when resuming training.
+                encoder["trainable_weights"] = False
     return config

@@ -131,3 +131,22 @@ def test_reduce_output_of_h3_rnn(reduce_output: str | None, bidirectional: bool,
     if reduce_output == "last":
         sequence = encoder.recurrent_stack(encoder.h3_embed(inputs)[ENCODER_OUTPUT])[0]
         assert torch.equal(output, sequence[:, -1])
+
+
+def test_saved_weighted_sum_resumes_with_original_optimizer(monkeypatch):
+    from ludwig.utils import backward_compatibility
+
+    monkeypatch.setattr(backward_compatibility, "LUDWIG_VERSION", "0.18.20")
+    config = {
+        "ludwig_version": "0.18.19",
+        "input_features": [{"name": "location", "type": "h3", "encoder": {"type": "weighted_sum"}}],
+        "output_features": [{"name": "score", "type": "number"}],
+    }
+    upgraded = backward_compatibility.upgrade_config_dict_to_latest_version(config)
+    options = upgraded["input_features"][0]["encoder"]
+    original = h3_encoders.H3WeightedSum(trainable_weights=False)
+    optimizer = torch.optim.Adam(original.parameters())
+    restored = h3_encoders.H3WeightedSum(**options)
+    restored.load_state_dict(original.state_dict())
+    assert "aggregation_weights" in dict(restored.named_buffers())
+    torch.optim.Adam(restored.parameters()).load_state_dict(optimizer.state_dict())

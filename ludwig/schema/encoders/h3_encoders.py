@@ -158,6 +158,11 @@ class H3WeightedSumConfig(BaseEncoderConfig):
         parameter_metadata=ENCODER_METADATA["H3WeightedSum"]["embeddings_on_cpu"],
     )
 
+    trainable_weights: bool = schema_utils.Boolean(
+        default=True,
+        description="Learn the aggregation weights during training. Older checkpoints keep their fixed weights.",
+    )
+
     should_softmax: bool = schema_utils.Boolean(
         default=False,
         description="Determines if the weights of the weighted sum should be passed though a softmax layer before "

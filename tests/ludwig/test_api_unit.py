@@ -569,3 +569,12 @@ def test_streaming_generation_keeps_sequences_that_end_at_different_lengths():
     outputs = LudwigModel._generate_streaming_outputs(model, ["a", "b"], inputs, torch.ones_like(inputs), MagicMock())
 
     assert outputs == [[5, 2], [6, 7, 8, 2]]
+
+
+def test_quantized_generation_requires_cuda(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    model = MagicMock()
+    model.config_obj.model_type = "llm"
+    model.config_obj.quantization = {"bits": 4}
+    with pytest.raises(ValueError, match="A CUDA GPU is required"):
+        LudwigModel.generate(model, "hello")
