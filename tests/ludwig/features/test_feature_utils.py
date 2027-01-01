@@ -61,3 +61,15 @@ def test_compute_sequence_probability():
     )
 
     assert np.allclose(sequence_probability, [0.28])  # 0.7 * 0.4
+
+
+def test_compute_feature_hash_of_similar_names():
+    """The hash is the name of the processed column, so each feature needs another one."""
+
+    def compute_hash(name):
+        return feature_utils.compute_feature_hash({"name": name, "type": "number", "preprocessing": {}})
+
+    names = ["price ($)", "price (€)", "price _$_", "price____", "price"]
+    assert len({compute_hash(name) for name in names}) == len(names)
+    # Processed data in the cache is found by the hash, so it stays the same for names without special characters.
+    assert compute_hash("price") == "price_" + compute_hash("cost").removeprefix("cost_")
