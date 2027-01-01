@@ -801,10 +801,10 @@ class HFTokenizer(BaseTokenizer):
         super().__init__()
         from transformers import AutoTokenizer
 
-        self.tokenizer = AutoTokenizer.from_pretrained(
-            pretrained_model_name_or_path,
-            trust_remote_code=kwargs.get("trust_remote_code", False),
-        )
+        tokenizer_kwargs = {"trust_remote_code": kwargs.get("trust_remote_code", False)}
+        if "padding_side" in kwargs:
+            tokenizer_kwargs["padding_side"] = kwargs["padding_side"]
+        self.tokenizer = AutoTokenizer.from_pretrained(pretrained_model_name_or_path, **tokenizer_kwargs)
         # Some models (e.g. LLaMA) don't have a pad_token by default.
         # Set it to eos_token to avoid NoneType errors in preprocessing.
         if self.tokenizer.pad_token is None and self.tokenizer.eos_token is not None:
