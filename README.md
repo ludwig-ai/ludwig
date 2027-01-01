@@ -77,6 +77,7 @@ ______________________________________________________________________
 | **Padding**                | Encoders of text, sequences, time series and audio ignore the padding, on either side (0.18.17)                        |
 | **PatchTST**               | Forecasts use the newest values of the series, whatever its length and the size of the patches (0.18.18)               |
 | **Data check**             | `ludwig preprocess --check_data` lists the image and audio files that training couldn't decode (0.18.19)               |
+| **Image segmentation**     | SegFormer uses the patch grid for pixel predictions when the image encoder sets `reduce_output: null` (0.18.20)        |
 | **LLM reliability**        | Saved LLM models load back, beam search prediction works, and padding and EOS are masked correctly in training batches |
 | **torchao backend**        | Post-training quantization and QAT work with torchao 0.17+, including with LoRA adapters                               |
 
