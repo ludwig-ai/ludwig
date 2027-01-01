@@ -924,7 +924,7 @@ class LudwigModel:
                 f"Model type {self.config_obj.model_type} is not supported by this method. Only `llm` model type is "
                 "supported."
             )
-        if not torch.cuda.is_available():
+        if self.config_obj.quantization and not torch.cuda.is_available():
             # GPU is required for loading quantized models. See https://github.com/ludwig-ai/ludwig/issues/3695.
             raise ValueError(
                 "A CUDA GPU is required for generate() with quantized LLMs, but none was detected.\n"
@@ -939,8 +939,9 @@ class LudwigModel:
         with self.model.use_generation_config(generation_config):
             start_time = time.time()
             tokenized_inputs = tokenizer.tokenizer(input_strings, return_tensors="pt", padding=True)
-            input_ids = tokenized_inputs["input_ids"].to("cuda")
-            attention_mask = tokenized_inputs["attention_mask"].to("cuda")
+            device = self.model.model.device
+            input_ids = tokenized_inputs["input_ids"].to(device)
+            attention_mask = tokenized_inputs["attention_mask"].to(device)
 
             if streaming:
                 streamer = create_text_streamer(tokenizer.tokenizer)
