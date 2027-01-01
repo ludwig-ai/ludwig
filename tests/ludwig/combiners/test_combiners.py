@@ -9,6 +9,8 @@ from ludwig.combiners.combiners import (
     combiner_impl_registry,
     ComparatorCombiner,
     ConcatCombiner,
+    CrossAttentionCombiner,
+    FTTransformerCombiner,
     ProjectAggregateCombiner,
     SequenceCombiner,
     SequenceConcatCombiner,
@@ -19,6 +21,8 @@ from ludwig.combiners.combiners import (
 from ludwig.constants import ENCODER_OUTPUT, ENCODER_OUTPUT_STATE, TYPE
 from ludwig.schema.combiners.comparator import ComparatorCombinerConfig
 from ludwig.schema.combiners.concat import ConcatCombinerConfig
+from ludwig.schema.combiners.cross_attention import CrossAttentionCombinerConfig
+from ludwig.schema.combiners.ft_transformer import FTTransformerCombinerConfig
 from ludwig.schema.combiners.project_aggregate import ProjectAggregateCombinerConfig
 from ludwig.schema.combiners.sequence import SequenceCombinerConfig
 from ludwig.schema.combiners.sequence_concat import SequenceConcatCombinerConfig
@@ -530,6 +534,81 @@ def test_transformer_combiner(encoder_outputs: tuple, transformer_output_size: i
     target = torch.randn(combiner_output["combiner_output"].shape)
     fpc, tpc, upc, not_updated = check_module_parameters_updated(combiner, (encoder_outputs_dict,), target)
     assert tpc == upc, f"Failed to update parameters. Parameters not updated: {not_updated}"
+
+
+@pytest.mark.parametrize(
+    "combiner_class, config_class",
+    [
+        (TransformerCombiner, TransformerCombinerConfig),
+        (TabTransformerCombiner, TabTransformerCombinerConfig),
+        (FTTransformerCombiner, FTTransformerCombinerConfig),
+    ],
+)
+def test_fc_residual_of_transformer_combiners(encoder_outputs: tuple, combiner_class: type, config_class: type) -> None:
+    encoder_outputs_dict, input_features_dict = encoder_outputs
+    outputs = []
+    for fc_residual in (False, True):
+        set_random_seed(RANDOM_SEED)
+        config = load_config(config_class, num_fc_layers=2, output_size=OUTPUT_SIZE, fc_residual=fc_residual)
+        combiner = combiner_class(input_features_dict, config=config).to(DEVICE).eval()
+        with torch.no_grad():
+            outputs.append(combiner(encoder_outputs_dict)["combiner_output"])
+
+    # Only the second layer keeps the size, so its input is added to its output.
+    inputs_of_last_layer = []
+    last_layer = combiner.fc_stack.stack[-1]
+    last_layer.register_forward_hook(lambda module, args, output: inputs_of_last_layer.append(args[0]))
+    with torch.no_grad():
+        combiner(encoder_outputs_dict)
+    assert not torch.allclose(outputs[0], outputs[1])
+    assert torch.allclose(outputs[1], outputs[0] + inputs_of_last_layer[0], atol=1e-5)
+
+
+@pytest.mark.parametrize("num_layers", [1, 2, 3])
+def test_cross_attention_combiner(encoder_outputs: tuple, num_layers: int) -> None:
+    set_random_seed(RANDOM_SEED)
+    encoder_outputs_dict, input_features_dict = encoder_outputs
+    config = load_config(CrossAttentionCombinerConfig, hidden_size=16, num_heads=2, num_layers=num_layers)
+    combiner = CrossAttentionCombiner(input_features_dict, config=config).to(DEVICE)
+
+    combiner_output = combiner(encoder_outputs_dict)
+
+    check_combiner_output(combiner, combiner_output, BATCH_SIZE)
+    assert len(combiner.cross_attn_layers) == num_layers * len(input_features_dict)
+    target = torch.randn(combiner_output["combiner_output"].shape)
+    fpc, tpc, upc, not_updated = check_module_parameters_updated(combiner, (encoder_outputs_dict,), target)
+    assert tpc == upc, f"Failed to update parameters. Parameters not updated: {not_updated}"
+
+
+def test_cross_attention_layers_are_stacked(encoder_outputs: tuple) -> None:
+    """Two layers give the same output as two combiners with one layer each, one after the other."""
+    set_random_seed(RANDOM_SEED)
+    encoder_outputs_dict, input_features_dict = encoder_outputs
+    config = {"hidden_size": 16, "num_heads": 2, "num_fc_layers": 0, "dropout": 0.0}
+    two_layers = CrossAttentionCombiner(
+        input_features_dict, config=load_config(CrossAttentionCombinerConfig, num_layers=2, **config)
+    ).to(DEVICE)
+    first, second = (
+        CrossAttentionCombiner(input_features, config=load_config(CrossAttentionCombinerConfig, **config)).to(DEVICE)
+        for input_features in (
+            input_features_dict,
+            {name: PseudoInputFeature(name, [BATCH_SIZE, 16]) for name in input_features_dict},
+        )
+    )
+    num_features = len(input_features_dict)
+    first.projectors.load_state_dict(two_layers.projectors.state_dict())
+    for i, projector in enumerate(second.projectors):  # the second combiner gets the output of the first one as it is
+        torch.nn.init.eye_(projector.weight)
+        torch.nn.init.zeros_(projector.bias)
+    for combiner, offset in ((first, 0), (second, num_features)):
+        for i in range(num_features):
+            combiner.cross_attn_layers[i].load_state_dict(two_layers.cross_attn_layers[offset + i].state_dict())
+            combiner.layer_norms[i].load_state_dict(two_layers.layer_norms[offset + i].state_dict())
+
+    hidden = first(encoder_outputs_dict)["combiner_output"].chunk(num_features, dim=-1)
+    expected = second({name: {ENCODER_OUTPUT: h} for name, h in zip(input_features_dict, hidden)})["combiner_output"]
+
+    assert torch.allclose(two_layers(encoder_outputs_dict)["combiner_output"], expected, atol=1e-5)
 
 
 @pytest.mark.parametrize("projection_size", [8, 16])
