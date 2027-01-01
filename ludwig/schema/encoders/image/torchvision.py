@@ -1,12 +1,12 @@
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import IMAGE
 from ludwig.schema import utils as schema_utils
-from ludwig.schema.encoders.base import BaseEncoderConfig
+from ludwig.schema.encoders.image.base import SpatialImageEncoderConfig
 from ludwig.schema.encoders.utils import register_encoder_config
 from ludwig.schema.metadata import ENCODER_METADATA
 
 
-class TVBaseEncoderConfig(BaseEncoderConfig):
+class TVBaseEncoderConfig(SpatialImageEncoderConfig):
     use_pretrained: bool = schema_utils.Boolean(
         default=True,
         description="Download model weights from pre-trained model.",

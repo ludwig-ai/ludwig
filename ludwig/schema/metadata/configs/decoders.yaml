@@ -601,9 +601,9 @@ SegFormerDecoder:
     type:
         short_description: Lightweight MLP decoder head for semantic segmentation.
         long_description:
-            This SegFormer-inspired decoder projects the combiner vector onto a
-            coarse grid with an MLP. A 1×1 convolution predicts class scores on
-            the grid, then bilinear interpolation resizes them to the output resolution.
+            Classifies locations on the encoder grid when reduce_output is null.
+            Otherwise an MLP projects the combined vector onto a learned grid.
+            Both paths bilinearly upsample class scores to the mask size.
         compute_tier: 1
     hidden_size:
         expected_impact: 2

@@ -19,7 +19,7 @@ from typing import Any
 import torch
 
 from ludwig.api_annotations import DeveloperAPI
-from ludwig.constants import ENCODER_OUTPUT, ENCODER_OUTPUT_STATE, IMAGE
+from ludwig.constants import ENCODER_OUTPUT, ENCODER_OUTPUT_STATE, IMAGE, SPATIAL_FEATURES
 from ludwig.encoders.base import Encoder
 from ludwig.encoders.registry import register_encoder
 from ludwig.encoders.types import EncoderOutputDict
@@ -38,7 +38,29 @@ logger = logging.getLogger(__name__)
 
 @DeveloperAPI
 class ImageEncoder(Encoder):
-    pass
+    def __init__(self, reduce_output: str | None = "default"):
+        super().__init__()
+        if reduce_output not in ("default", "mean", "max", None):
+            raise ValueError(f"Unknown image reduce_output: {reduce_output!r}")
+        self.reduce_output = reduce_output
+
+    def spatial_output(self, grid: torch.Tensor) -> EncoderOutputDict:
+        """Keep a vector for the combiner even when a decoder consumes the full grid."""
+        if grid.ndim != 4:
+            raise ValueError(f"Expected a spatial feature map [B, C, H, W], got {tuple(grid.shape)}")
+        if self.reduce_output == "max":
+            return {ENCODER_OUTPUT: grid.amax(dim=(-2, -1))}
+        result: EncoderOutputDict = {ENCODER_OUTPUT: grid.mean(dim=(-2, -1))}
+        if self.reduce_output is None:
+            result[SPATIAL_FEATURES] = grid
+        return result
+
+    @staticmethod
+    def patch_grid(tokens: torch.Tensor, height: int, width: int) -> torch.Tensor:
+        """Reshape patch tokens in raster order after removing any prefix tokens."""
+        if tokens.ndim != 3 or tokens.shape[1] != height * width:
+            raise ValueError(f"Expected {height}×{width} patch tokens, got {tuple(tokens.shape)}")
+        return tokens.transpose(1, 2).reshape(tokens.shape[0], tokens.shape[2], height, width)
 
 
 @DeveloperAPI
@@ -78,10 +100,11 @@ class Stacked2DCNN(ImageEncoder):
         fc_norm_params: dict[str, Any] | None = None,
         fc_activation: str = "relu",
         fc_dropout: float = 0,
+        reduce_output: str | None = "default",
         encoder_config=None,
         **kwargs,
     ):
-        super().__init__()
+        super().__init__(reduce_output)
         self.config = encoder_config
 
         logger.debug(f" {self.name}")
@@ -122,6 +145,9 @@ class Stacked2DCNN(ImageEncoder):
             default_pool_dilation=pool_dilation,
         )
         out_channels, img_height, img_width = self.conv_stack_2d.output_shape
+        self._spatial_channels = out_channels
+        if self.reduce_output != "default":
+            return
         first_fc_layer_input_size = out_channels * img_height * img_width
 
         self.flatten = torch.nn.Flatten()
@@ -149,6 +175,8 @@ class Stacked2DCNN(ImageEncoder):
         """
 
         hidden = self.conv_stack_2d(inputs)
+        if self.reduce_output != "default":
+            return self.spatial_output(hidden)
         hidden = self.flatten(hidden)
         outputs = self.fc_stack(hidden)
 
@@ -160,6 +188,8 @@ class Stacked2DCNN(ImageEncoder):
 
     @property
     def output_shape(self) -> torch.Size:
+        if self.reduce_output != "default":
+            return torch.Size([self._spatial_channels])
         return self.fc_stack.output_shape
 
     @property
@@ -182,10 +212,11 @@ class MLPMixerEncoder(ImageEncoder):
         num_layers: int = 8,
         dropout: float = 0.0,
         avg_pool: bool = True,
+        reduce_output: str | None = "default",
         encoder_config=None,
         **kwargs,
     ):
-        super().__init__()
+        super().__init__(reduce_output)
         self.config = encoder_config
 
         logger.debug(f" {self.name}")
@@ -200,6 +231,9 @@ class MLPMixerEncoder(ImageEncoder):
         self._input_shape = (in_channels, img_height, img_width)
 
         logger.debug("  MLPMixer")
+        if self.reduce_output != "default":
+            avg_pool = False
+        self.patch_size = patch_size
         self.mlp_mixer = MLPMixer(
             img_height=img_height,
             img_width=img_width,
@@ -213,10 +247,15 @@ class MLPMixerEncoder(ImageEncoder):
             avg_pool=avg_pool,
         )
 
-        self._output_shape = self.mlp_mixer.output_shape
+        self._output_shape = (
+            self.mlp_mixer.output_shape if self.reduce_output == "default" else torch.Size([embed_size])
+        )
 
     def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
         hidden = self.mlp_mixer(inputs)
+        if self.reduce_output != "default":
+            grid = self.patch_grid(hidden, inputs.shape[-2] // self.patch_size, inputs.shape[-1] // self.patch_size)
+            return self.spatial_output(grid)
         return {ENCODER_OUTPUT: hidden}
 
     @staticmethod
@@ -241,10 +280,11 @@ class UNetEncoder(ImageEncoder):
         width: int,
         num_channels: int = 3,
         conv_norm: str | None = None,
+        reduce_output: str | None = "default",
         encoder_config=None,
         **kwargs,
     ):
-        super().__init__()
+        super().__init__(reduce_output)
         self.config = encoder_config
 
         logger.debug(f" {self.name}")
@@ -260,7 +300,9 @@ class UNetEncoder(ImageEncoder):
 
     def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
         hidden, skips = self.unet(inputs)
-        return {ENCODER_OUTPUT: hidden, ENCODER_OUTPUT_STATE: skips}
+        result = {ENCODER_OUTPUT: hidden} if self.reduce_output == "default" else self.spatial_output(hidden)
+        result[ENCODER_OUTPUT_STATE] = skips
+        return result
 
     @staticmethod
     def get_schema_cls() -> type[ImageEncoderConfig]:
@@ -268,6 +310,8 @@ class UNetEncoder(ImageEncoder):
 
     @property
     def output_shape(self) -> torch.Size:
+        if self.reduce_output != "default":
+            return self.unet.output_shape[:1]
         return self.unet.output_shape
 
     @property

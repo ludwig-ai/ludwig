@@ -8,7 +8,16 @@ from torch.nn.modules.dropout import _DropoutNd
 
 from ludwig.accounting.used_tokens import get_used_tokens_for_ecd
 from ludwig.combiners.combiners import create_combiner
-from ludwig.constants import DROPOUT_SAMPLES, ENCODER_OUTPUT, LOGITS, MODEL_ECD, MODEL_LLM, USED_TOKENS
+from ludwig.constants import (
+    DROPOUT_SAMPLES,
+    ENCODER_OUTPUT,
+    IMAGE,
+    LOGITS,
+    MODEL_ECD,
+    MODEL_LLM,
+    SPATIAL_FEATURES,
+    USED_TOKENS,
+)
 from ludwig.globals import MODEL_WEIGHTS_FILE_NAME, MODEL_WEIGHTS_SAFETENSORS_FILE_NAME
 from ludwig.models.base import BaseModel
 from ludwig.schema.model_types.ecd import ECDModelConfig
@@ -54,6 +63,18 @@ class ECD(BaseModel):
         self.output_features.update(
             self.build_outputs(output_feature_configs=self.config_obj.output_features, combiner=self.combiner)
         )
+
+        # Spatial maps bypass vector reductions and remain separate from U-Net skip connections.
+        spatial_sources = {
+            name: feature.output_shape[0]
+            for name, feature in self.input_features.items()
+            if feature.type() == IMAGE and getattr(feature.encoder_obj, "reduce_output", "default") is None
+        }
+        for feature in self.output_features.values():
+            decoder = getattr(feature, "decoder_obj", None)
+            if hasattr(decoder, "configure_spatial_input"):
+                decoder.configure_spatial_input(spatial_sources)
+                feature.spatial_input = decoder.spatial_input
 
         # ================ Loss Balancing ================
         loss_balancing = getattr(config_obj.trainer, "loss_balancing", "none")
@@ -136,7 +157,11 @@ class ECD(BaseModel):
         return encoder_outputs
 
     def combine(self, encoder_outputs):
-        return self.combiner(encoder_outputs)
+        combined = self.combiner(encoder_outputs)
+        for name, encoded in encoder_outputs.items():
+            if SPATIAL_FEATURES in encoded:
+                combined[f"{SPATIAL_FEATURES}:{name}"] = encoded[SPATIAL_FEATURES]
+        return combined
 
     def decode(self, combiner_outputs, targets, mask):
         # Invoke output features.

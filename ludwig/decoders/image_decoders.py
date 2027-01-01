@@ -21,7 +21,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ludwig.api_annotations import DeveloperAPI
-from ludwig.constants import ENCODER_OUTPUT_STATE, HIDDEN, IMAGE, LOGITS, PREDICTIONS
+from ludwig.constants import ENCODER_OUTPUT_STATE, HIDDEN, IMAGE, LOGITS, PREDICTIONS, SPATIAL_FEATURES
 from ludwig.decoders.base import Decoder
 from ludwig.decoders.registry import register_decoder
 from ludwig.modules.convolutional_modules import UNetUpStack
@@ -126,16 +126,11 @@ class UNetDecoder(Decoder):
 @DeveloperAPI
 @register_decoder("segformer", IMAGE)
 class SegFormerDecoder(Decoder):
-    """Lightweight all-MLP decoder head for semantic segmentation.
+    """SegFormer-inspired segmentation head with optional spatial input.
 
-    Takes the flat feature vector produced by the combiner, projects it with a
-    two-layer MLP to a coarse feature map with ``feature_map_size`` rows and
-    columns. A shared 1×1 convolution classifies each location, then bilinear
-    interpolation brings the logits to the target resolution.
-
-    This SegFormer-inspired head learns spatial positions from the pooled vector.
-    Doubling the grid width quadruples the projection weights when both dimensions
-    fit within the output image.
+    With a spatial encoder, project each location and add the combiner's
+    global context. With only a vector, learn a coarse grid of positions via
+    an MLP. Both paths classify on the grid before resizing the class scores.
 
     Reference:
         Xie et al., "SegFormer: Simple and Efficient Design for Semantic
@@ -153,10 +148,12 @@ class SegFormerDecoder(Decoder):
         hidden_size: int = 256,
         dropout: float = 0.1,
         feature_map_size: int = 8,
+        spatial_input: str | None = None,
         decoder_config=None,
         **kwargs,
     ):
         super().__init__()
+        self.spatial_input = spatial_input
         self.config = decoder_config
         self.num_classes = num_classes
         self.height = height
@@ -184,12 +181,30 @@ class SegFormerDecoder(Decoder):
         self._input_shape = torch.Size([input_size])
         self._output_shape = torch.Size([height, width])
 
-    def forward(self, combiner_outputs: dict[str, torch.Tensor], target: torch.Tensor):
-        hidden = combiner_outputs[HIDDEN]  # (B, input_size)
+    def configure_spatial_input(self, sources: dict[str, int]) -> None:
+        """Bind the patch projection before creating the optimizer or loading a checkpoint."""
+        source = self.spatial_input
+        if source is None and not sources:
+            return
+        if source is None:
+            if len(sources) > 1:
+                raise ValueError(f"Set decoder.spatial_input to one of {sorted(sources)}")
+            source = next(iter(sources))
+        if source not in sources:
+            raise ValueError(f"Image input {source!r} must have reduce_output: null to supply a spatial map.")
+        self.spatial_input = source
+        # The first MLP layer still carries global context, including other modalities.
+        self.mlp = self.mlp[:3]
+        self.spatial_projection = nn.Conv2d(sources[source], self.classifier.in_channels, kernel_size=1)
 
-        # MLP projection to a coarse feature map
-        features = self.mlp(hidden)  # (B, hidden_size * map_h * map_w)
-        features = features.view(-1, *self.feature_map_shape)  # (B, hidden_size, map_h, map_w)
+    def forward(self, combiner_outputs: dict[str, torch.Tensor], target: torch.Tensor):
+        hidden = combiner_outputs[HIDDEN]
+        features = self.mlp(hidden)
+        if self.spatial_input is None:
+            features = features.view(-1, *self.feature_map_shape)
+        else:
+            grid = combiner_outputs[SPATIAL_FEATURES]
+            features = F.relu(self.spatial_projection(grid) + features[:, :, None, None])
 
         logits = self.classifier(features)
         logits = F.interpolate(logits, size=(self.height, self.width), mode="bilinear", align_corners=False)

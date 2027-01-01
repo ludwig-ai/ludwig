@@ -102,6 +102,12 @@ class SegFormerDecoderConfig(ImageDecoderConfig):
         description=DECODER_METADATA["SegFormerDecoder"]["type"].long_description,
     )
 
+    spatial_input: str | None = schema_utils.String(
+        default=None,
+        allow_none=True,
+        description="Image input supplying the spatial map. Required when multiple encoders have reduce_output: null.",
+    )
+
     input_size: int = schema_utils.PositiveInteger(
         default=None,
         allow_none=True,
@@ -156,10 +162,7 @@ class SegFormerDecoderConfig(ImageDecoderConfig):
 
     feature_map_size: int = schema_utils.PositiveInteger(
         default=8,
-        description=(
-            "Number of rows and columns of the feature map that the MLP produces, before upsampling to the size of the "
-            "output. Larger values allow for finer segments but also increase the number of parameters."
-        ),
+        description="Rows and columns of the learned grid when no spatial encoder map is supplied.",
         parameter_metadata=DECODER_METADATA["SegFormerDecoder"]["feature_map_size"],
     )
 

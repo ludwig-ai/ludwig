@@ -49,10 +49,11 @@ class TimmEncoder(ImageEncoder):
         use_pretrained: bool = True,
         trainable: bool = True,
         saved_weights_in_checkpoint: bool = False,
+        reduce_output: str | None = "default",
         encoder_config=None,
         **kwargs,
     ):
-        super().__init__()
+        super().__init__(reduce_output)
         self.config = encoder_config
 
         logger.debug(f" {self.name}")
@@ -75,14 +76,29 @@ class TimmEncoder(ImageEncoder):
         # Compute output dim by running a dummy forward
         with torch.no_grad():
             dummy = torch.zeros(1, *self._input_size)
-            out = self.model(dummy)
+            out = self.forward(dummy)[ENCODER_OUTPUT]
             self._output_dim = out.shape[-1]
 
         for p in self.model.parameters():
             p.requires_grad_(trainable)
 
     def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
-        return {ENCODER_OUTPUT: self.model(inputs)}
+        if self.reduce_output == "default":
+            return {ENCODER_OUTPUT: self.model(inputs)}
+        if not hasattr(self.model, "forward_features"):
+            raise ValueError("This timm model has no forward_features method. Use reduce_output: default.")
+        features = self.model.forward_features(inputs)
+        if not isinstance(features, torch.Tensor):
+            raise ValueError("Expected a single timm feature tensor. Use reduce_output: default for this model.")
+        if features.ndim == 3:
+            embed = getattr(self.model, "patch_embed", None)
+            if embed is None or not hasattr(embed, "dynamic_feat_size") or not hasattr(self.model, "num_prefix_tokens"):
+                raise ValueError("Cannot determine the timm token grid. Use reduce_output: default for this model.")
+            height, width = embed.dynamic_feat_size(inputs.shape[-2:])
+            features = self.patch_grid(features[:, self.model.num_prefix_tokens :], height, width)
+        elif getattr(self.model, "output_fmt", "NCHW") == "NHWC":
+            features = features.permute(0, 3, 1, 2)
+        return self.spatial_output(features)
 
     @staticmethod
     def get_schema_cls() -> type[BaseEncoderConfig]:
