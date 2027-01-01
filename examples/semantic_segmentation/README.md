@@ -12,7 +12,7 @@ accuracy/speed trade-offs.
 | Decoder     | Architecture                                                               | Recommended encoder                | Approx. extra params       | Best for                                                       |
 | ----------- | -------------------------------------------------------------------------- | ---------------------------------- | -------------------------- | -------------------------------------------------------------- |
 | `unet`      | Symmetric encoder-decoder with skip connections; configurable `num_stages` | Built-in `unet` encoder            | ~31M (depth 4)             | General purpose baseline, no pretrained backbone needed        |
-| `segformer` | MLP projects a pooled image vector onto a learned grid                     | `dinov2` (DINOv2-base, pretrained) | ~4.4M head + ~86M backbone | Larger grids increase spatial detail and memory use            |
+| `segformer` | Predicts class scores on the native patch grid                             | `dinov2` (DINOv2-base, pretrained) | ~0.4M head + ~86M backbone | Retains patch locations during fine-tuning                     |
 | `fpn`       | Feature Pyramid Network top-down pathway with lateral connections          | `efficientnet` (pretrained)        | ~2M head + ~5M backbone    | Fast inference; handles objects at multiple scales efficiently |
 
 ## Dataset
@@ -95,18 +95,36 @@ decoder:
 
 ### SegFormer decoder
 
-Ludwig projects the pooled DINOv2 vector onto an 8×8 grid, predicts class scores
-at each location, then bilinearly upsamples the scores to the mask size.
-Increasing the grid to 16×16 raises the head from about 4.4M to 17M parameters
-with this configuration.
+The example uses DINOv2's final patch tokens. For a 512×512 image with
+14×14 patches, the decoder receives a 36×36 grid. It projects each patch,
+adds the combined image context, classifies each location, and bilinearly
+upsamples the scores to the mask size.
+
+```yaml
+encoder:
+  type: dinov2
+  reduce_output: null
+```
+
+All image encoders accept `reduce_output`. Omitting it keeps the original
+backbone behavior, including MLP-Mixer's `avg_pool` setting. An explicit
+`mean` or `max` pools over the two spatial axes. With `null`, the combiner
+receives a mean vector and the decoder also receives the full grid.
+If several inputs supply grids, set `decoder.spatial_input` to the input
+feature name. U-Net keeps its skip connections separately.
 
 ```yaml
 decoder:
   type: segformer
-  hidden_size: 256  # MLP projection width
-  feature_map_size: 8  # rows and columns of the feature map before upsampling
+  hidden_size: 256
   dropout: 0.1
 ```
+
+With a vector alone the decoder learns an 8×8 grid. In that mode,
+`feature_map_size: 16` increases the head from about 4.4M to 17M parameters
+with this backbone. When the encoder supplies a grid, its resolution determines
+the grid size. A timm model must expose a spatial tensor or patch tokens with a
+known layout through `forward_features`.
 
 ### FPN decoder
 

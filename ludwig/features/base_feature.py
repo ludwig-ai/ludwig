@@ -30,6 +30,7 @@ from ludwig.constants import (
     LOSS,
     PREDICTIONS,
     PROBABILITIES,
+    SPATIAL_FEATURES,
 )
 from ludwig.decoders.registry import get_decoder_cls
 from ludwig.encoders.registry import get_encoder_cls
@@ -604,6 +605,13 @@ class OutputFeature(BaseFeature, LudwigModule, ABC):
             logits_input[ENCODER_OUTPUT_STATE] = combiner_outputs[ENCODER_OUTPUT_STATE]
         if LENGTHS in combiner_outputs:
             logits_input[LENGTHS] = combiner_outputs[LENGTHS]
+
+        source = getattr(self, "spatial_input", None)
+        if source is not None:
+            logits_input[SPATIAL_FEATURES] = combiner_outputs[f"{SPATIAL_FEATURES}:{source}"]
+        elif SPATIAL_FEATURES in combiner_outputs:
+            # A single-input concat combiner carries the original U-Net bottleneck alongside its skips.
+            logits_input[SPATIAL_FEATURES] = combiner_outputs[SPATIAL_FEATURES]
 
         logits = self.logits(logits_input, target=target)
 

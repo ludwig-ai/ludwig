@@ -26,9 +26,28 @@ def _resize(images: torch.Tensor, size: int) -> torch.Tensor:
     return F.interpolate(images.float(), size=(size, size), mode="bilinear", antialias=True, align_corners=False)
 
 
+class PatchImageEncoder(ImageEncoder):
+    """Hugging Face vision transformers with a single patch embedding grid."""
+
+    num_prefix_tokens = 1
+
+    def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
+        pixels = inputs if self.dynamic_resolution else _resize(inputs, self.model.config.image_size)
+        outputs = self.model(pixel_values=pixels)
+        if self.reduce_output == "default":
+            return {ENCODER_OUTPUT: outputs.pooler_output}
+
+        patch = self.model.config.patch_size
+        height, width = pixels.shape[-2:]
+        tokens = outputs.last_hidden_state[:, self.num_prefix_tokens :]
+        return self.spatial_output(self.patch_grid(tokens, height // patch, width // patch))
+
+    dynamic_resolution = False
+
+
 @DeveloperAPI
 @register_encoder("clip", IMAGE)
-class CLIPImageEncoder(ImageEncoder):
+class CLIPImageEncoder(PatchImageEncoder):
     """CLIP image encoder (Radford et al., ICML 2021).
 
     Encodes images using CLIP's vision transformer. Produces embeddings aligned with
@@ -45,10 +64,11 @@ class CLIPImageEncoder(ImageEncoder):
         trainable: bool = True,
         saved_weights_in_checkpoint: bool = False,
         architecture: dict | None = None,
+        reduce_output: str | None = "default",
         encoder_config=None,
         **kwargs,
     ):
-        super().__init__()
+        super().__init__(reduce_output)
         self.config = encoder_config
 
         from transformers import CLIPVisionConfig, CLIPVisionModel
@@ -70,10 +90,6 @@ class CLIPImageEncoder(ImageEncoder):
         for p in self.model.parameters():
             p.requires_grad_(trainable)
 
-    def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
-        outputs = self.model(pixel_values=_resize(inputs, self.model.config.image_size))
-        return {ENCODER_OUTPUT: outputs.pooler_output}
-
     @staticmethod
     def get_schema_cls() -> type[BaseEncoderConfig]:
         return CLIPImageEncoderConfig
@@ -90,7 +106,7 @@ class CLIPImageEncoder(ImageEncoder):
 
 @DeveloperAPI
 @register_encoder("dinov2", IMAGE)
-class DINOv2ImageEncoder(ImageEncoder):
+class DINOv2ImageEncoder(PatchImageEncoder):
     """DINOv2 image encoder (Oquab et al., TMLR 2024).
 
     Self-supervised visual features that work well as frozen backbones for dense prediction
@@ -107,10 +123,11 @@ class DINOv2ImageEncoder(ImageEncoder):
         trainable: bool = True,
         saved_weights_in_checkpoint: bool = False,
         architecture: dict | None = None,
+        reduce_output: str | None = "default",
         encoder_config=None,
         **kwargs,
     ):
-        super().__init__()
+        super().__init__(reduce_output)
         self.config = encoder_config
 
         from transformers import Dinov2Config, Dinov2Model
@@ -132,9 +149,7 @@ class DINOv2ImageEncoder(ImageEncoder):
         for p in self.model.parameters():
             p.requires_grad_(trainable)
 
-    def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
-        outputs = self.model(pixel_values=inputs)
-        return {ENCODER_OUTPUT: outputs.pooler_output}
+    dynamic_resolution = True
 
     @staticmethod
     def get_schema_cls() -> type[BaseEncoderConfig]:
@@ -152,7 +167,7 @@ class DINOv2ImageEncoder(ImageEncoder):
 
 @DeveloperAPI
 @register_encoder("siglip", IMAGE)
-class SigLIPImageEncoder(ImageEncoder):
+class SigLIPImageEncoder(PatchImageEncoder):
     """SigLIP image encoder (Zhai et al., ICCV 2023).
 
     Uses sigmoid loss instead of softmax for image-text pre-training, enabling
@@ -169,10 +184,11 @@ class SigLIPImageEncoder(ImageEncoder):
         trainable: bool = True,
         saved_weights_in_checkpoint: bool = False,
         architecture: dict | None = None,
+        reduce_output: str | None = "default",
         encoder_config=None,
         **kwargs,
     ):
-        super().__init__()
+        super().__init__(reduce_output)
         self.config = encoder_config
 
         from transformers import SiglipVisionConfig, SiglipVisionModel
@@ -194,9 +210,7 @@ class SigLIPImageEncoder(ImageEncoder):
         for p in self.model.parameters():
             p.requires_grad_(trainable)
 
-    def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
-        outputs = self.model(pixel_values=_resize(inputs, self.model.config.image_size))
-        return {ENCODER_OUTPUT: outputs.pooler_output}
+    num_prefix_tokens = 0
 
     @staticmethod
     def get_schema_cls() -> type[BaseEncoderConfig]:

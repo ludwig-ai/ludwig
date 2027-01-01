@@ -7,6 +7,7 @@ input_features:
       width: 512
     encoder:
       type: dinov2
+      reduce_output: null  # preserve the patch grid for segmentation
       pretrained_model_name_or_path: facebook/dinov2-base
       use_pretrained: true
       trainable: true

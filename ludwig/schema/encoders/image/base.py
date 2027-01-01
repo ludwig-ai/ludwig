@@ -12,7 +12,17 @@ if TYPE_CHECKING:
     from ludwig.schema.features.preprocessing.image import ImagePreprocessingConfig
 
 
-class ImageEncoderConfig(BaseEncoderConfig):
+class SpatialImageEncoderConfig(BaseEncoderConfig):
+    reduce_output: str | None = schema_utils.StringOptions(
+        ["default", "mean", "max"],
+        default="default",
+        allow_none=True,
+        description="Keep the backbone's default output, pool spatial locations with mean or max, or set null to "
+        "provide a spatial map to the decoder and a mean vector to the combiner.",
+    )
+
+
+class ImageEncoderConfig(SpatialImageEncoderConfig):
     def set_fixed_preprocessing_params(self, model_type: str, preprocessing: "ImagePreprocessingConfig"):
         preprocessing.requires_equal_dimensions = False
         preprocessing.height = None

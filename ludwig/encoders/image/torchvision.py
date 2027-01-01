@@ -54,9 +54,10 @@ class TVBaseEncoder(ImageEncoder):
         saved_weights_in_checkpoint: bool = False,
         model_cache_dir: str | None = None,
         trainable: bool = True,
+        reduce_output: str | None = "default",
         **kwargs,
     ):
-        super().__init__()
+        super().__init__(reduce_output)
 
         logger.debug(f" {self.name}")
         # map parameter input feature config names to internal names
@@ -124,7 +125,52 @@ class TVBaseEncoder(ImageEncoder):
             p.requires_grad_(trainable)
 
     def forward(self, inputs: torch.Tensor) -> EncoderOutputDict:
-        return {ENCODER_OUTPUT: self.model(inputs)}
+        if self.reduce_output == "default":
+            return {ENCODER_OUTPUT: self.model(inputs)}
+        return self.spatial_output(self._spatial_features(inputs))
+
+    def _spatial_features(self, inputs: torch.Tensor) -> torch.Tensor:
+        """Stop before the backbone's global pooling, keeping the native feature stride."""
+        model = self.model
+        family = self.torchvision_model_type
+        if family in ("resnet", "resnext", "wide_resnet"):
+            x = model.maxpool(model.relu(model.bn1(model.conv1(inputs))))
+            return model.layer4(model.layer3(model.layer2(model.layer1(x))))
+        if family in ("googlenet", "inceptionv3"):
+            # These backbones register their convolutional stages in forward order
+            # with auxiliary classifiers interleaved before the final pooling layer.
+            x = model._transform_input(inputs)
+            for name, stage in model.named_children():
+                if name == "avgpool":
+                    return x
+                if name not in ("aux1", "aux2", "AuxLogits"):
+                    x = stage(x)
+            raise ValueError(f"Cannot locate the global pooling layer in {family}.")
+        if family == "regnet":
+            return model.trunk_output(model.stem(inputs))
+        if family == "shufflenet_v2":
+            x = model.maxpool(model.conv1(inputs))
+            return model.conv5(model.stage4(model.stage3(model.stage2(x))))
+        if family == "maxvit":
+            x = model.stem(inputs)
+            for block in model.blocks:
+                x = block(x)
+            return x
+        if family == "vit":
+            tokens = model._process_input(inputs)
+            cls = model.class_token.expand(inputs.shape[0], -1, -1)
+            patches = model.encoder(torch.cat([cls, tokens], dim=1))[:, 1:]
+            return self.patch_grid(patches, inputs.shape[-2] // model.patch_size, inputs.shape[-1] // model.patch_size)
+        if family == "mnasnet":
+            return model.layers(inputs)
+        if hasattr(model, "features"):
+            features = model.features(inputs)
+            if family == "swin_transformer":
+                return model.norm(features).permute(0, 3, 1, 2)
+            if family == "densenet":
+                return torch.relu(features)
+            return features
+        raise ValueError(f"No spatial extractor for {family}. Use reduce_output: default.")
 
     def _remove_softmax_layer(self):
         """Remove the final classification layer, replacing it with Identity() so the encoder outputs features
@@ -146,8 +192,16 @@ class TVBaseEncoder(ImageEncoder):
     def output_shape(self) -> torch.Size:
         # create synthetic image and run through forward method
         inputs = torch.randn([1, *self.input_shape])
-        output = self.model(inputs)
-        return torch.Size(output.shape[1:])
+        if self.reduce_output == "default":
+            return self.model(inputs).shape[1:]
+        # Spatial extraction can change the channel count (e.g. VGG).
+        training = self.model.training
+        try:
+            self.model.eval()
+            with torch.no_grad():
+                return self.forward(inputs)[ENCODER_OUTPUT].shape[1:]
+        finally:
+            self.model.train(training)
 
     @property
     def input_shape(self) -> torch.Size:

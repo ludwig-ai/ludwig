@@ -10,7 +10,7 @@ Based on: "Bag of Tricks for Multimodal AutoML" (arXiv 2412.16243, Dec 2024).
 import torch
 import torch.nn as nn
 
-from ludwig.constants import ENCODER_OUTPUT
+from ludwig.constants import ENCODER_OUTPUT, SPATIAL_FEATURES
 from ludwig.utils.torch_utils import LudwigModule
 
 
@@ -42,6 +42,8 @@ class ModalityDropout(LudwigModule):
                     self.missing_embeddings[name].unsqueeze(0).expand(batch_size, *self.missing_embeddings[name].shape)
                 )
                 result[name] = {**output_dict, ENCODER_OUTPUT: missing}
+                if SPATIAL_FEATURES in output_dict:
+                    result[name][SPATIAL_FEATURES] = torch.zeros_like(output_dict[SPATIAL_FEATURES])
             else:
                 result[name] = output_dict
         return result
