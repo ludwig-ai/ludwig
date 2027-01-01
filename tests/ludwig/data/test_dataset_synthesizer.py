@@ -1,5 +1,9 @@
 import copy
 
+import numpy as np
+import pytest
+from PIL import Image
+
 from ludwig.data import dataset_synthesizer
 
 
@@ -45,3 +49,13 @@ def test_build_synthetic_dataset_reads_top_level_generation_parameters():
 
     assert all(len(row[0].split()) <= 3 for row in rows[1:])
     assert len({token for row in rows[1:] for token in row[0].split()}) <= 2
+
+
+@pytest.mark.parametrize("num_channels", [1, 3])
+def test_generate_image_has_the_requested_height_and_width(tmpdir, num_channels):
+    feature = {"height": 10, "width": 30, "num_channels": num_channels}
+
+    with Image.open(dataset_synthesizer.generate_image(feature, str(tmpdir))) as image:
+        assert (image.height, image.width) == (10, 30)
+    array = np.load(dataset_synthesizer.generate_image(feature, str(tmpdir), save_as_numpy=True))
+    assert array.shape == (num_channels, 10, 30)
