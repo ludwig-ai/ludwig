@@ -254,6 +254,18 @@ def test_class_imbalance_warns():
     assert check_statuses["class_imbalance"] == CheckStatus.WARN
 
 
+def test_categories_without_rows_are_not_a_minority_class():
+    """The rows of a class can be filtered out, while the column still has its category."""
+    df = _clean_df()
+    df["label"] = pd.Categorical(df["label"], categories=["bird", "cat", "dog"])
+
+    report = check_dataset_quality(df, target_column="label")
+
+    check = next(check for check in report.checks if check.name == "class_imbalance")
+    assert check.status == CheckStatus.PASS
+    assert check.details["minority_count"] == df["label"].value_counts()[["cat", "dog"]].min()
+
+
 def test_single_class_fails():
     df = pd.DataFrame(
         {
