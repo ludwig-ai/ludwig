@@ -239,7 +239,7 @@ def _check_target_leakage(df: pd.DataFrame, target_column: str, threshold: float
     else:
         target_encoded = target_series
 
-    feature_cols = [c for c in df.select_dtypes(include=[np.number]).columns if c != target_column]
+    feature_cols = [c for c in df.select_dtypes(include=[np.number, "bool", "boolean"]).columns if c != target_column]
     leaking: list[tuple[str, float]] = []
 
     for col in feature_cols:
