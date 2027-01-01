@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from ludwig.constants import HIDDEN, LOGITS
+from ludwig.constants import ENCODER_OUTPUT, ENCODER_OUTPUT_STATE, HIDDEN, LOGITS
 from ludwig.decoders.sequence_decoders import (
     LSTMDecoder,
     RNNDecoder,
@@ -9,6 +9,7 @@ from ludwig.decoders.sequence_decoders import (
     SequenceLSTMDecoder,
     SequenceRNNDecoder,
 )
+from ludwig.encoders.sequence_encoders import StackedRNN
 from ludwig.utils.misc_utils import set_random_seed
 from tests.integration_tests.parameter_update_utils import check_module_parameters_updated
 
@@ -101,6 +102,44 @@ def test_sequence_lstm_decoder(num_layers, batch_size):
         sequence_lstm_decoder, (combiner_outputs, None), target
     )
     assert upc == tpc, f"Failed to update parameters. Parameters not updated: {not_updated}"
+
+
+@pytest.mark.parametrize("beam_width", [1, 2])
+@pytest.mark.parametrize("cell_type", ["gru", "lstm"])
+@pytest.mark.parametrize("encoder_cell_type", ["gru", "lstm"])
+@pytest.mark.parametrize(
+    "encoder_parameters",
+    [{"bidirectional": True}, {"reduce_output": None, "bidirectional": True}, {"num_fc_layers": 1}],
+)
+def test_sequence_generator_decoder_after_rnn_encoder(encoder_parameters, encoder_cell_type, cell_type, beam_width):
+    """The state of these encoders does not have the size of their output, which is the one of the decoder."""
+    set_random_seed(RANDOM_SEED)
+    encoder = StackedRNN(
+        vocab=list("abcd"),
+        max_sequence_length=6,
+        cell_type=encoder_cell_type,
+        embedding_size=8,
+        state_size=8,
+        hidden_size=8,
+        output_size=12,
+        **encoder_parameters,
+    )
+    encoder_outputs = encoder(torch.randint(4, size=(3, 6)))
+    combiner_outputs = {
+        HIDDEN: encoder_outputs[ENCODER_OUTPUT],
+        ENCODER_OUTPUT_STATE: encoder_outputs[ENCODER_OUTPUT_STATE],
+    }
+    decoder = SequenceGeneratorDecoder(
+        vocab_size=5,
+        max_sequence_length=4,
+        cell_type=cell_type,
+        input_size=encoder.output_shape[-1],
+        beam_width=beam_width,
+    )
+
+    assert decoder(combiner_outputs, target=torch.randint(5, size=(3, 4)))[LOGITS].shape == (3, 4, 5)
+    if beam_width == 1:
+        assert decoder(combiner_outputs)[LOGITS].shape == (3, 4, 5)
 
 
 @pytest.mark.parametrize("cell_type", ["rnn", "gru", "lstm"])
