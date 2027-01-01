@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from ludwig.combiners.combiners import (
+    combiner_impl_registry,
     ComparatorCombiner,
     ConcatCombiner,
     ProjectAggregateCombiner,
@@ -24,6 +25,7 @@ from ludwig.schema.combiners.sequence_concat import SequenceConcatCombinerConfig
 from ludwig.schema.combiners.tab_transformer import TabTransformerCombinerConfig
 from ludwig.schema.combiners.tabnet import TabNetCombinerConfig
 from ludwig.schema.combiners.transformer import TransformerCombinerConfig
+from ludwig.schema.combiners.utils import get_combiner_registry
 from ludwig.schema.utils import load_config
 from ludwig.utils.misc_utils import set_random_seed
 from ludwig.utils.torch_utils import get_torch_device
@@ -242,6 +244,21 @@ def test_concat_combiner(
 
 
 # test for sequence concatenation combiner
+@pytest.mark.parametrize("fc_layers", [None, [{"output_size": OUTPUT_SIZE}], [{"output_size": OUTPUT_SIZE}, {}]])
+def test_concat_combiner_with_batch_ensemble(encoder_outputs: tuple, fc_layers: list[dict] | None) -> None:
+    encoder_outputs_dict, input_features_dict = encoder_outputs
+    combiner = ConcatCombiner(
+        input_features_dict,
+        config=load_config(ConcatCombinerConfig, flatten_inputs=True, fc_layers=fc_layers, batch_ensemble=True),
+    ).to(DEVICE)
+
+    combiner_output = combiner(encoder_outputs_dict)
+
+    check_combiner_output(combiner, combiner_output, BATCH_SIZE)
+    # The layer keeps the size of the vectors that it gets.
+    assert combiner.output_shape == combiner.fc_stack.output_shape
+
+
 @pytest.mark.parametrize("reduce_output", [None, "sum"])
 @pytest.mark.parametrize("main_sequence_feature", [None, "feature_3"])
 def test_sequence_concat_combiner(
@@ -454,6 +471,26 @@ def test_comparator_combiner(
     target = torch.randn(combiner_output["combiner_output"].shape)
     fpc, tpc, upc, not_updated = check_module_parameters_updated(combiner, (encoder_comparator_outputs_dict,), target)
     assert tpc == upc, f"Failed to update parameters. Parameters not updated: {not_updated}"
+
+
+@pytest.mark.parametrize(
+    "fc_layers, expected_size",
+    [([{"activation": "tanh"}], 16), ([{"output_size": 64}, {}], 16), ([{}, {"output_size": 8}], 8)],
+)
+def test_comparator_combiner_with_default_output_size_of_fc_layers(
+    encoder_comparator_outputs: tuple, fc_layers: list[dict], expected_size: int
+) -> None:
+    entities = {"entity_1": ["text_feature_1", "text_feature_4"], "entity_2": ["image_feature_1", "image_feature_2"]}
+    names = [name for entity in entities.values() for name in entity]
+    encoder_outputs, input_features = ({name: d[name] for name in names} for d in encoder_comparator_outputs)
+
+    combiner = ComparatorCombiner(
+        input_features, config=load_config(ComparatorCombinerConfig, **entities, fc_layers=fc_layers, output_size=16)
+    ).to(DEVICE)
+    combiner_output = combiner(encoder_outputs)
+
+    check_combiner_output(combiner, combiner_output, BATCH_SIZE)
+    assert combiner.output_shape == (2 * expected_size + 2,)
 
 
 @pytest.mark.parametrize("output_size", [8, 16])
@@ -858,3 +895,33 @@ def test_tabtransformer_combiner_number_or_binary_with_category(
     # in this situation of a one categorical input feature, the query and key parameters are not updated
 
     assert upc == tpc, f"Failed to update parameters. Parameters not updated: {not_updated}"
+
+
+@pytest.mark.parametrize("num_fc_layers", [0, 2])
+@pytest.mark.parametrize("reduce_output", ["last", "mean", "concat", "attention", "none", None])
+@pytest.mark.parametrize(
+    "combiner_type, size_parameters, length",
+    [("transformer", {"hidden_size": 16}, 4), ("perceiver", {"latent_dim": 16, "num_latents": 3}, 3)],
+)
+def test_reduce_output_before_fc_layers(
+    encoder_outputs: tuple,
+    combiner_type: str,
+    size_parameters: dict,
+    length: int,
+    reduce_output: str | None,
+    num_fc_layers: int,
+) -> None:
+    encoder_outputs_dict, input_features_dict = encoder_outputs
+    parameters = {"reduce_output": reduce_output, "num_fc_layers": num_fc_layers, "output_size": OUTPUT_SIZE}
+    config = load_config(get_combiner_registry()[combiner_type], num_heads=2, **size_parameters, **parameters)
+    combiner = combiner_impl_registry[type(config)](input_features_dict, config=config).to(DEVICE)
+
+    combiner_output = combiner(encoder_outputs_dict)
+
+    check_combiner_output(combiner, combiner_output, BATCH_SIZE)
+    # There are no fully connected layers without reduction.
+    size = OUTPUT_SIZE if num_fc_layers and reduce_output is not None else 16
+    if reduce_output == "concat" and not num_fc_layers:
+        size *= length
+    keeps_sequence = reduce_output in {"none", None}
+    assert combiner.output_shape == ((length, size) if keeps_sequence else (size,))
