@@ -33,6 +33,7 @@ from ludwig.schema.trainer import ECDTrainerConfig
 from ludwig.utils.backward_compatibility import (
     _keep_bias_of_convolutions_in_cnn_encoders,
     _keep_encoder_of_sequence_combiner,
+    _keep_sequences_of_h3_rnn_encoders,
     _remove_bin_edges_of_encoders,
     _remove_ignored_calibration_of_decoders,
     _remove_number_of_layers_that_cnn_encoders_ignored,
@@ -1171,3 +1172,22 @@ def test_saved_patchtst_encoders_keep_their_patches():
     assert upgrade(ludwig_version="0.18.17").pos_embed.shape == (1, 2, 16)
     for version in ({}, {"ludwig_version": "0.18.18"}):
         assert upgrade(**version).pos_embed.shape == (1, 3, 16)
+
+
+def test_saved_h3_rnn_encoders_keep_their_sequences():
+    def upgrade(encoder, feature_type="h3", **version):
+        config = {
+            "input_features": [{"name": "x", "type": feature_type, "encoder": encoder}],
+            "defaults": {feature_type: {"encoder": encoder}},
+            **version,
+        }
+        config = _keep_sequences_of_h3_rnn_encoders(copy.deepcopy(config))
+        assert config["defaults"][feature_type]["encoder"] == config["input_features"][0]["encoder"]
+        return config["input_features"][0]["encoder"]
+
+    for encoder in ({"type": "rnn"}, {"type": "rnn", "reduce_output": "last"}):
+        assert upgrade(encoder, ludwig_version="0.18.19") == {"type": "rnn", "reduce_output": None}
+        assert upgrade(encoder, "text", ludwig_version="0.18.19") == encoder
+        assert upgrade(encoder, ludwig_version="0.18.20") == encoder
+        assert upgrade(encoder) == encoder
+    assert upgrade({"type": "embed"}, ludwig_version="0.18.19") == {"type": "embed"}
