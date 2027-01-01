@@ -244,7 +244,7 @@ def _check_target_leakage(df: pd.DataFrame, target_column: str, threshold: float
 
     for col in feature_cols:
         try:
-            r = df[[col]].assign(__target__=target_encoded).dropna().corr().iloc[0, 1]
+            r = pd.concat([df[col], target_encoded], axis=1, ignore_index=True).dropna().corr().iloc[0, 1]
         except (ValueError, TypeError):
             continue
         if pd.notna(r) and abs(r) > threshold:
