@@ -21,7 +21,7 @@ class LabelFeature:
         )
 
 
-@pytest.mark.parametrize("classes", [["no", "yes"], ["+", "-"], ["a b", "a-b"], ["<UNK>", "UNK"]])
+@pytest.mark.parametrize("classes", [["no", "yes"], ["+", "-"], ["a b", "a-b"], ["<UNK>", "UNK"], ["<a>", "[a]"]])
 def test_files_of_classes_with_special_characters(tmp_path, classes: list[str]):
     probabilities = np.array([[0.1, 0.9], [0.7, 0.3], [0.6, 0.4]])
     predictions = pd.DataFrame({"label_probabilities": list(probabilities)})
@@ -37,6 +37,18 @@ def test_files_of_classes_with_special_characters(tmp_path, classes: list[str]):
     tables = {path.stem: np.loadtxt(path, delimiter=",").tolist() for path in tmp_path.glob("*.csv")}
     assert tables["label_probabilities"] == expected[0]
     assert sorted(map(str, tables.values())) == sorted(map(str, expected))
+
+
+def test_distinct_columns_across_prediction_saves(tmp_path):
+    raw = pd.DataFrame({"label_probabilities_<a>": [0.25, 0.75]})
+
+    class AddColumn:
+        def postprocess_predictions(self, predictions, metadata):
+            return predictions.assign(**{"label_probabilities_[a]": [0.9, 0.1]})
+
+    postprocess(raw, {"label": AddColumn()}, {"label": {}}, str(tmp_path))
+    arrays = sorted(np.load(path).tolist() for path in tmp_path.glob("*.npy"))
+    assert arrays == [[0.25, 0.75], [0.9, 0.1]]
 
 
 def test_convert_dict_to_df():

@@ -71,16 +71,14 @@ def _save_as_numpy(predictions, output_directory, saved_keys, names_by_filename,
     predictions = predictions[[c for c in predictions.columns if c not in saved_keys]]
     npy_filename = os.path.join(output_directory, "{}.npy")
     numpy_predictions = to_numpy_dataset(predictions, backend)
-    for k, v in numpy_predictions.items():
-        k = k.replace("<", "[").replace(">", "]")  # Replace <UNK> and <PAD> with [UNK], [PAD]
-        if k not in saved_keys:
-            path = npy_filename.format(make_unique_safe_filename(k, names_by_filename))
-            if has_remote_protocol(output_directory):
-                with open_file(path, mode="wb") as f:
-                    np.save(f, v)
-            else:
-                np.save(path, v)
-            saved_keys.add(k)
+    for key, values in numpy_predictions.items():
+        path = npy_filename.format(make_unique_safe_filename(key, names_by_filename))
+        if has_remote_protocol(output_directory):
+            with open_file(path, mode="wb") as f:
+                np.save(f, values)
+        else:
+            np.save(path, values)
+        saved_keys.add(key)
 
 
 def convert_dict_to_df(predictions: dict[str, dict[str, list[Any] | torch.Tensor | np.ndarray]]) -> pd.DataFrame:
