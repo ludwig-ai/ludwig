@@ -59,6 +59,22 @@ def test_h3_weighted_sum():
     assert tpc == upc, f"Failed to update parameters. Parameters not updated: {not_updated}"
 
 
+@pytest.mark.parametrize("should_softmax", [False, True])
+def test_h3_weighted_sum_learns_the_weights(should_softmax: bool):
+    set_random_seed(RANDOM_SEED)
+    encoder = h3_encoders.H3WeightedSum(should_softmax=should_softmax).to(DEVICE)
+    inputs = torch.tensor([[2, 0, 14, 102, 7, 0, 3, 5, 0, 5, 5, 0, 5, 7, 7, 7, 7, 7, 7]], device=DEVICE)
+
+    weights = dict(encoder.named_parameters())["aggregation_weights"]
+    embedded = encoder.h3_embed(inputs)[ENCODER_OUTPUT]
+    expected = (embedded * (weights.exp() / weights.exp().sum() if should_softmax else weights)).sum(dim=1)
+    output = encoder(inputs)[ENCODER_OUTPUT]
+    assert torch.allclose(output, expected, atol=1e-6)
+
+    output.square().sum().backward()
+    assert weights.grad.abs().sum() > 0
+
+
 def test_h3_rnn_embed():
     # make repeatable
     set_random_seed(RANDOM_SEED)

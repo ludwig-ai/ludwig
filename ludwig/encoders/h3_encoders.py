@@ -263,9 +263,7 @@ class H3WeightedSum(Encoder):
             reduce_output="None",
         )
 
-        self.register_buffer(
-            "aggregation_weights", torch.Tensor(get_initializer(weights_initializer)([H3_VECTOR_LENGTH, 1]))
-        )
+        self.aggregation_weights = torch.nn.Parameter(get_initializer(weights_initializer)([H3_VECTOR_LENGTH, 1]))
 
         logger.debug("  FCStack")
         self.fc_stack = FCStack(
@@ -297,7 +295,7 @@ class H3WeightedSum(Encoder):
 
         # ================ Weighted Sum ================
         if self.should_softmax:
-            weights = torch.softmax(self.aggregation_weights, dim=None)
+            weights = torch.softmax(self.aggregation_weights, dim=0)
         else:
             weights = self.aggregation_weights
 
