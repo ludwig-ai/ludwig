@@ -130,18 +130,12 @@ class SegFormerDecoder(Decoder):
 
     Takes the flat feature vector produced by the combiner, projects it with a
     two-layer MLP to a coarse feature map with ``feature_map_size`` rows and
-    columns, then bilinearly upsamples to the target ``(height, width)`` and
-    produces per-pixel class logits with a final 1×1 convolution.
+    columns. A shared 1×1 convolution classifies each location, then bilinear
+    interpolation brings the logits to the target resolution.
 
-    This design is inspired by the SegFormer decode head which intentionally omits
-    complex spatial attention so that the encoder (typically a hierarchical
-    transformer) carries the representational burden.
-
-    Choose this decoder when:
-    - Your encoder is a transformer (ViT, Swin, DeiT, …) and produces a rich,
-      globally-aware feature vector.
-    - You want a fast, low-parameter decoder that does not bottleneck training.
-    - Memory is constrained — no skip connections or transposed convolutions.
+    This SegFormer-inspired head learns spatial positions from the pooled vector.
+    Doubling the grid width quadruples the projection weights when both dimensions
+    fit within the output image.
 
     Reference:
         Xie et al., "SegFormer: Simple and Efficient Design for Semantic
@@ -158,7 +152,7 @@ class SegFormerDecoder(Decoder):
         num_classes: int = 2,
         hidden_size: int = 256,
         dropout: float = 0.1,
-        feature_map_size: int = 16,
+        feature_map_size: int = 8,
         decoder_config=None,
         **kwargs,
     ):
@@ -184,7 +178,7 @@ class SegFormerDecoder(Decoder):
         )
 
         # Final 1×1 conv to produce per-pixel class scores.
-        # We upsample the feature map to (height, width) before applying this conv.
+        # Classify on the coarse grid to avoid expanding all hidden channels.
         self.classifier = nn.Conv2d(hidden_size, num_classes, kernel_size=1)
 
         self._input_shape = torch.Size([input_size])
@@ -197,11 +191,8 @@ class SegFormerDecoder(Decoder):
         features = self.mlp(hidden)  # (B, hidden_size * map_h * map_w)
         features = features.view(-1, *self.feature_map_shape)  # (B, hidden_size, map_h, map_w)
 
-        # Upsample to target resolution
-        features = F.interpolate(features, size=(self.height, self.width), mode="bilinear", align_corners=False)
-
-        # Per-pixel classification
-        logits = self.classifier(features)  # (B, num_classes, H, W)
+        logits = self.classifier(features)
+        logits = F.interpolate(logits, size=(self.height, self.width), mode="bilinear", align_corners=False)
         predictions = logits.argmax(dim=1).squeeze(1).byte()  # (B, H, W)
 
         return {LOGITS: logits, PREDICTIONS: predictions}

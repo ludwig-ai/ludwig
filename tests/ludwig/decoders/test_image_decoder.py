@@ -69,7 +69,7 @@ def test_segformer_decoder(height, width, feature_map_size, num_classes):
     "decoder_class,parameters", [(SegFormerDecoder, {"hidden_size": 16}), (FPNDecoder, {"num_channels": 16})]
 )
 def test_decoders_learn_where_the_segments_are(decoder_class, parameters):
-    """Each image has two halves with another border, so all pixels with the same class are not enough."""
+    """A single fixed mask cannot match all four inputs."""
     set_random_seed(RANDOM_SEED)
     decoder = decoder_class(input_size=8, height=32, width=32, num_classes=2, **parameters)
     combiner_outputs = {HIDDEN: torch.randn(4, 8)}
@@ -81,6 +81,18 @@ def test_decoders_learn_where_the_segments_are(decoder_class, parameters):
         torch.nn.functional.cross_entropy(decoder(combiner_outputs, target=None)[LOGITS], target).backward()
         optimizer.step()
 
-    predictions = decoder.eval()(combiner_outputs, target=None)[PREDICTIONS]
+    predictions = decoder.eval()({HIDDEN: combiner_outputs[HIDDEN].flip(0)}, target=None)[PREDICTIONS]
 
-    assert (predictions == target).float().mean() > 0.95
+    assert (predictions == target.flip(0)).float().mean() > 0.95
+
+
+def test_segformer_classifies_before_upsampling():
+    decoder = SegFormerDecoder(input_size=8, height=32, width=48, num_classes=2, hidden_size=16).eval()
+    hidden = torch.randn(2, 8)
+    grids = []
+    decoder.classifier.register_forward_pre_hook(lambda module, args: grids.append(args[0].shape[-2:]))
+    logits = decoder({HIDDEN: hidden}, target=None)[LOGITS]
+    assert grids == [(8, 8)]
+    features = decoder.mlp(hidden).reshape(2, 16, 8, 8)
+    expanded = torch.nn.functional.interpolate(features, size=(32, 48), mode="bilinear", align_corners=False)
+    torch.testing.assert_close(logits, decoder.classifier(expanded))

@@ -601,11 +601,9 @@ SegFormerDecoder:
     type:
         short_description: Lightweight MLP decoder head for semantic segmentation.
         long_description:
-            A simple all-MLP decoder head inspired by the SegFormer architecture
-            (Xie et al., NeurIPS 2021). Projects the output of the combiner through
-            MLP layers to a coarse feature map, and bilinearly upsamples to the target
-            output resolution. Efficient and well-suited for transformer encoder
-            backbones.
+            This SegFormer-inspired decoder projects the combiner vector onto a
+            coarse grid with an MLP. A 1×1 convolution predicts class scores on
+            the grid, then bilinear interpolation resizes them to the output resolution.
         compute_tier: 1
     hidden_size:
         expected_impact: 2

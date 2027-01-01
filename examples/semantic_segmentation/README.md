@@ -9,11 +9,11 @@ accuracy/speed trade-offs.
 
 ## Decoder comparison
 
-| Decoder     | Architecture                                                               | Recommended encoder                | Approx. extra params     | Best for                                                                 |
-| ----------- | -------------------------------------------------------------------------- | ---------------------------------- | ------------------------ | ------------------------------------------------------------------------ |
-| `unet`      | Symmetric encoder-decoder with skip connections; configurable `num_stages` | Built-in `unet` encoder            | ~31M (depth 4)           | General purpose baseline, no pretrained backbone needed                  |
-| `segformer` | Lightweight all-MLP head fusing multi-scale ViT features                   | `dinov2` (DINOv2-base, pretrained) | ~2M head + ~86M backbone | Highest accuracy; transformer features transfer well to dense prediction |
-| `fpn`       | Feature Pyramid Network top-down pathway with lateral connections          | `efficientnet` (pretrained)        | ~2M head + ~5M backbone  | Fast inference; handles objects at multiple scales efficiently           |
+| Decoder     | Architecture                                                               | Recommended encoder                | Approx. extra params       | Best for                                                       |
+| ----------- | -------------------------------------------------------------------------- | ---------------------------------- | -------------------------- | -------------------------------------------------------------- |
+| `unet`      | Symmetric encoder-decoder with skip connections; configurable `num_stages` | Built-in `unet` encoder            | ~31M (depth 4)             | General purpose baseline, no pretrained backbone needed        |
+| `segformer` | MLP projects a pooled image vector onto a learned grid                     | `dinov2` (DINOv2-base, pretrained) | ~4.4M head + ~86M backbone | Larger grids increase spatial detail and memory use            |
+| `fpn`       | Feature Pyramid Network top-down pathway with lateral connections          | `efficientnet` (pretrained)        | ~2M head + ~5M backbone    | Fast inference; handles objects at multiple scales efficiently |
 
 ## Dataset
 
@@ -95,11 +95,16 @@ decoder:
 
 ### SegFormer decoder
 
+Ludwig projects the pooled DINOv2 vector onto an 8×8 grid, predicts class scores
+at each location, then bilinearly upsamples the scores to the mask size.
+Increasing the grid to 16×16 raises the head from about 4.4M to 17M parameters
+with this configuration.
+
 ```yaml
 decoder:
   type: segformer
   hidden_size: 256  # MLP projection width
-  feature_map_size: 16  # rows and columns of the feature map before upsampling
+  feature_map_size: 8  # rows and columns of the feature map before upsampling
   dropout: 0.1
 ```
 

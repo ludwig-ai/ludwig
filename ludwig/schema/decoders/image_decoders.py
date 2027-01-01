@@ -155,7 +155,7 @@ class SegFormerDecoderConfig(ImageDecoderConfig):
     )
 
     feature_map_size: int = schema_utils.PositiveInteger(
-        default=16,
+        default=8,
         description=(
             "Number of rows and columns of the feature map that the MLP produces, before upsampling to the size of the "
             "output. Larger values allow for finer segments but also increase the number of parameters."
