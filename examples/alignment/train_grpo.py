@@ -223,8 +223,12 @@ def reward_fn(prompt: str, completion: str, reference: str) -> float:
         >>> reward_fn("Tom has 15 apples. He gives 7 away. How many are left?", "He has 8 left.", "8")
         1.0
     """
-    # Accept the answer if it appears as a standalone number/fraction in the completion
-    pattern = r"(?<![.\d])" + re.escape(reference.strip()) + r"(?![.\d])"
+    # Accept the answer if it appears as a standalone number/fraction in the completion. A period that ends the
+    # sentence ("8."), zero cents ("$8.00") and thousands separators ("1,250") are not part of a different number.
+    # A step number, like "Step 2." or "2. Then" at the start of a line, is not an answer.
+    completion = re.sub(r"(?im)\bstep[ \t]+\d+\.(?!\d)|^[ \t*#>-]*\d+\.[ \t*]+(?=[^\s*])", "", completion)
+    completion, reference = (re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text) for text in (completion, reference))
+    pattern = r"(?<![.\d])" + re.escape(reference.strip()) + r"(?:\.0+)?(?!\.?\d)"
     return 1.0 if re.search(pattern, completion) else 0.0
 
 
