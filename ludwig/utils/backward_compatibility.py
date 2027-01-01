@@ -1032,6 +1032,21 @@ def _remove_ignored_calibration_of_decoders(config: ModelConfigDict) -> ModelCon
     return config
 
 
+@register_config_transformation("0.18.20")
+def _set_feature_map_size_of_segformer_decoders(config: ModelConfigDict) -> ModelConfigDict:
+    """Keeps the size of the weights of the SegFormer decoders of a saved model.
+
+    Earlier versions used the same features for all pixels, which is a feature map with one position.
+    """
+    if _is_saved_before(config, "0.18.20"):
+        defaults = [section for section in (config.get(DEFAULTS) or {}).values() if isinstance(section, dict)]
+        for section in [*config.get(OUTPUT_FEATURES, []), *defaults]:
+            decoder = section.get(DECODER) or {}
+            if decoder.get(TYPE) == "segformer":
+                decoder["feature_map_size"] = 1
+    return config
+
+
 @register_config_transformation("0.18.14")
 def _remove_number_of_layers_that_cnn_encoders_ignored(config: ModelConfigDict) -> ModelConfigDict:
     """Keeps the layers of the CNN encoders of a saved model.

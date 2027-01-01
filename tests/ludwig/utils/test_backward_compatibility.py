@@ -26,6 +26,7 @@ from ludwig.constants import (
     TRAINER,
     TYPE,
 )
+from ludwig.decoders.image_decoders import SegFormerDecoder
 from ludwig.encoders.sequence_encoders import ParallelCNN, StackedCNN, StackedCNNRNN, StackedParallelCNN
 from ludwig.encoders.timeseries_encoders import PatchTSTEncoder
 from ludwig.schema.model_config import ModelConfig
@@ -42,6 +43,7 @@ from ludwig.utils.backward_compatibility import (
     _remove_packing_of_inference_only_trainer,
     _remove_parameters_that_encoders_ignored,
     _replace_names_of_no_reduction,
+    _set_feature_map_size_of_segformer_decoders,
     _update_backend_cache_credentials,
     _upgrade_encoder_decoder_params,
     _upgrade_feature,
@@ -1052,6 +1054,33 @@ def test_calibration_that_was_ignored_is_removed_from_saved_models():
     assert "calibration" not in upgrade(ludwig_version="0.18.3")
     assert "calibration" in upgrade(ludwig_version="0.18.4")
     assert "calibration" in upgrade()
+
+
+def test_saved_segformer_decoders_keep_their_feature_map():
+    def upgrade(decoder, **version):
+        config = {
+            "output_features": [{"name": "mask", "type": "image", "decoder": decoder}],
+            "defaults": {"image": {"decoder": decoder}},
+            **version,
+        }
+        config = _set_feature_map_size_of_segformer_decoders(copy.deepcopy(config))
+        assert config["defaults"]["image"]["decoder"] == config["output_features"][0]["decoder"]
+        return config["output_features"][0]["decoder"]
+
+    decoder = {"type": "segformer", "hidden_size": 8}
+    upgraded = upgrade(decoder, ludwig_version="0.18.19")
+    assert upgraded == {**decoder, "feature_map_size": 1}
+    assert upgrade(decoder, ludwig_version="0.18.20") == upgrade(decoder) == decoder
+    assert upgrade({"type": "fpn"}, ludwig_version="0.18.19") == {"type": "fpn"}
+
+    # These are the shapes of the saved weights.
+    del upgraded["type"]
+    weights = SegFormerDecoder(input_size=6, height=32, width=32, num_classes=3, **upgraded).state_dict()
+    assert {name: tuple(weight.shape) for name, weight in weights.items() if name.endswith("weight")} == {
+        "mlp.0.weight": (8, 6),
+        "mlp.3.weight": (8, 8),
+        "classifier.weight": (3, 8, 1, 1),
+    }
 
 
 def test_renamed_bin_edges_are_removed():

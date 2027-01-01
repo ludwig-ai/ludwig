@@ -128,11 +128,10 @@ class UNetDecoder(Decoder):
 class SegFormerDecoder(Decoder):
     """Lightweight all-MLP decoder head for semantic segmentation.
 
-    Takes the flat feature vector produced by the combiner, reshapes it into a
-    spatial feature map (using the square-root of ``input_size // hidden_size``
-    as the intermediate spatial extent), applies a two-layer MLP projection, then
-    bilinearly upsamples to the target ``(height, width)`` and produces per-pixel
-    class logits with a final 1×1 convolution.
+    Takes the flat feature vector produced by the combiner, projects it with a
+    two-layer MLP to a coarse feature map with ``feature_map_size`` rows and
+    columns, then bilinearly upsamples to the target ``(height, width)`` and
+    produces per-pixel class logits with a final 1×1 convolution.
 
     This design is inspired by the SegFormer decode head which intentionally omits
     complex spatial attention so that the encoder (typically a hierarchical
@@ -159,6 +158,7 @@ class SegFormerDecoder(Decoder):
         num_classes: int = 2,
         hidden_size: int = 256,
         dropout: float = 0.1,
+        feature_map_size: int = 16,
         decoder_config=None,
         **kwargs,
     ):
@@ -167,23 +167,24 @@ class SegFormerDecoder(Decoder):
         self.num_classes = num_classes
         self.height = height
         self.width = width
+        # The feature map does not need more rows or columns than the output.
+        self.feature_map_shape = (hidden_size, min(feature_map_size, height), min(feature_map_size, width))
 
         logger.debug(f" {self.name}")
         if num_classes < 2:
             raise ValueError(f"Invalid `num_classes` {num_classes} for segformer decoder")
 
-        # MLP projection: input_size → hidden_size → hidden_size
+        # MLP projection: input_size → hidden_size → feature map
         self.mlp = nn.Sequential(
             nn.Linear(input_size, hidden_size),
             nn.ReLU(inplace=True),
             nn.Dropout(p=dropout),
-            nn.Linear(hidden_size, hidden_size),
+            nn.Linear(hidden_size, math.prod(self.feature_map_shape)),
             nn.ReLU(inplace=True),
         )
 
         # Final 1×1 conv to produce per-pixel class scores.
-        # We treat the hidden_size channels as a (hidden_size, 1, 1) feature map
-        # and upsample to (height, width) before applying this conv.
+        # We upsample the feature map to (height, width) before applying this conv.
         self.classifier = nn.Conv2d(hidden_size, num_classes, kernel_size=1)
 
         self._input_shape = torch.Size([input_size])
@@ -192,11 +193,11 @@ class SegFormerDecoder(Decoder):
     def forward(self, combiner_outputs: dict[str, torch.Tensor], target: torch.Tensor):
         hidden = combiner_outputs[HIDDEN]  # (B, input_size)
 
-        # MLP projection
-        features = self.mlp(hidden)  # (B, hidden_size)
+        # MLP projection to a coarse feature map
+        features = self.mlp(hidden)  # (B, hidden_size * map_h * map_w)
+        features = features.view(-1, *self.feature_map_shape)  # (B, hidden_size, map_h, map_w)
 
-        # Reshape to (B, hidden_size, 1, 1) and upsample to target resolution
-        features = features.unsqueeze(-1).unsqueeze(-1)  # (B, hidden_size, 1, 1)
+        # Upsample to target resolution
         features = F.interpolate(features, size=(self.height, self.width), mode="bilinear", align_corners=False)
 
         # Per-pixel classification

@@ -602,8 +602,8 @@ SegFormerDecoder:
         short_description: Lightweight MLP decoder head for semantic segmentation.
         long_description:
             A simple all-MLP decoder head inspired by the SegFormer architecture
-            (Xie et al., NeurIPS 2021). Takes a single feature map from the combiner,
-            projects it through MLP layers, and bilinearly upsamples to the target
+            (Xie et al., NeurIPS 2021). Projects the output of the combiner through
+            MLP layers to a coarse feature map, and bilinearly upsamples to the target
             output resolution. Efficient and well-suited for transformer encoder
             backbones.
         compute_tier: 1
@@ -613,6 +613,9 @@ SegFormerDecoder:
     dropout:
         expected_impact: 1
         ui_display_name: Dropout
+    feature_map_size:
+        expected_impact: 2
+        ui_display_name: Feature Map Size
     height:
         default_value_reasoning:
             Computed internally, automatically, based on image data preprocessing.
