@@ -48,8 +48,8 @@ class DistributedSampler:
         else:
             indices = list(range(self.dataset_size))
 
-        # add extra samples to make it evenly divisible
-        indices += indices[: (self.total_size - len(indices))]
+        # add extra samples to make it evenly divisible, several times if there are fewer samples than replicas
+        indices = np.resize(indices, self.total_size).tolist()
         if len(indices) != self.total_size:
             raise RuntimeError(
                 f"Sampler produced {len(indices)} indices but expected {self.total_size}. "
