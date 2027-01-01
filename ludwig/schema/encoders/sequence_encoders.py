@@ -435,7 +435,7 @@ class StackedParallelCNNConfig(SequenceEncoderConfig):
         parameter_metadata=ENCODER_METADATA["StackedParallelCNN"]["num_stacked_layers"],
     )
 
-    stacked_layers: list[dict] = schema_utils.DictList(
+    stacked_layers: list[list[dict]] | None = schema_utils.DictList(
         default=None,
         description="a nested list of lists of dictionaries containing the parameters of the stack of parallel "
         "convolutional layers. The length of the list determines the number of stacked parallel "

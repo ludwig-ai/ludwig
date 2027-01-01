@@ -37,6 +37,7 @@ from ludwig.constants import (
     TRAINER,
     TYPE,
 )
+from ludwig.encoders.sequence_encoders import StackedParallelCNN
 from ludwig.error import ConfigValidationError
 from ludwig.schema.decoders.base import ClassifierConfig
 from ludwig.schema.encoders.text_encoders import BERTConfig
@@ -1106,3 +1107,36 @@ def test_saved_llm_config_loads_back_unchanged():
         reloaded = ModelConfig.from_dict(config).to_dict()
 
     assert reloaded == config
+
+
+def _get_stacked_parallel_cnn_config(encoder: dict, **kwargs) -> dict:
+    return {
+        "input_features": [{"name": "x", "type": "text", "encoder": {"type": "stacked_parallel_cnn", **encoder}}],
+        "output_features": [{"name": "y", "type": "binary"}],
+        **kwargs,
+    }
+
+
+def test_layers_of_stacked_parallel_cnn():
+    stacked_layers = [[{"filter_size": 2}, {"filter_size": 3}], [{"filter_size": 4, "num_filters": 16}]]
+    config = ModelConfig.from_dict(_get_stacked_parallel_cnn_config({"stacked_layers": stacked_layers}))
+
+    encoder_config = config.input_features[0].encoder
+    assert encoder_config.stacked_layers == stacked_layers
+    encoder = StackedParallelCNN(
+        vocab=["a", "b"],
+        max_sequence_length=8,
+        stacked_layers=encoder_config.stacked_layers,
+        num_stacked_layers=encoder_config.num_stacked_layers,
+    )
+    assert [len(stack.layers) for stack in encoder.parallel_conv1d_stack.stack] == [2, 1]
+
+    # The layers of one stack are not enough.
+    with pytest.raises(ConfigValidationError, match="stacked_layers"):
+        ModelConfig.from_dict(_get_stacked_parallel_cnn_config({"stacked_layers": stacked_layers[0]}))
+
+
+def test_saved_stacked_parallel_cnn_without_bias_can_be_loaded():
+    """The upgrade of the config of these models adds `stacked_layers`, to keep the bias of the convolutions."""
+    config = ModelConfig.from_dict(_get_stacked_parallel_cnn_config({"use_bias": False}, ludwig_version="0.18.13"))
+    assert [len(layers) for layers in config.input_features[0].encoder.stacked_layers] == [4, 4, 4]
