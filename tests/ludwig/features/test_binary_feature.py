@@ -236,7 +236,8 @@ def test_predict_with_one_label_in_training_data(tmp_path):
         "trainer": {"epochs": 1, "batch_size": 8},
     }
     model = LudwigModel(config)
-    model.train(df, output_directory=str(tmp_path), skip_save_processed_input=True)
+    with pytest.warns(UserWarning, match="Binary target 'y' contains only 'yes' in the training set"):
+        model.train(df, output_directory=str(tmp_path), skip_save_processed_input=True)
 
     predictions, _ = model.predict(df[["x"]], skip_save_predictions=True)
 
@@ -267,3 +268,34 @@ def test_predict_with_saved_single_label_metadata(label, value):
     module = torch.jit.script(feature.create_postproc_module(metadata))
     tensors = {"y::predictions": torch.tensor([False, True]), "y::probabilities": torch.tensor([0.25, 0.75])}
     assert module(tensors, "y")["predictions"] == expected
+
+
+def test_warn_only_for_single_class_binary_training_output(tmp_path):
+    import warnings
+
+    import pandas as pd
+
+    from ludwig.api import kfold_cross_validate
+
+    # Only the fold holding out the sole fraud case lacks positives in training.
+    df = pd.DataFrame({"x": range(60), "fraud": [0] * 59 + [1], "paid": [0, 1] * 30})
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "fraud", "type": "binary"}, {"name": "paid", "type": "binary"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _, indices = kfold_cross_validate(
+            num_folds=3,
+            config=config,
+            dataset=df,
+            output_directory=str(tmp_path),
+            skip_save_processed_input=True,
+            skip_save_predictions=True,
+        )
+    fold = next(name for name, split in indices.items() if 59 in split["test_indices"])
+    messages = [str(w.message) for w in caught if "Binary target" in str(w.message)]
+    assert len(messages) == 1
+    assert f"Binary target 'fraud' contains only False in training fold {fold.removeprefix('fold_')}" in messages[0]
+    assert "no positive examples" in messages[0]
