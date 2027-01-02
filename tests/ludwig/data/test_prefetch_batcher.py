@@ -50,10 +50,12 @@ def _collect_batches(batcher) -> list[np.ndarray]:
     return batches
 
 
-def _make_batcher(n: int, batch_size: int, prefetch_size: int = 0, shuffle: bool = False) -> RandomAccessBatcher:
+def _make_batcher(
+    n: int, batch_size: int, prefetch_size: int = 0, shuffle: bool = False, ignore_last: bool = False
+) -> RandomAccessBatcher:
     ds = _SimpleDataset(n)
     sampler = DistributedSampler(n, shuffle=shuffle, random_seed=0)
-    return RandomAccessBatcher(ds, sampler, batch_size=batch_size, prefetch_size=prefetch_size)
+    return RandomAccessBatcher(ds, sampler, batch_size=batch_size, ignore_last=ignore_last, prefetch_size=prefetch_size)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -159,6 +161,30 @@ def test_set_epoch_batch_size_change(prefetch_size):
     assert batcher.batch_size == new_batch_size
     assert all(len(b["feat"]) == new_batch_size for b in batches)
     assert sum(len(b["feat"]) for b in batches) == 40
+
+
+@pytest.mark.parametrize("prefetch_size", [0, 2])
+@pytest.mark.parametrize(
+    "n,batch_size,ignore_last,expected_steps",
+    [
+        (9, 4, True, 2),  # the last batch has 1 sample and is dropped
+        (9, 4, False, 3),
+        (10, 4, True, 3),
+        (8, 4, True, 2),
+        (3, 1, True, 3),  # batches of 1 sample are not dropped if that is the batch size
+        (1, 4, True, 1),  # nor is the only batch
+    ],
+)
+def test_steps_per_epoch_is_the_number_of_batches(prefetch_size, n, batch_size, ignore_last, expected_steps):
+    batcher = _make_batcher(n, batch_size, prefetch_size=prefetch_size, ignore_last=ignore_last)
+    assert batcher.steps_per_epoch == expected_steps
+    assert len(_collect_batches(batcher)) == expected_steps
+
+    # The batch size can change between epochs.
+    batcher = _make_batcher(n, n + 1, prefetch_size=prefetch_size, ignore_last=ignore_last)
+    batcher.set_epoch(1, batch_size)
+    assert batcher.steps_per_epoch == expected_steps
+    assert len(_collect_batches(batcher)) == expected_steps
 
 
 # ─────────────────────────────────────────────────────────────────────────────

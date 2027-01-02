@@ -34,6 +34,7 @@ from tests.integration_tests.utils import (
     generate_data,
     get_weights,
     image_feature,
+    number_feature,
     run_api_experiment,
     sequence_feature,
     text_feature,
@@ -635,6 +636,31 @@ def test_api_callbacks_fixed_train_steps_partial_epochs(tmpdir, csv_filename):
 
     # With 20 examples, batch_size=8, steps_per_epoch=2. 3 train steps => 1 full epoch.
     assert mock_callback.on_epoch_end.call_count == 1
+
+
+def test_api_callbacks_last_batch_with_one_example(tmpdir):
+    """The last batch is dropped if it has one example, which must not add steps to the training."""
+    epochs = 3
+    mock_callback = mock.Mock(wraps=Callback())
+
+    input_features = [number_feature()]
+    output_features = [category_feature(decoder={"vocab_size": 5}, reduce_input="sum")]
+    config = {
+        "input_features": input_features,
+        "output_features": output_features,
+        TRAINER: {"epochs": epochs, "batch_size": 8},
+    }
+    model = LudwigModel(config, callbacks=[mock_callback])
+    model.train(
+        training_set=generate_data(input_features, output_features, os.path.join(tmpdir, "train.csv"), num_examples=17),
+        validation_set=generate_data(input_features, output_features, os.path.join(tmpdir, "val.csv"), num_examples=8),
+        output_directory=tmpdir,
+    )
+
+    assert mock_callback.on_batch_end.call_count == 2 * epochs
+    assert mock_callback.on_epoch_start.call_count == epochs
+    assert mock_callback.on_epoch_end.call_count == epochs
+    assert mock_callback.on_eval_end.call_count == epochs
 
 
 def test_api_callbacks_batch_size_1(tmpdir, csv_filename):

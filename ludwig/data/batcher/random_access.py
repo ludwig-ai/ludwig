@@ -276,4 +276,8 @@ class RandomAccessBatcher(Batcher):
             self._start_async_epoch()
 
     def _compute_steps_per_epoch(self) -> int:
-        return int(math.ceil(self.total_size / self.batch_size))
+        steps = int(math.ceil(self.total_size / self.batch_size))
+        if self.ignore_last and steps > 1 and self.total_size % self.batch_size == 1:
+            # The last batch only has 1 sample and will be dropped.
+            steps -= 1
+        return steps
