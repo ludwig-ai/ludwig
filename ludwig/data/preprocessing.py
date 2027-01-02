@@ -1186,16 +1186,12 @@ def precompute_fill_value(
         fill_to_bool_value = {FILL_WITH_FALSE: False, FILL_WITH_TRUE: True}
         bool_needed = fill_to_bool_value[missing_value_strategy]
 
-        # Determine the False label.
-        # Distinct values are sorted in reverse to mirror the selection of the default fallback_true_label (in
-        # binary_feature.get_feature_meta) for binary columns with unconventional boolean values, "human"/"bot".
+        # Without a fallback_true_label, binary_feature.get_feature_meta reads the first of the sorted values, like
+        # "bot" of "human"/"bot", as True. The fill value has to be read the same way.
+        fallback_true_label = preprocessing_parameters["fallback_true_label"] or (
+            sorted(distinct_values)[0] if distinct_values else None
+        )
         for v in sorted(distinct_values, reverse=True):
-            fallback_true_label = (
-                preprocessing_parameters["fallback_true_label"]
-                # By default, preprocessing_parameters.fallback_true_label is None.
-                if preprocessing_parameters["fallback_true_label"]
-                else "true"
-            )
             if strings_utils.str2bool(v, fallback_true_label) is bool_needed:
                 return v
         raise ValueError(
