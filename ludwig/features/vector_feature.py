@@ -80,6 +80,10 @@ class _VectorPredict(PredictModule):
         return {self.predictions_key: logits, self.logits_key: logits}
 
 
+def _is_empty_vector(value) -> bool:
+    return hasattr(value, "__len__") and len(value.split() if isinstance(value, str) else value) == 0
+
+
 class VectorFeatureMixin:
     @staticmethod
     def type():
@@ -87,7 +91,8 @@ class VectorFeatureMixin:
 
     @staticmethod
     def cast_column(column, backend):
-        return column
+        # An empty vector is a missing value, so that the missing value strategy applies to it
+        return backend.df_engine.map_objects(column, lambda x: None if _is_empty_vector(x) else x)
 
     @staticmethod
     def get_feature_meta(
@@ -111,7 +116,8 @@ class VectorFeatureMixin:
     ):
         """Expects all the vectors to be of the same size.
 
-        The vectors need to be whitespace delimited strings, or lists of numbers. Missing values are not handled.
+        The vectors need to be whitespace delimited strings, or lists of numbers. An empty vector, which is what the
+        default fill value gives for a missing one, becomes a vector of zeros.
         """
         if len(input_df[feature_config[COLUMN]]) == 0:
             raise ValueError("There are no vectors in the dataset provided")
@@ -125,13 +131,15 @@ class VectorFeatureMixin:
         except ValueError:
             logger.error(
                 "Unable to read the vector data. Make sure that all the vectors"
-                " are of the same size and do not have missing/null values."
+                " are of the same size and only contain numbers."
             )
             raise
 
         # Determine vector size
         _col = proc_df[feature_config[PROC_COLUMN]]
         vector_size = backend.df_engine.compute(backend.df_engine.map_objects(_col, len, meta=(_col.name, int)).max())
+        # If all the vectors to predict on are missing, only the training metadata knows their size
+        vector_size = int(vector_size) or metadata[feature_config[NAME]].get("vector_size", 0)
         vector_size_param = preprocessing_parameters.get("vector_size")
         if vector_size_param is not None:
             # TODO(travis): do we even need a user param for vector size if we're going to auto-infer it in all
@@ -146,6 +154,9 @@ class VectorFeatureMixin:
             logger.debug(f"Detected vector size: {vector_size}")
 
         metadata[feature_config[NAME]]["vector_size"] = vector_size
+        proc_df[feature_config[PROC_COLUMN]] = backend.df_engine.map_objects(
+            _col, lambda x: x if len(x) else np.zeros(vector_size, dtype=np.float32)
+        )
         return proc_df
 
 
