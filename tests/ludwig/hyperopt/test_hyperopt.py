@@ -5,6 +5,7 @@ from ludwig.hyperopt.utils import (
     get_num_duplicate_trials,
     log_warning_if_all_grid_type_parameters,
     substitute_parameters,
+    update_hyperopt_params_with_defaults,
 )
 from ludwig.schema.model_config import ModelConfig
 
@@ -191,3 +192,21 @@ def test_default_num_samples(parameters, expected_num_samples):
     processed_config = ModelConfig.from_dict(config).to_dict()
 
     assert processed_config["hyperopt"]["executor"]["num_samples"] == expected_num_samples
+
+
+@pytest.mark.parametrize(
+    "metric, goal, expected",
+    [("loss", None, "minimize"), ("accuracy", None, "maximize"), ("accuracy", "minimize", "minimize")],
+)
+def test_hyperopt_goal_defaults_to_metric_objective(metric, goal, expected):
+    config = _get_config()
+    hyperopt = config["hyperopt"]
+    hyperopt["metric"] = metric
+    if goal is None:
+        del hyperopt["goal"]
+    else:
+        hyperopt["goal"] = goal
+
+    assert ModelConfig.from_dict(config).hyperopt.goal == expected
+    update_hyperopt_params_with_defaults(hyperopt)
+    assert hyperopt["goal"] == expected

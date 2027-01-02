@@ -19,7 +19,6 @@ from ludwig.constants import (
     LOSS,
     MAX_CONCURRENT_TRIALS,
     METRIC,
-    MINIMIZE,
     NAME,
     NUM_SAMPLES,
     OUTPUT_FEATURES,
@@ -220,12 +219,14 @@ def log_warning_if_all_grid_type_parameters(hyperopt_config: HyperoptConfigDict)
 def update_hyperopt_params_with_defaults(hyperopt_params: HyperoptConfigDict) -> None:
     """Updates user's Ludwig config with default hyperopt parameters."""
     from ludwig.hyperopt.execution import executor_registry
+    from ludwig.modules.metric_registry import get_metric_objective
 
     set_default_value(hyperopt_params, EXECUTOR, {})
     set_default_value(hyperopt_params, SPLIT, VALIDATION)
     set_default_value(hyperopt_params, "output_feature", COMBINED)
     set_default_value(hyperopt_params, METRIC, LOSS)
-    set_default_value(hyperopt_params, GOAL, MINIMIZE)
+    if GOAL not in hyperopt_params:
+        hyperopt_params[GOAL] = get_metric_objective(hyperopt_params[METRIC])
 
     set_default_values(
         hyperopt_params[EXECUTOR],

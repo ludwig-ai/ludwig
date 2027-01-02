@@ -95,6 +95,11 @@ def get_metric_objective(metric_name: str) -> Literal[MINIMIZE, MAXIMIZE]:
     return metric_objective_registry[metric_name]
 
 
+def is_minimized(metric_name: str) -> bool:
+    """Whether a lower value is better for this registered metric."""
+    return get_metric_objective(metric_name) == MINIMIZE
+
+
 @DeveloperAPI
 def get_metric_tensor_input(metric_name: str) -> Literal[PREDICTIONS, PROBABILITIES, LOGITS, RESPONSE]:
     return metric_tensor_input_registry[metric_name]
