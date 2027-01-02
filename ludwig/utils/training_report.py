@@ -37,7 +37,7 @@ def generate_training_report(
         dataset_statistics: Dataset split sizes.
         random_seed: Random seed used for training.
         training_time_seconds: Total training time.
-        epochs_trained: Number of completed epochs at the last evaluation.
+        epochs_trained: Number of epochs completed at the end of training.
 
     Returns:
         Dict with full training provenance.

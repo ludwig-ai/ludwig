@@ -193,6 +193,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
         self.should_shuffle = config.should_shuffle
         self._validation_field = config.validation_field
         self._validation_metric = config.validation_metric
+        self._completed_epochs = None
         self.early_stop = config.early_stop
         self.layers_to_freeze_regex = config.layers_to_freeze_regex
         self.steps_per_checkpoint = config.steps_per_checkpoint
@@ -1237,6 +1238,8 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             if not self.skip_save_progress:
                 checkpoint_manager.close()
 
+        self._completed_epochs = progress_tracker.epoch
+
         # Load the best weights from saved checkpoint, optionally applying model soup
         soup_state_dict = self._get_model_soup(checkpoint_manager, validation_set)
         state_dict = None
@@ -1710,6 +1713,10 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
     @property
     def validation_metric(self):
         return self._validation_metric
+
+    @property
+    def completed_epochs(self) -> int | None:
+        return self._completed_epochs
 
     def evaluation(self, dataset, dataset_name, metrics_log, batch_size, progress_tracker):
         predictor = Predictor(

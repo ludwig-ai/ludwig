@@ -66,11 +66,11 @@ def test_train_checkpoint_round_trip(tmp_path):
     state_dict = {"weight": torch.arange(6, dtype=torch.float32).reshape(2, 3)}
     other_results = [_sample_trainer_metrics(), {}, {}]
 
-    _write_train_checkpoint(str(tmp_path), state_dict, other_results, "combined", "loss")
-    loaded_state_dict, loaded_other_results, val_field, val_metric = _read_train_checkpoint(str(tmp_path))
+    _write_train_checkpoint(str(tmp_path), state_dict, other_results, "combined", "loss", 2)
+    loaded_state_dict, loaded_other_results, val_field, val_metric, epochs = _read_train_checkpoint(str(tmp_path))
 
     assert torch.equal(loaded_state_dict["weight"], state_dict["weight"])
-    assert (val_field, val_metric) == ("combined", "loss")
+    assert (val_field, val_metric, epochs) == ("combined", "loss", 2)
     assert loaded_other_results[0]["label"]["accuracy"] == [TrainerMetric(epoch=1, step=10, value=0.75)]
     assert loaded_other_results[0]["combined"]["loss"] == [TrainerMetric(epoch=1, step=10, value=0.5)]
     assert isinstance(loaded_other_results[0]["combined"]["loss"][0], TrainerMetric)
@@ -82,7 +82,7 @@ def test_train_checkpoint_ignores_planted_pickle(tmp_path):
     marker_path = tmp_path / "pwned"
     checkpoint_dir = tmp_path / "checkpoint"
     checkpoint_dir.mkdir()
-    _write_train_checkpoint(str(checkpoint_dir), {"weight": torch.zeros(1)}, [{}, {}, {}], "combined", "loss")
+    _write_train_checkpoint(str(checkpoint_dir), {"weight": torch.zeros(1)}, [{}, {}, {}], "combined", "loss", 2)
     _plant_pickle_gadgets(checkpoint_dir, marker_path)
 
     _read_train_checkpoint(str(checkpoint_dir))
