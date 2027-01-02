@@ -493,7 +493,7 @@ def get_training_report(
     training_report.append(["Validation feature", validation_field])
     training_report.append(["Validation metric", validation_metric])
     training_report.append(["Best model step", step_best_validation_metric])
-    training_report.append(["Best model epoch", epoch_best_validation_metric + 1])
+    training_report.append(["Best model epoch", epoch_best_validation_metric])
     training_report.append(
         [
             f"Best model's validation {validation_metric}",
