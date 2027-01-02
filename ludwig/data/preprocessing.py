@@ -795,10 +795,22 @@ def build_dataset(
         # The split depends on the order of the rows, and joining columns with different rows can change it. To get the
         # splits of training, the rows have to be dropped here, as training does, and not earlier.
         presence_cols = {
-            f"{column}_presence": dataset_df[column].dropna().shift(-horizon).dropna()
+            f"{column}_presence": dataset_df[column].dropna().shift(-horizon)
             for column, horizon in (required_columns or {}).items()
             if column in dataset_df.columns
         }
+
+        # The targets of a forecast have to come from the split of the row. The splits of training are only needed if the
+        # dataset is split again, and only a fixed split is known before the rows are dropped.
+        horizons = _get_columns_of_dropped_rows(features, metadata) if required_columns is None else required_columns
+        horizons = {column: horizon for column, horizon in horizons.items() if horizon > 0 and column in dataset_df}
+        is_split = split_col is not None and (mode == "training" or required_columns is not None)
+        if is_split:
+            for column, horizon in horizons.items():
+                observations = dataset_cols[column] if column in dataset_cols else dataset_df[column]
+                presence_cols[f"{column}_split_presence"] = _get_rows_with_targets_in_split(
+                    split_col, observations, horizon
+                )
         columns_without_missing_values += list(presence_cols)
 
         # Implements an outer join of proc_cols
@@ -815,6 +827,11 @@ def build_dataset(
             logger.warning(
                 f"Dropped a total of {len_dataset_before_drop_rows - len_dataset_after_drop_rows} rows out of "
                 f"{len_dataset_before_drop_rows} due to missing values"
+            )
+
+        if horizons:
+            _warn_about_splits_without_targets(
+                dataset, split_col if is_split else None, max(horizons.values()), backend
             )
 
         # NaNs introduced by outer join change dtype of dataset cols (upcast to float64), so we need to cast them back.
@@ -847,6 +864,37 @@ def build_dataset(
     dataset = embed_fixed_features(dataset, feature_configs, metadata, backend)
 
     return dataset, metadata
+
+
+def _get_rows_with_targets_in_split(split_col: Series, observations: Series, horizon: int) -> Series:
+    """Returns a column that is only set in rows whose next `horizon` observations are all in the split of the row.
+
+    Example:
+        >>> _get_rows_with_targets_in_split(pd.Series([0, 0, 0, 1, 1]), pd.Series([1, 2, 3, 4, 5]), 1).notna().tolist()
+        [True, True, False, True, False]
+    """
+    split_col = split_col.where(observations.notnull()).dropna().astype(int)
+    # Consecutive observations of the same split have the same number.
+    blocks = (split_col != split_col.shift()).cumsum()
+    return blocks.where(blocks.shift(-horizon) == blocks)
+
+
+def _warn_about_splits_without_targets(
+    dataset: DataFrame, split_col: Series | None, horizon: int, backend: Backend
+) -> None:
+    """Warns if a split, or a dataset that is not split, has no rows left."""
+    if split_col is None:
+        empty = ["dataset"] if len(dataset) == 0 else []
+    else:
+        splits = set(backend.df_engine.compute(split_col.dropna().astype(int).unique()))
+        left = set(backend.df_engine.compute(dataset[split_col.name].astype(int).unique()))
+        names = {0: "training set", 1: "validation set", 2: "test set"}
+        empty = [names.get(split, f"split {split}") for split in sorted(splits - left)]
+    for name in empty:
+        logger.warning(
+            f"The {name} is empty. With a horizon of {horizon}, a row is only used if its next {horizon} values are in "
+            f"the same dataset or split, so more than {horizon} rows are needed."
+        )
 
 
 def embed_fixed_features(
@@ -1949,6 +1997,9 @@ def preprocess_for_prediction(
         dataset = validation_set
     elif split == TEST:
         dataset = test_set
+
+    if dataset is None:
+        raise ValueError(f"The {split} split of the dataset is empty after preprocessing.")
 
     # Build a config dict with only the output features included in this prediction
     prediction_config_dict = {

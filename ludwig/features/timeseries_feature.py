@@ -280,8 +280,9 @@ class TimeseriesFeatureMixin(FeaturePreprocessingMixin):
                 column, window_size, horizon, padding_value, backend, marks_padding=marks_padding
             )
             if metadata.get("drops_incomplete_horizons", False):
-                # The last rows do not have all future observations. Missing observations are strings here, not NaN.
-                embedding = embedding[~column.shift(-horizon).isna()]
+                # The last rows do not have all future observations, and rows without a value are dropped later. Missing
+                # observations are strings here, not NaN.
+                embedding = embedding.where(~column.shift(-horizon).isna())
             return embedding
 
         timeseries_data = TimeseriesFeatureMixin.build_matrix(

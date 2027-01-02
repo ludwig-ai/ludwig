@@ -234,4 +234,4 @@ def test_rows_without_all_targets_are_dropped(missing_value_strategy, num_rows):
 
     # A missing observation within the data still has the padding value.
     expected = [[2.0, 0.0], [0.0, 4.0], [4.0, 0.0], [0.0, 0.0]][:num_rows]
-    np.testing.assert_array_equal(np.stack(proc_df["y_proc"].tolist()), expected)
+    np.testing.assert_array_equal(np.stack(proc_df["y_proc"].dropna().tolist()), expected)

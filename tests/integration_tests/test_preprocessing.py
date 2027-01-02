@@ -1323,3 +1323,63 @@ def test_forecast_targets_past_the_end_of_the_data_are_dropped():
     assert (
         sum(preprocess(split=split, include_outputs=False).size for split in (TRAINING, VALIDATION, TEST)) == num_rows
     )
+
+
+@pytest.mark.parametrize("separate_sets, split_dtype", [(True, "int64"), (False, "int64"), (False, "Int64")])
+def test_forecast_targets_in_another_split_are_dropped(separate_sets, split_dtype, caplog):
+    """The training, validation and test sets are concatenated, so the next rows can be from another set."""
+    horizon = 2
+    values = {"training": (1, 10), "validation": (50, 54), "test": (100, 101)}
+    frames = [pd.DataFrame({"x": np.arange(first, last + 1, dtype=float)}) for first, last in values.values()]
+    df = pd.concat([frame.assign(split=split) for split, frame in enumerate(frames)])
+    # The index has duplicates, as after concatenating data frames without ignore_index.
+    df = df.astype({"split": split_dtype})
+    config = {
+        "input_features": [{"name": "x", "type": "timeseries", "preprocessing": {"window_size": 3}}],
+        "output_features": [
+            {"name": "y", "column": "x", "type": "timeseries", "preprocessing": {"horizon": horizon}},
+        ],
+        "preprocessing": {"split": {"type": "fixed"}},
+        "trainer": {"epochs": 1},
+    }
+    model = LudwigModel(config, backend="local")
+    data = dict(zip(("training_set", "validation_set", "test_set"), frames)) if separate_sets else {"dataset": df}
+    with caplog.at_level(logging.WARNING, logger="ludwig"):
+        preprocessed = model.preprocess(**data, skip_save_processed_input=True)
+    metadata = preprocessed.training_set_metadata
+    x, y = (model.config_obj.input_features[0].proc_column, model.config_obj.output_features[0].proc_column)
+
+    def check(dataset, first, last):
+        last_observation = np.arange(first, last - horizon + 1)
+        np.testing.assert_array_equal(dataset.dataset[x][:, -1], last_observation)
+        np.testing.assert_array_equal(
+            dataset.dataset[y], np.stack([last_observation + 1, last_observation + 2], axis=1)
+        )
+
+    check(preprocessed.training_set, *values["training"])
+    check(preprocessed.validation_set, *values["validation"])
+    # No row of the test set has two future values, which needs a warning.
+    assert preprocessed.test_set is None
+    assert (
+        "The test set is empty. With a horizon of 2, a row is only used if its next 2 values are in the same"
+        in caplog.text
+    )
+    assert "The training set is empty" not in caplog.text and "The validation set is empty" not in caplog.text
+
+    def preprocess(dataset, **kwargs):
+        return preprocess_for_prediction(model.config_obj, dataset, metadata, backend=model.backend, **kwargs)[0]
+
+    # The splits of predictions have the same rows as in training, also without the targets.
+    for include_outputs in (True, False):
+        for split in (TRAINING, VALIDATION):
+            dataset = preprocess(df, split=split, include_outputs=include_outputs)
+            np.testing.assert_array_equal(dataset.dataset[x][:, -1], np.arange(values[split][0], values[split][1] - 1))
+    assert preprocess(df, include_outputs=False).size == len(df)
+    with pytest.raises(ValueError, match="The test split of the dataset is empty"):
+        preprocess(df, split=TEST)
+
+    # A dataset that is evaluated as a whole can also be too short.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ludwig"):
+        assert preprocess(df[:horizon]).size == 0
+    assert "The dataset is empty. With a horizon of 2" in caplog.text
