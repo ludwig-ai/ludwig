@@ -212,6 +212,44 @@ MATH_PROBLEMS = [
 # Reward function
 # ---------------------------------------------------------------------------
 
+# A number as written in a completion: digits (with thousands separators only where they group by three), decimal
+# points and a fraction bar, so "-8", "3/8", "3 / 8", "8.5" and "1,008" each read as one number and never as 8. A minus
+# sign is part of the number unless it follows a number or a word, as in "15-7" or "x-8".
+_NUMBER = re.compile(
+    r"(?:(?<![\w.)\]}])[-\u2212])?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+|(?=\.\d))(?:\.\d+|[ \t]*/[ \t]*\d+)*"
+)
+_LATEX_FRACTION = re.compile(r"\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}")
+# Item numbers at the start of a line: "1. Add them.", "2) Then" and step labels such as "Step 2:" or "**Step 2.**".
+_LIST_ITEM = re.compile(r"^[ \t>#*_-]*(\d+)[.)](?:\*\*|__)?[ \t]+(?=\S)", re.MULTILINE)
+_STEP_LABEL = re.compile(r"^[ \t>#*_-]*step[ \t]+(\d+)(?=[ \t]*[.:)]|[ \t*_]*$)", re.IGNORECASE | re.MULTILINE)
+
+
+def _number_value(number: str) -> str | None:
+    """Write a number in one form: "1,250.00" -> "1250", "8.50" -> "8.5", "-.5" -> "-0.5", "3 / 8" -> "3/8"."""
+    sign = "-" if number[0] in "-\u2212" else ""
+    parts = []
+    for part in re.sub(r"[,\s]", "", number.lstrip("-\u2212")).split("/"):
+        whole, _, decimals = part.partition(".")
+        if "." in decimals:
+            return None  # "8.5.3" is a version or a date, not a number
+        decimals = decimals.rstrip("0")
+        parts.append((whole or "0") + ("." + decimals if decimals else ""))
+    return sign + "/".join(parts) if len(parts) <= 2 else None
+
+
+def _item_numbers(completion: str) -> set[int]:
+    """Return where the item numbers of the completion end: step labels, and list items numbered in sequence.
+
+    A lone "8. That's my answer." is not a list, so it stays an answer. An item counts as part of a list only when the
+    item before or after it has the previous or next number.
+    """
+    ends = {match.end(1) for match in _STEP_LABEL.finditer(completion)}
+    items = [(int(match[1]), match.end(1)) for match in _LIST_ITEM.finditer(completion)]
+    for i, (number, end) in enumerate(items):
+        if (i > 0 and items[i - 1][0] == number - 1) or (i + 1 < len(items) and items[i + 1][0] == number + 1):
+            ends.add(end)
+    return ends
+
 
 def reward_fn(prompt: str, completion: str, reference: str) -> float:
     """Score a generated completion: 1.0 if it contains the reference answer, 0.0 otherwise.
@@ -223,9 +261,18 @@ def reward_fn(prompt: str, completion: str, reference: str) -> float:
         >>> reward_fn("Tom has 15 apples. He gives 7 away. How many are left?", "He has 8 left.", "8")
         1.0
     """
-    # Accept the answer if it appears as a standalone number/fraction in the completion
-    pattern = r"(?<![.\d])" + re.escape(reference.strip()) + r"(?![.\d])"
-    return 1.0 if re.search(pattern, completion) else 0.0
+    reference = reference.strip()
+    value = _number_value(reference) if _NUMBER.fullmatch(reference) else None
+    if value is None:
+        # Accept the answer if it appears as a standalone string in the completion
+        pattern = r"(?<![.\d])" + re.escape(reference) + r"(?![.\d])"
+        return 1.0 if re.search(pattern, completion) else 0.0
+    # Accept the answer if one of the numbers in the completion has the same value ("8.", "$8.00", "1,250" for "1250").
+    # Item numbers of a list or of step labels are not answers.
+    completion = _LATEX_FRACTION.sub(r"\1/\2", completion)
+    skipped = _item_numbers(completion)
+    answers = {_number_value(match[0]) for match in _NUMBER.finditer(completion) if match.end() not in skipped}
+    return 1.0 if value in answers else 0.0
 
 
 # ---------------------------------------------------------------------------
