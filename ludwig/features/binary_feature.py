@@ -179,14 +179,20 @@ class BinaryFeatureMixin(FeaturePreprocessingMixin):
             raise InputDataError(
                 column.name, BINARY, f"expects 2 distinct values, found {distinct_values.values.tolist()}"
             )
+        labels = distinct_values.tolist()
+        fill_value = preprocessing_parameters.get("computed_fill_value")
+        if fill_value is not None:
+            # Without missing values in the training data, there can still be some in the data to predict.
+            labels.append(fill_value)
+
         if preprocessing_parameters["fallback_true_label"]:
             fallback_true_label = preprocessing_parameters["fallback_true_label"]
         else:
-            fallback_true_label = sorted(distinct_values)[0]
+            fallback_true_label = strings_utils.infer_true_label(labels)
             preprocessing_parameters["fallback_true_label"] = fallback_true_label
 
         try:
-            str2bool = {v: strings_utils.str2bool(v) for v in distinct_values}
+            str2bool = {v: strings_utils.str2bool(v) for v in labels}
         except Exception as e:
             logger.warning(
                 f"Binary feature {column.name} has at least 1 unconventional boolean value: {e}. "
@@ -194,7 +200,7 @@ class BinaryFeatureMixin(FeaturePreprocessingMixin):
                 f"If this is incorrect, please use the category feature type or "
                 f"manually specify the true value with `preprocessing.fallback_true_label`."
             )
-            str2bool = {v: strings_utils.str2bool(v, fallback_true_label) for v in distinct_values}
+            str2bool = {v: strings_utils.str2bool(v, fallback_true_label) for v in labels}
 
         bool2str = [k for k, v in sorted(str2bool.items(), key=lambda item: item[1])]
         return {"str2bool": str2bool, "bool2str": bool2str, "fallback_true_label": fallback_true_label}

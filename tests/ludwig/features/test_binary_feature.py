@@ -134,3 +134,62 @@ def test_scripted_preprocessing_of_binary_feature_reads_minus_one_as_false():
     preprocessing = torch.jit.script(BinaryInputFeature.create_preproc_module({}))
 
     assert preprocessing(torch.tensor([-1, 0, 1])).tolist() == [0.0, 0.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    "values,strategy,expected",
+    [
+        (["yes", None], "fill_with_false", [True, False]),
+        (["X", None], "fill_with_false", [True, False]),
+        ([1.0, None], "fill_with_false", [True, False]),
+        ([True, None], "fill_with_false", [True, False]),
+        (["no", None], "fill_with_false", [False, False]),
+        (["no", None], "fill_with_true", [False, True]),
+        (["X", None], "fill_with_true", [False, True]),
+        (["yes", "yes"], "fill_with_false", [True, True]),
+        (["X", "X"], "fill_with_false", [True, True]),
+        (["human", "bot", None], "fill_with_false", [False, True, False]),
+        (["human", "bot", None], "fill_with_true", [False, True, True]),
+        (["x", "no", None], "fill_with_false", [True, False, False]),
+        (["maybe", "yes", None], "fill_with_false", [False, True, False]),
+        ([0.0, 5.0, None], "fill_with_false", [False, True, False]),
+        ([-1.0, 0.0, None], "fill_with_false", [True, False, False]),
+    ],
+)
+def test_missing_values_of_binary_feature(values, strategy, expected):
+    import pandas as pd
+
+    from ludwig.api import LudwigModel
+
+    df = pd.DataFrame({"flag": values * 10, "y": range(len(values) * 10), "split": 0})
+    config = {
+        "input_features": [{"name": "flag", "type": "binary", "preprocessing": {"missing_value_strategy": strategy}}],
+        "output_features": [{"name": "y", "type": "number"}],
+        "preprocessing": {"split": {"type": "fixed"}},
+    }
+
+    training_set = LudwigModel(config).preprocess(df).training_set.to_df()
+
+    assert training_set.filter(like="flag_").iloc[: len(values), 0].tolist() == expected
+
+
+@pytest.mark.parametrize(
+    "label,fill_value,expected",
+    [
+        ("yes", "False", {"yes": True, "False": False}),
+        ("X", "False", {"X": True, "False": False}),
+        ("X", "True", {"X": False, "True": True}),
+        ("X", None, {"X": True}),
+    ],
+)
+def test_binary_feature_without_missing_values_can_read_them_later(label, fill_value, expected):
+    import pandas as pd
+
+    from ludwig.backend import LOCAL_BACKEND
+
+    column = pd.Series([label, label], dtype=object)
+    parameters = {"fallback_true_label": None, "computed_fill_value": fill_value}
+
+    metadata = BinaryFeatureMixin.get_feature_meta({}, column, parameters, LOCAL_BACKEND, is_input_feature=True)
+
+    assert metadata["str2bool"] == expected
