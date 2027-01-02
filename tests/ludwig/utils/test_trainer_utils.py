@@ -334,6 +334,13 @@ def test_get_final_steps_per_checkpoint():
     )
 
 
+def test_get_final_steps_per_checkpoint_with_more_checkpoints_than_steps():
+    """An epoch shorter than `checkpoints_per_epoch` is evaluated after every step, not only at its end."""
+    assert trainer_utils.get_final_steps_per_checkpoint(steps_per_epoch=3, checkpoints_per_epoch=3) == 1
+    assert trainer_utils.get_final_steps_per_checkpoint(steps_per_epoch=3, checkpoints_per_epoch=4) == 1
+    assert trainer_utils.get_final_steps_per_checkpoint(steps_per_epoch=1, checkpoints_per_epoch=2) == 1
+
+
 @pytest.mark.parametrize(
     "effective_batch_size,batch_size,gradient_accumulation_steps,num_workers,expected_batch_size,expected_grad_accum",
     [

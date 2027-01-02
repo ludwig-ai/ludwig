@@ -443,7 +443,8 @@ def get_final_steps_per_checkpoint(
 
     # Set steps_per_checkpoint based on the checkpoints_per_epoch, if checkpoints_per_epoch was specified.
     if checkpoints_per_epoch != 0:
-        steps_per_checkpoint = int(steps_per_epoch / checkpoints_per_epoch)
+        # With more checkpoints than steps in an epoch this rounds down to 0, which means "not specified" below.
+        steps_per_checkpoint = max(int(steps_per_epoch / checkpoints_per_epoch), 1)
 
     # Cap steps_per_checkpoint at steps_per_epoch.
     if steps_per_checkpoint > steps_per_epoch:
