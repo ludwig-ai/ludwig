@@ -193,3 +193,52 @@ def test_binary_feature_without_missing_values_can_read_them_later(label, fill_v
     metadata = BinaryFeatureMixin.get_feature_meta({}, column, parameters, LOCAL_BACKEND, is_input_feature=True)
 
     assert metadata["str2bool"] == expected
+
+
+@pytest.mark.parametrize(
+    "labels,fallback_true_label,expected",
+    [
+        (["yes"], None, ["False", "yes"]),
+        (["no"], None, ["no", "True"]),
+        (["X"], None, ["False", "X"]),
+        (["human"], "bot", ["human", "bot"]),
+        (["bot"], "bot", ["False", "bot"]),
+        (["yes", "true"], None, ["False", "yes"]),
+        (["yes", "no"], None, ["no", "yes"]),
+        (["bot", "human"], None, ["human", "bot"]),
+        (["bot", "human"], "human", ["bot", "human"]),
+    ],
+)
+def test_binary_feature_has_a_label_for_both_values(labels, fallback_true_label, expected):
+    import pandas as pd
+
+    from ludwig.backend import LOCAL_BACKEND
+
+    column = pd.Series(labels * 2, dtype=object)
+
+    metadata = BinaryFeatureMixin.get_feature_meta(
+        {}, column, {"fallback_true_label": fallback_true_label}, LOCAL_BACKEND, is_input_feature=False
+    )
+
+    assert metadata["bool2str"] == expected
+
+
+def test_predict_with_one_label_in_training_data(tmp_path):
+    import pandas as pd
+
+    from ludwig.api import LudwigModel
+
+    df = pd.DataFrame({"x": range(40), "y": "yes"})
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "binary"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    model = LudwigModel(config)
+    model.train(df, output_directory=str(tmp_path), skip_save_processed_input=True)
+
+    predictions, _ = model.predict(df[["x"]], skip_save_predictions=True)
+
+    expected = ["yes" if p >= 0.5 else "False" for p in predictions["y_probabilities_yes"]]
+    assert predictions["y_predictions"].tolist() == expected
+    assert "y_probabilities_False" in predictions.columns

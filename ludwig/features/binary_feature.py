@@ -202,7 +202,13 @@ class BinaryFeatureMixin(FeaturePreprocessingMixin):
             )
             str2bool = {v: strings_utils.str2bool(v, fallback_true_label) for v in labels}
 
-        bool2str = [k for k, v in sorted(str2bool.items(), key=lambda item: item[1])]
+        # Predictions need a label for both values, even if the training data only has labels for one of them.
+        known_labels = dict(str2bool)
+        if fallback_true_label is not None:
+            known_labels.setdefault(
+                fallback_true_label, strings_utils.str2bool(fallback_true_label, fallback_true_label)
+            )
+        bool2str = [next((k for k, v in known_labels.items() if v == value), str(value)) for value in (False, True)]
         return {"str2bool": str2bool, "bool2str": bool2str, "fallback_true_label": fallback_true_label}
 
     @staticmethod
