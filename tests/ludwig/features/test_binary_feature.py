@@ -224,6 +224,7 @@ def test_binary_feature_has_a_label_for_both_values(labels, fallback_true_label,
 
 
 def test_predict_with_one_label_in_training_data(tmp_path):
+    import numpy as np
     import pandas as pd
 
     from ludwig.api import LudwigModel
@@ -241,4 +242,28 @@ def test_predict_with_one_label_in_training_data(tmp_path):
 
     expected = ["yes" if p >= 0.5 else "False" for p in predictions["y_probabilities_yes"]]
     assert predictions["y_predictions"].tolist() == expected
-    assert "y_probabilities_False" in predictions.columns
+    np.testing.assert_allclose(predictions["y_probabilities_False"], 1 - predictions["y_probabilities_yes"])
+
+
+@pytest.mark.parametrize("label,value", [("yes", True), ("no", False)])
+def test_predict_with_saved_single_label_metadata(label, value):
+    import pandas as pd
+
+    from ludwig.distributed import init_dist_strategy
+
+    init_dist_strategy("local")
+    config, _ = load_config_with_kwargs(
+        BinaryOutputFeatureConfig, {"name": "y", "type": "binary", "input_size": 1, "decoder": {"type": "regressor"}}
+    )
+    feature = BinaryOutputFeature(config, {})
+    metadata = {"str2bool": {label: value}, "bool2str": [label]}
+    result = pd.DataFrame({"y_predictions": [False, True], "y_probabilities": [0.25, 0.75]})
+    predictions = feature.postprocess_predictions(result, metadata)
+    expected = ["False", "yes"] if value else ["no", "True"]
+    assert predictions["y_predictions"].tolist() == expected
+    assert predictions[f"y_probabilities_{label}"].tolist() == ([0.25, 0.75] if value else [0.75, 0.25])
+    assert metadata["bool2str"] == [label]
+
+    module = torch.jit.script(feature.create_postproc_module(metadata))
+    tensors = {"y::predictions": torch.tensor([False, True]), "y::probabilities": torch.tensor([0.25, 0.75])}
+    assert module(tensors, "y")["predictions"] == expected

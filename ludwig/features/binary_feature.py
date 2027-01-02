@@ -61,6 +61,25 @@ from ludwig.utils.types import DataFrame, PreprocessingInput
 logger = logging.getLogger(__name__)
 
 
+def _binary_labels(str2bool: dict[str, bool], fallback_true_label: str | None) -> list[str]:
+    """Prefer the first observed label for each class, then the configured label, then a boolean string."""
+    labels = {}
+    for label, value in str2bool.items():
+        labels.setdefault(value, label)
+    if fallback_true_label is not None:
+        value = strings_utils.str2bool(fallback_true_label, fallback_true_label)
+        labels.setdefault(value, fallback_true_label)
+    return [labels.get(False, "False"), labels.get(True, "True")]
+
+
+def _prediction_labels(metadata: FeatureMetadataDict) -> list[str] | None:
+    # Older models may have saved only one label. Its position alone cannot tell us which class it represents.
+    labels = metadata.get("bool2str")
+    if labels is not None and len(labels) < 2 and metadata.get("str2bool"):
+        return _binary_labels(metadata["str2bool"], metadata.get("fallback_true_label"))
+    return labels
+
+
 class _BinaryPreprocessing(BasePreprocessingModule):
     def __init__(self, metadata: TrainingSetMetadataDict):
         super().__init__()
@@ -89,8 +108,7 @@ class _BinaryPreprocessing(BasePreprocessingModule):
 class _BinaryPostprocessing(BasePostprocessingModule):
     def __init__(self, metadata: TrainingSetMetadataDict):
         super().__init__()
-        bool2str = metadata.get("bool2str")
-        self.bool2str = dict(enumerate(bool2str)) if bool2str is not None else None
+        self.bool2str = _prediction_labels(metadata)
         self.predictions_key = PREDICTIONS
         self.probabilities_key = PROBABILITIES
 
@@ -99,8 +117,7 @@ class _BinaryPostprocessing(BasePostprocessingModule):
         probabilities = output_feature_utils.get_output_feature_tensor(preds, feature_name, self.probabilities_key)
 
         if self.bool2str is not None:
-            predictions = predictions.to(dtype=torch.int32)
-            predictions = [self.bool2str.get(pred, self.bool2str[0]) for pred in predictions]
+            predictions = [self.bool2str[int(pred)] for pred in predictions]
 
         probabilities = torch.stack([1 - probabilities, probabilities], dim=-1)
 
@@ -202,13 +219,7 @@ class BinaryFeatureMixin(FeaturePreprocessingMixin):
             )
             str2bool = {v: strings_utils.str2bool(v, fallback_true_label) for v in labels}
 
-        # Predictions need a label for both values, even if the training data only has labels for one of them.
-        known_labels = dict(str2bool)
-        if fallback_true_label is not None:
-            known_labels.setdefault(
-                fallback_true_label, strings_utils.str2bool(fallback_true_label, fallback_true_label)
-            )
-        bool2str = [next((k for k, v in known_labels.items() if v == value), str(value)) for value in (False, True)]
+        bool2str = _binary_labels(str2bool, fallback_true_label)
         return {"str2bool": str2bool, "bool2str": bool2str, "fallback_true_label": fallback_true_label}
 
     @staticmethod
@@ -409,16 +420,11 @@ class BinaryOutputFeature(BinaryFeatureMixin, OutputFeature):
         result,
         metadata,
     ):
-        class_names = ["False", "True"]
-        if "bool2str" in metadata:
-            class_names = metadata["bool2str"]
-
+        labels = _prediction_labels(metadata)
+        class_names = labels or ["False", "True"]
         predictions_col = f"{self.feature_name}_{PREDICTIONS}"
-        if predictions_col in result:
-            if "bool2str" in metadata:
-                result[predictions_col] = result[predictions_col].map(
-                    lambda pred: metadata["bool2str"][pred],
-                )
+        if labels and predictions_col in result:
+            result[predictions_col] = result[predictions_col].map(lambda pred: labels[pred])
 
         probabilities_col = f"{self.feature_name}_{PROBABILITIES}"
         if probabilities_col in result:
