@@ -101,8 +101,16 @@ def test_training_report_failure_does_not_abort_training(tmpdir, caplog):
     assert any("Failed to generate training report" in m for m in caplog.messages)
 
 
-@pytest.mark.parametrize("checkpoints_per_epoch,best_step,best_epoch", [(1, 4, 1), (2, 2, 0)])
-def test_training_report_has_the_epoch_of_the_best_model(tmpdir, checkpoints_per_epoch, best_step, best_epoch):
+@pytest.mark.parametrize(
+    "evaluation_interval,best_step,best_epoch",
+    [
+        ({"checkpoints_per_epoch": 1}, 4, 1),
+        ({"checkpoints_per_epoch": 2}, 2, 0),
+        # The last evaluation is at step 6 of 8, before the second epoch is complete.
+        ({"steps_per_checkpoint": 3}, 3, 0),
+    ],
+)
+def test_training_report_has_the_epoch_of_the_best_model(tmpdir, evaluation_interval, best_step, best_epoch):
     """The report counts the completed epochs, like the logs and training_progress.json."""
     config = {
         "input_features": [{"name": "x", "type": "number"}],
@@ -112,7 +120,7 @@ def test_training_report_has_the_epoch_of_the_best_model(tmpdir, checkpoints_per
             "epochs": 2,
             "batch_size": 8,
             "learning_rate": 0.0,
-            "checkpoints_per_epoch": checkpoints_per_epoch,
+            **evaluation_interval,
         },
     }
     df = pd.DataFrame({"x": range(32), "y": [0, 1] * 16})
@@ -129,6 +137,11 @@ def test_training_report_has_the_epoch_of_the_best_model(tmpdir, checkpoints_per
         progress = json.load(f)
     assert progress["best_eval_metric_steps"] == best_step
     assert progress["best_eval_metric_epoch"] == best_epoch
+
+    assert progress["epoch"] == 2
+
+    with open(os.path.join(output_directory, "training_report.json"), encoding="utf-8") as f:
+        assert json.load(f)["epochs_trained"] == 2
 
 
 # ---------------------------------------------------------------------------

@@ -684,6 +684,7 @@ class LudwigModel:
                             train_stats=train_stats,
                             model_dir=model_dir,
                             random_seed=random_seed,
+                            epochs_trained=trainer.completed_epochs,
                         )
                     except Exception:
                         logger.warning("Failed to generate training report.", exc_info=True)

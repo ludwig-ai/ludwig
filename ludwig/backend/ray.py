@@ -230,7 +230,9 @@ def _read_json(path: str) -> Any:
         return json.load(f, object_hook=_from_json_compatible)
 
 
-def _write_train_checkpoint(checkpoint_dir: str, state_dict: dict, other_results: list, val_field, val_metric) -> None:
+def _write_train_checkpoint(
+    checkpoint_dir: str, state_dict: dict, other_results: list, val_field, val_metric, completed_epochs: int | None
+) -> None:
     """Write a training result checkpoint for the driver using SafeTensors and JSON only.
 
     Args:
@@ -239,41 +241,48 @@ def _write_train_checkpoint(checkpoint_dir: str, state_dict: dict, other_results
         other_results: Remaining trainer outputs (train/validation/test metric dicts).
         val_field: Trainer validation field.
         val_metric: Trainer validation metric.
+        completed_epochs: Number of epochs completed at the end of training.
 
     Example:
         >>> _write_train_checkpoint(tmpdir, model.state_dict(), [train_metrics, val_metrics, test_metrics],
-        ...                         "combined", "loss")
+        ...                         "combined", "loss", 2)
     """
     from safetensors.torch import save_file as st_save
 
     weights = {k: v.clone().contiguous() for k, v in state_dict.items()}
     st_save(weights, os.path.join(checkpoint_dir, _TRAIN_WEIGHTS_FILE))
     _write_json_atomically(
-        {"validation_field": val_field, "validation_metric": val_metric},
+        {"validation_field": val_field, "validation_metric": val_metric, "completed_epochs": completed_epochs},
         os.path.join(checkpoint_dir, _TRAIN_META_FILE),
     )
     _write_json_atomically(other_results, os.path.join(checkpoint_dir, _TRAIN_METRICS_FILE))
 
 
-def _read_train_checkpoint(checkpoint_dir: str) -> tuple[dict, list, Any, Any]:
+def _read_train_checkpoint(checkpoint_dir: str) -> tuple[dict, list, Any, Any, int | None]:
     """Read a checkpoint written by ``_write_train_checkpoint`` without unpickling anything.
 
     Returns:
-        ``(state_dict, other_results, validation_field, validation_metric)``.
+        ``(state_dict, other_results, validation_field, validation_metric, completed_epochs)``.
 
     Raises:
         FileNotFoundError: if any expected file is missing (e.g. a checkpoint written by an older, pickle-based
             Ludwig version, which is deliberately not supported).
 
     Example:
-        >>> state_dict, other_results, val_field, val_metric = _read_train_checkpoint(tmpdir)
+        >>> state_dict, other_results, val_field, val_metric, completed_epochs = _read_train_checkpoint(tmpdir)
     """
     from safetensors.torch import load_file as st_load
 
     state_dict = st_load(os.path.join(checkpoint_dir, _TRAIN_WEIGHTS_FILE), device="cpu")
     meta = _read_json(os.path.join(checkpoint_dir, _TRAIN_META_FILE))
     other_results = _read_json(os.path.join(checkpoint_dir, _TRAIN_METRICS_FILE))
-    return state_dict, other_results, meta["validation_field"], meta["validation_metric"]
+    return (
+        state_dict,
+        other_results,
+        meta["validation_field"],
+        meta["validation_metric"],
+        meta["completed_epochs"],
+    )
 
 
 def train_fn(
@@ -368,7 +377,14 @@ def train_fn(
     trained_model, *other_results = results
     state_dict = trained_model.cpu().state_dict()
     with tempfile.TemporaryDirectory() as tmpdir:
-        _write_train_checkpoint(tmpdir, state_dict, other_results, trainer.validation_field, trainer.validation_metric)
+        _write_train_checkpoint(
+            tmpdir,
+            state_dict,
+            other_results,
+            trainer.validation_field,
+            trainer.validation_metric,
+            trainer.completed_epochs,
+        )
         rt.report(metrics={}, checkpoint=Checkpoint.from_directory(tmpdir))
 
 
@@ -544,6 +560,7 @@ class RayTrainerV2(BaseTrainer):
         self.trainer_kwargs = trainer_kwargs
         self._validation_field = None
         self._validation_metric = None
+        self._completed_epochs = None
 
     @staticmethod
     def get_schema_cls():
@@ -585,7 +602,13 @@ class RayTrainerV2(BaseTrainer):
         )
 
         with result.checkpoint.as_directory() as tmpdir:
-            state_dict, other_results, self._validation_field, self._validation_metric = _read_train_checkpoint(tmpdir)
+            (
+                state_dict,
+                other_results,
+                self._validation_field,
+                self._validation_metric,
+                self._completed_epochs,
+            ) = _read_train_checkpoint(tmpdir)
 
         # Load state dict back into the model
         self.model.load_state_dict(state_dict)
@@ -638,6 +661,10 @@ class RayTrainerV2(BaseTrainer):
     @property
     def validation_metric(self):
         return self._validation_metric
+
+    @property
+    def completed_epochs(self) -> int | None:
+        return self._completed_epochs
 
     @property
     def config(self) -> ECDTrainerConfig:

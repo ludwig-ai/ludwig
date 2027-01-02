@@ -64,8 +64,9 @@ class TestGenerateTrainingReport:
             config=self._make_config(),
             training_set_metadata=self._make_metadata(),
             train_stats=train_stats,
+            epochs_trained=2,
         )
-        assert report["epochs_trained"] == 3
+        assert report["epochs_trained"] == 2
         assert "metrics" in report
         assert report["metrics"]["training"]["combined"]["loss"]["best"] == 0.2
 

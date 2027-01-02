@@ -17,7 +17,7 @@ class BaseTrainer(ABC):
         validation_metric, get_schema_cls()
 
     Optional methods (have sensible no-op defaults; override as needed):
-        shutdown(), barrier(), local_rank
+        shutdown(), barrier(), local_rank, completed_epochs
 
     Use the `capabilities` class property to advertise non-standard features
     (e.g. {"distributed": True, "batch_size_tuning": False}) so callers can
@@ -75,6 +75,11 @@ class BaseTrainer(ABC):
     def local_rank(self) -> int:
         """Rank of this worker within the local node (0 for single-process trainers)."""
         return 0
+
+    @property
+    def completed_epochs(self) -> int | None:
+        """Number of epochs completed when train() returned, or None if the trainer doesn't count them."""
+        return None
 
     def barrier(self):
         """Synchronise all workers.
