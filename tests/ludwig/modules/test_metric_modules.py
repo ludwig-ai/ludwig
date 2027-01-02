@@ -45,7 +45,7 @@ from ludwig.constants import IGNORE_INDEX_TOKEN_ID, LOGITS, PROBABILITIES
 from ludwig.distributed import init_dist_strategy
 from ludwig.modules import metric_modules
 from ludwig.modules.metric_modules import RMSEMetric
-from ludwig.modules.metric_registry import get_metric_tensor_input
+from ludwig.modules.metric_registry import get_metric_tensor_input, metric_objective_registry
 from ludwig.schema.features.loss.loss import (
     BWCEWLossConfig,
     SigmoidCrossEntropyLossConfig,
@@ -818,6 +818,40 @@ def test_mean_metrics_are_not_a_number_if_a_value_is_not():
     metric.update(torch.ones(2, 3), torch.ones(2, 3))
     metric.update(torch.full((2, 3), float("nan")), torch.ones(2, 3))
     assert metric.compute().isnan()
+
+
+@pytest.mark.parametrize(
+    "name, best",
+    [
+        ("loss", 1.0),
+        ("mean_squared_error", 1.0),
+        ("perplexity", 1.0),
+        ("next_token_perplexity", 1.0),
+        ("accuracy", 3.0),
+        ("reward_margin", 3.0),  # of the preference trainers, which do not register their metrics
+    ],
+)
+def test_best_metric_value(name: str, best: float):
+    assert metric_modules.get_best_metric_value(name, [2.0, 1.0, 3.0]) == best
+
+
+@pytest.mark.parametrize(
+    "name, objective, expected", [("custom_score", "minimize", 1.0), ("error_reduction", "maximize", 3.0)]
+)
+def test_reporting_and_training_use_the_same_objective(monkeypatch, name, objective, expected):
+    monkeypatch.setitem(metric_objective_registry, name, objective)
+    values = [2.0, 1.0, 3.0]
+    assert metric_modules.get_best_metric_value(name, values) == expected
+    assert metric_modules.get_best_function(name)(values) == expected
+    improves = metric_modules.get_improved_fn(name)
+    assert improves(expected, metric_modules.get_initial_validation_value(name))
+    assert improves(expected, 2.0)
+    assert not improves(2.0, expected)
+
+
+def test_unknown_validation_metric_is_still_an_error():
+    with pytest.raises(KeyError):
+        metric_modules.get_best_function("unregistered_metric")
 
 
 def test_jaccard_of_empty_sets_is_one():

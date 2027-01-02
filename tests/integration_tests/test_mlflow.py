@@ -1,6 +1,7 @@
 import os
 import shutil
 import uuid
+from types import SimpleNamespace
 from unittest import mock
 
 import mlflow
@@ -12,6 +13,7 @@ from mlflow.tracking import MlflowClient
 from ludwig.api import LudwigModel
 from ludwig.constants import TRAINER
 from ludwig.contribs.mlflow import MlflowCallback
+from ludwig.contribs.mlflow.mlflow3 import _log_training_metrics
 from ludwig.export import export_mlflow
 from ludwig.globals import MODEL_FILE_NAME
 from ludwig.utils.backward_compatibility import upgrade_config_dict_to_latest_version
@@ -201,3 +203,14 @@ def test_mlflow_ray(tmpdir, ray_cluster_2cpu):
     output_dir = os.path.join(tmpdir, "output")
     model = LudwigModel(config, callbacks=[MlflowCallback()], backend="ray")
     model.train(training_set=data_csv, experiment_name=exp_name, output_directory=output_dir)
+
+
+def test_log_training_metrics_logs_the_best_values():
+    stats = {"text": {"loss": [3.5, 0.1, 0.2], "perplexity": [34.5, 1.1, 1.2], "token_accuracy": [0.1, 0.9, 0.8]}}
+    with mock.patch("mlflow.log_metric") as log_metric:
+        _log_training_metrics(SimpleNamespace(validation=stats, test=None))
+    assert dict(call.args for call in log_metric.call_args_list) == {
+        "validation.text.loss": 0.1,
+        "validation.text.perplexity": 1.1,
+        "validation.text.token_accuracy": 0.9,
+    }

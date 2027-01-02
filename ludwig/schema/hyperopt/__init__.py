@@ -1,10 +1,12 @@
 from abc import ABC
 
+from pydantic import model_validator
+
 import ludwig.schema.hyperopt.parameter  # noqa: F401
 from ludwig.api_annotations import DeveloperAPI
 from ludwig.constants import LOSS, TEST, TRAIN, VALIDATION
 from ludwig.modules import metric_modules  # noqa: F401  # Needed to ensure that the metric registry is populated.
-from ludwig.modules.metric_registry import get_metric_registry
+from ludwig.modules.metric_registry import get_metric_objective, get_metric_registry
 from ludwig.schema import utils as schema_utils
 from ludwig.schema.hyperopt.executor import ExecutorConfig, ExecutorDataclassField
 from ludwig.schema.hyperopt.search_algorithm import BaseSearchAlgorithmConfig, SearchAlgorithmDataclassField
@@ -25,12 +27,9 @@ class HyperoptConfig(schema_utils.LudwigBaseConfig, ABC):
 
     goal: str = schema_utils.StringOptions(
         options=["minimize", "maximize"],
-        default="minimize",
+        default=get_metric_objective(LOSS),
         allow_none=False,
-        description=(
-            "Indicates if to minimize or maximize a metric or a loss of any of the output features on any of the "
-            "dataset splits. Available values are: minimize (default) or maximize."
-        ),
+        description="Whether to minimize or maximize the metric. Defaults to its registered objective.",
     )
 
     metric: str = schema_utils.StringOptions(
@@ -88,6 +87,12 @@ class HyperoptConfig(schema_utils.LudwigBaseConfig, ABC):
             "parameters](https://docs.ray.io/en/latest/tune/api/search_space.html)."
         ),
     )
+
+    @model_validator(mode="after")
+    def _infer_goal(self):
+        if "goal" not in self.model_fields_set:
+            self.goal = get_metric_objective(self.metric)
+        return self
 
 
 @DeveloperAPI

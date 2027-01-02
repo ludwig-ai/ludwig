@@ -41,7 +41,6 @@ from ludwig.constants import (
     LAST_HIDDEN,
     LOSS,
     MAX_CPU_BATCH_SIZE,
-    MINIMIZE,
     MODEL_ECD,
     MODEL_LLM,
     TEST,
@@ -64,7 +63,7 @@ from ludwig.models.predictor import Predictor
 from ludwig.modules.contrastive_alignment import ContrastiveAlignmentLoss
 from ludwig.modules.lr_scheduler import LRScheduler
 from ludwig.modules.metric_modules import get_improved_fn, get_initial_validation_value
-from ludwig.modules.metric_registry import get_metric_objective
+from ludwig.modules.metric_registry import is_minimized
 from ludwig.modules.optimization_modules import create_clipper
 from ludwig.progress_bar import LudwigProgressBar
 from ludwig.schema.model_types.base import ModelConfig
@@ -1551,7 +1550,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
             metrics, _ = predictor.batch_evaluation(validation_set, dataset_name="model soup")
             return metrics[self.validation_field][self.validation_metric]
 
-        return greedy_soup(state_dicts, self.model, evaluate, get_metric_objective(self.validation_metric) == MINIMIZE)
+        return greedy_soup(state_dicts, self.model, evaluate, is_minimized(self.validation_metric))
 
     def _align_encoders(self, training_set) -> None:
         """Trains the encoders to give the features of the same example similar embeddings, before the main training.
@@ -1798,7 +1797,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
                 absolute_eval_metric_value_change = round(
                     abs(previous_best_eval_metric_value - progress_tracker.best_eval_metric_value), 3
                 )
-                if get_metric_objective(validation_metric) == MINIMIZE:
+                if is_minimized(validation_metric):
                     logger.info(
                         f"'{validation_output_feature_name}' '{validation_metric}' decreased by "
                         f"{absolute_eval_metric_value_change}."
@@ -1817,8 +1816,7 @@ class Trainer(CheckpointMixin, EarlyStoppingMixin, MetricsMixin, ProfilingMixin,
 
         # Models that are not better than the best one can still be among the best ones, which the model soup averages.
         if not skip_save_model and checkpoint_manager.top_k > 0 and not is_undefined:
-            is_minimize = get_metric_objective(validation_metric) == MINIMIZE
-            checkpoint_manager.save_top_k(progress_tracker.steps, eval_metric_value, is_minimize)
+            checkpoint_manager.save_top_k(progress_tracker.steps, eval_metric_value, is_minimized(validation_metric))
 
         last_improvement_in_steps = progress_tracker.steps - progress_tracker.best_eval_metric_steps
         progress_tracker.last_improvement_steps = last_improvement_in_steps

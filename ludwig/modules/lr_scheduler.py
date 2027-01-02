@@ -7,8 +7,8 @@ from typing import Any
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import CosineAnnealingWarmRestarts, LambdaLR, OneCycleLR, ReduceLROnPlateau, SequentialLR
 
-from ludwig.constants import MINIMIZE, TRAINING, VALIDATION
-from ludwig.modules.metric_registry import get_metric_objective
+from ludwig.constants import TRAINING, VALIDATION
+from ludwig.modules.metric_registry import is_minimized
 from ludwig.schema.lr_scheduler import LRSchedulerConfig
 from ludwig.utils.metric_utils import TrainerMetric
 from ludwig.utils.trainer_utils import ProgressTracker
@@ -80,7 +80,7 @@ class LRScheduler:
         # Scheduler updated each eval step
         self._eval_scheduler = None
         if self.config.reduce_on_plateau > 0:
-            mode = "min" if get_metric_objective(self.config.reduce_eval_metric) == MINIMIZE else "max"
+            mode = "min" if is_minimized(self.config.reduce_eval_metric) else "max"
             self._eval_scheduler = ReduceLROnPLateauCappedDecreases(
                 optimizer=self.optimizer,
                 mode=mode,

@@ -13,6 +13,7 @@
 # limitations under the License.
 # ==============================================================================
 import logging
+import operator
 import sys
 import warnings
 from abc import ABC, abstractmethod
@@ -94,8 +95,8 @@ from ludwig.modules.loss_modules import (
 )
 from ludwig.modules.metric_registry import (
     get_metric_feature_type_registry,
-    get_metric_objective,
     get_metric_registry,
+    is_minimized,
     register_metric,
 )
 from ludwig.schema.features.loss.loss import (
@@ -842,27 +843,40 @@ def get_metric_cls(metric_name: str) -> type[LudwigMetric]:
 
 
 def get_improved_fn(metric: str) -> Callable:
-    if get_metric_objective(metric) == MINIMIZE:
-        return lambda x, y: x < y
-    else:
-        return lambda x, y: x > y
+    return operator.lt if is_minimized(metric) else operator.gt
 
 
 def get_initial_validation_value(metric: str) -> float:
     # Use finite floats instead of inf/-inf so that training_progress.json
     # is valid JSON (RFC 8259). sys.float_info.max (~1.8e308) is larger than
     # any real metric value, so comparison semantics are identical.
-    if get_metric_objective(metric) == MINIMIZE:
-        return sys.float_info.max
-    else:
-        return -sys.float_info.max
+    return sys.float_info.max if is_minimized(metric) else -sys.float_info.max
 
 
 def get_best_function(metric: str) -> Callable:
-    if get_metric_objective(metric) == MINIMIZE:
-        return min
-    else:
-        return max
+    return min if is_minimized(metric) else max
+
+
+def get_best_metric_value(metric: str, values: list[float]) -> float:
+    """Returns the best of the values that a metric had during training.
+
+    Args:
+        metric: Name of the metric. Higher is better for names that are not registered, such as the rewards that the
+            preference trainers report.
+        values: Values of the metric, at least one.
+
+    Example:
+        >>> get_best_metric_value("perplexity", [34.5, 1.4, 1.1])
+        1.1
+        >>> get_best_metric_value("accuracy", [0.5, 0.9, 0.8])
+        0.9
+    """
+    try:
+        best_function = get_best_function(metric)
+    except KeyError:
+        # Preference trainers also report rewards outside the metric registry.
+        best_function = max
+    return best_function(values)
 
 
 def _select_labeled(scores: Tensor, labels: Tensor) -> tuple[Tensor, Tensor]:

@@ -8,6 +8,8 @@ import logging
 import platform
 from datetime import datetime, UTC
 
+from ludwig.modules.metric_modules import get_best_metric_value
+
 logger = logging.getLogger(__name__)
 
 
@@ -128,10 +130,7 @@ def generate_model_card(
                         lines.append(f"**{feat_name}:**")
                         for metric_name, values in feat_metrics.items():
                             if isinstance(values, list) and values:
-                                if "loss" in metric_name or "error" in metric_name:
-                                    best = min(values)
-                                else:
-                                    best = max(values)
+                                best = get_best_metric_value(metric_name, values)
                                 if isinstance(best, float):
                                     lines.append(f"- {metric_name}: {best:.6f}")
                         lines.append("")
