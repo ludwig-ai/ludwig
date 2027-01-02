@@ -44,11 +44,13 @@ from ludwig.constants import (
     AUTO,
     BATCH_SIZE,
     COLUMN,
+    COMBINED,
     EVAL_BATCH_SIZE,
     FALLBACK_BATCH_SIZE,
     FULL,
     HYPEROPT,
     HYPEROPT_WARNING,
+    LOSS,
     MIN_DATASET_SPLIT_ROWS,
     MODEL_ECD,
     MODEL_LLM,
@@ -677,6 +679,8 @@ class LudwigModel:
                     try:
                         from ludwig.utils.training_report import save_training_report
 
+                        # There can be several evaluations per epoch, so their number isn't the number of epochs.
+                        losses = train_trainset_stats.get(COMBINED, {}).get(LOSS)
                         save_training_report(
                             output_directory=output_directory,
                             config=self.config_obj.to_dict(),
@@ -684,6 +688,7 @@ class LudwigModel:
                             train_stats=train_stats,
                             model_dir=model_dir,
                             random_seed=random_seed,
+                            epochs_trained=losses[-1].epoch if losses else None,
                         )
                     except Exception:
                         logger.warning("Failed to generate training report.", exc_info=True)

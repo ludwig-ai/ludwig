@@ -130,6 +130,9 @@ def test_training_report_has_the_epoch_of_the_best_model(tmpdir, checkpoints_per
     assert progress["best_eval_metric_steps"] == best_step
     assert progress["best_eval_metric_epoch"] == best_epoch
 
+    with open(os.path.join(output_directory, "training_report.json"), encoding="utf-8") as f:
+        assert json.load(f)["epochs_trained"] == 2
+
 
 # ---------------------------------------------------------------------------
 # 1b. evaluate() batch size fallback

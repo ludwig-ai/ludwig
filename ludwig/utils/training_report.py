@@ -24,18 +24,20 @@ def generate_training_report(
     dataset_statistics: list | None = None,
     random_seed: int | None = None,
     training_time_seconds: float | None = None,
+    epochs_trained: int | None = None,
 ) -> dict:
     """Generate a structured training report.
 
     Args:
         config: The full Ludwig config dict.
         training_set_metadata: Feature metadata computed during preprocessing.
-        train_stats: Training statistics (train/validation/test metrics per epoch).
+        train_stats: Training statistics (train/validation/test metrics per evaluation).
         output_directory: Path to the experiment output directory.
         model_dir: Path where the model is saved.
         dataset_statistics: Dataset split sizes.
         random_seed: Random seed used for training.
         training_time_seconds: Total training time.
+        epochs_trained: Number of completed epochs at the last evaluation.
 
     Returns:
         Dict with full training provenance.
@@ -121,13 +123,8 @@ def generate_training_report(
                     metrics[split_name] = split_metrics
         report["metrics"] = metrics
 
-        # Epochs trained
-        combined = getattr(train_stats, "training", {})
-        if isinstance(combined, dict):
-            combined_metrics = combined.get("combined", {})
-            loss_values = combined_metrics.get("loss", [])
-            if loss_values:
-                report["epochs_trained"] = len(loss_values)
+    if epochs_trained is not None:
+        report["epochs_trained"] = epochs_trained
 
     # Timing
     if training_time_seconds is not None:
@@ -151,6 +148,7 @@ def save_training_report(
     dataset_statistics: list | None = None,
     random_seed: int | None = None,
     training_time_seconds: float | None = None,
+    epochs_trained: int | None = None,
 ):
     """Generate and save a training report JSON to the output directory."""
     from ludwig.utils.data_utils import save_json
@@ -164,6 +162,7 @@ def save_training_report(
         dataset_statistics=dataset_statistics,
         random_seed=random_seed,
         training_time_seconds=training_time_seconds,
+        epochs_trained=epochs_trained,
     )
 
     report_path = os.path.join(output_directory, "training_report.json")
