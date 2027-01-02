@@ -62,7 +62,7 @@ from ludwig.data.cache.types import wrap
 from ludwig.data.concatenate_datasets import concatenate_df, concatenate_files, concatenate_splits
 from ludwig.data.dataset.base import Dataset
 from ludwig.data.prompt import format_input_with_prompt, index_column
-from ludwig.data.split import get_splitter, split_dataset
+from ludwig.data.split import DatetimeSplitter, FORECAST_SPLIT_COL, get_splitter, split_dataset
 from ludwig.data.utils import get_input_and_output_features, set_fixed_split
 from ludwig.datasets import load_dataset_uris
 from ludwig.features.feature_registries import get_base_type_registry
@@ -179,7 +179,7 @@ class DataFormatPreprocessor:
         training_set_metadata,
         backend,
         callbacks,
-        required_columns=(),
+        required_columns=None,
         random_seed=default_random_seed,
     ):
         raise NotImplementedError
@@ -251,7 +251,7 @@ class FileBasedPreprocessor(DataFormatPreprocessor):
         training_set_metadata,
         backend,
         callbacks,
-        required_columns=(),
+        required_columns=None,
         random_seed=default_random_seed,
     ):
         dataset_df = self._read_fn(dataset, backend.df_engine.df_lib)
@@ -359,7 +359,7 @@ class DictPreprocessor(DataFormatPreprocessor):
         training_set_metadata,
         backend,
         callbacks,
-        required_columns=(),
+        required_columns=None,
         random_seed=default_random_seed,
     ):
         dataset, training_set_metadata = build_dataset(
@@ -423,7 +423,7 @@ class DataFramePreprocessor(DataFormatPreprocessor):
         training_set_metadata,
         backend,
         callbacks,
-        required_columns=(),
+        required_columns=None,
         random_seed=default_random_seed,
     ):
         if isinstance(dataset, pd.DataFrame):
@@ -482,7 +482,7 @@ class HDF5Preprocessor(DataFormatPreprocessor):
         training_set_metadata,
         backend,
         callbacks,
-        required_columns=(),
+        required_columns=None,
         random_seed=default_random_seed,
     ):
         hdf5_fp = dataset
@@ -576,7 +576,7 @@ def build_dataset(
     random_seed=default_random_seed,
     skip_save_processed_input=False,
     callbacks=None,
-    required_columns=(),
+    required_columns=None,
 ):
     """Builds a dataset from a dataframe and a list of features.
 
@@ -591,7 +591,8 @@ def build_dataset(
         random_seed: Random seed
         skip_save_processed_input: Whether to skip saving the processed input
         callbacks: List of callbacks
-        required_columns: Rows without a value in one of these columns are dropped, if the dataframe has the column
+        required_columns: Rows without a value in one of these columns are dropped, if the dataframe has the column.
+            The number of each column is how many values have to follow the one of the row.
 
     Returns:
         A tuple of (dataset, metadata)
@@ -794,10 +795,32 @@ def build_dataset(
         # The split depends on the order of the rows, and joining columns with different rows can change it. To get the
         # splits of training, the rows have to be dropped here, as training does, and not earlier.
         presence_cols = {
-            f"{column}_presence": dataset_df[column].dropna()
-            for column in required_columns
+            f"{column}_presence": dataset_df[column].dropna().shift(-horizon)
+            for column, horizon in (required_columns or {}).items()
             if column in dataset_df.columns
         }
+
+        # Reserve chronological boundaries before removing rows so a shortened dataset cannot move them.
+        horizons = _get_columns_of_dropped_rows(features, metadata) if required_columns is None else required_columns
+        horizons = {column: horizon for column, horizon in horizons.items() if horizon > 0 and column in dataset_df}
+        needs_split = mode == "training" or required_columns is not None
+        if horizons and needs_split and isinstance(splitter, DatetimeSplitter) and splitter.column in dataset_df:
+            parts = splitter.split(dataset_df[[splitter.column]].dropna(), backend)
+            ordered = backend.df_engine.concat(
+                [part.assign(**{FORECAST_SPLIT_COL: i}) for i, part in enumerate(parts) if part is not None]
+            )
+            # Embeddings follow the source row order, even when timestamps are out of order.
+            split_col = ordered[FORECAST_SPLIT_COL]
+            if not backend.df_engine.partitioned:
+                split_col = split_col.reindex(dataset_df.index)
+            proc_cols[FORECAST_SPLIT_COL] = split_col
+        is_split = split_col is not None and needs_split
+        if is_split:
+            for column, horizon in horizons.items():
+                observations = dataset_cols[column] if column in dataset_cols else dataset_df[column]
+                presence_cols[f"{column}_split_presence"] = _get_rows_with_targets_in_split(
+                    split_col, observations, horizon
+                )
         columns_without_missing_values += list(presence_cols)
 
         # Implements an outer join of proc_cols
@@ -814,6 +837,11 @@ def build_dataset(
             logger.warning(
                 f"Dropped a total of {len_dataset_before_drop_rows - len_dataset_after_drop_rows} rows out of "
                 f"{len_dataset_before_drop_rows} due to missing values"
+            )
+
+        if horizons:
+            _warn_about_splits_without_targets(
+                dataset, split_col if is_split else None, max(horizons.values()), backend
             )
 
         # NaNs introduced by outer join change dtype of dataset cols (upcast to float64), so we need to cast them back.
@@ -846,6 +874,37 @@ def build_dataset(
     dataset = embed_fixed_features(dataset, feature_configs, metadata, backend)
 
     return dataset, metadata
+
+
+def _get_rows_with_targets_in_split(split_col: Series, observations: Series, horizon: int) -> Series:
+    """Returns a column that is only set in rows whose next `horizon` observations are all in the split of the row.
+
+    Example:
+        >>> _get_rows_with_targets_in_split(pd.Series([0, 0, 0, 1, 1]), pd.Series([1, 2, 3, 4, 5]), 1).notna().tolist()
+        [True, True, False, True, False]
+    """
+    split_col = split_col.where(observations.notnull()).dropna().astype(int)
+    # Consecutive observations of the same split have the same number.
+    blocks = (split_col != split_col.shift()).cumsum()
+    return blocks.where(blocks.shift(-horizon) == blocks)
+
+
+def _warn_about_splits_without_targets(
+    dataset: DataFrame, split_col: Series | None, horizon: int, backend: Backend
+) -> None:
+    """Warns if a split, or a dataset that is not split, has no rows left."""
+    if split_col is None:
+        empty = ["dataset"] if len(dataset) == 0 else []
+    else:
+        splits = set(backend.df_engine.compute(split_col.dropna().astype(int).unique()))
+        left = set(backend.df_engine.compute(dataset[split_col.name].astype(int).unique()))
+        names = {0: "training set", 1: "validation set", 2: "test set"}
+        empty = [names.get(split, f"split {split}") for split in sorted(splits - left)]
+    for name in empty:
+        logger.warning(
+            f"The {name} is empty. With a horizon of {horizon}, a row is only used if its next {horizon} values are in "
+            f"the same dataset or split, so more than {horizon} rows are needed."
+        )
 
 
 def embed_fixed_features(
@@ -1917,9 +1976,11 @@ def preprocess_for_prediction(
             callbacks,
             # Training dropped the rows without a target before splitting. To get the same splits they have to be
             # dropped here too, even if the targets are not loaded.
-            required_columns=[]
+            required_columns=None
             if split == FULL
-            else _get_columns_of_dropped_rows(config_dict["output_features"] + preference_features),
+            else _get_columns_of_dropped_rows(
+                config_dict["output_features"] + preference_features, training_set_metadata or {}
+            ),
             random_seed=random_seed,
         )
         dataset, training_set_metadata, new_cache_fp = processed
@@ -1946,6 +2007,9 @@ def preprocess_for_prediction(
     elif split == TEST:
         dataset = test_set
 
+    if dataset is None:
+        raise ValueError(f"The {split} split of the dataset is empty after preprocessing.")
+
     # Build a config dict with only the output features included in this prediction
     prediction_config_dict = {
         **config_dict,
@@ -1969,13 +2033,21 @@ def preprocess_for_prediction(
     return dataset, training_set_metadata
 
 
-def _get_columns_of_dropped_rows(features: list[FeatureConfigDict]) -> list[str]:
-    """Returns the columns of the features whose rows are dropped if they have no value."""
-    return [
-        feature[COLUMN]
-        for feature in features
-        if feature.get(PREPROCESSING, {}).get("missing_value_strategy") == DROP_ROW
-    ]
+def _get_columns_of_dropped_rows(
+    features: list[FeatureConfigDict], metadata: TrainingSetMetadataDict
+) -> dict[str, int]:
+    """Returns the columns of the features whose rows are dropped if they have no value.
+
+    The number of each column is how many values have to follow in the next rows, for the targets of forecasts.
+    """
+    columns = {}
+    for feature in features:
+        preprocessing = feature.get(PREPROCESSING, {})
+        if preprocessing.get("missing_value_strategy") == DROP_ROW:
+            drops_incomplete_horizons = metadata.get(feature[NAME], {}).get("drops_incomplete_horizons", False)
+            horizon = preprocessing["horizon"] if drops_incomplete_horizons else 0
+            columns[feature[COLUMN]] = max(horizon, columns.get(feature[COLUMN], 0))
+    return columns
 
 
 def _get_cache_hit_message(cache: DatasetCache) -> str:

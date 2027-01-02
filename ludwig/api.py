@@ -1933,7 +1933,7 @@ class LudwigModel:
         self,
         dataset: str | dict | pd.DataFrame | Dataset,
         data_format: str | None = None,
-        split: str | None = None,
+        split: str = FULL,
         include_outputs: bool = False,
         callbacks: list | None = None,
     ):

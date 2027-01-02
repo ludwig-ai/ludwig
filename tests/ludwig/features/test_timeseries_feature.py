@@ -219,3 +219,19 @@ def test_encoders_with_a_fixed_length_ignore_padding(encoder: dict, padding: str
     torch.testing.assert_close(output, other_padding_value)
     assert not torch.allclose(output, without_padding, atol=1e-3)
     assert only_padding[ENCODER_OUTPUT].isfinite().all()
+
+
+@pytest.mark.parametrize("missing_value_strategy, num_rows", [("drop_row", 2), ("fill_with_const", 4)])
+def test_rows_without_all_targets_are_dropped(missing_value_strategy, num_rows):
+    column = pd.Series([1.0, 2.0, np.nan, 4.0])
+    parameters = {"horizon": 2, "padding_value": 0.0, "missing_value_strategy": missing_value_strategy}
+    metadata = TimeseriesFeatureMixin.get_feature_meta({}, column, parameters, LOCAL_BACKEND, is_input_feature=False)
+    config = {"name": "y", "column": "x", "proc_column": "y_proc"}
+
+    proc_df = TimeseriesFeatureMixin.add_feature_data(
+        config, {"x": column}, {}, {"y": metadata}, parameters, LOCAL_BACKEND, skip_save_processed_input=True
+    )
+
+    # A missing observation within the data still has the padding value.
+    expected = [[2.0, 0.0], [0.0, 4.0], [4.0, 0.0], [0.0, 0.0]][:num_rows]
+    np.testing.assert_array_equal(np.stack(proc_df["y_proc"].dropna().tolist()), expected)

@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from ludwig.constants import COLUMN, HIDDEN, LOGITS, NAME, PREDICTIONS, PROC_COLUMN, TIMESERIES
+from ludwig.constants import COLUMN, DROP_ROW, HIDDEN, LOGITS, NAME, PREDICTIONS, PROC_COLUMN, TIMESERIES
 from ludwig.features.base_feature import (
     BasePreprocessingModule,
     FeaturePreprocessingMixin,
@@ -222,9 +222,13 @@ class TimeseriesFeatureMixin(FeaturePreprocessingMixin):
         # it. The metadata of models that were trained before does not have this, and they still have the same inputs.
         padding_metadata = {"marks_padding": True} if is_input_feature else {}
 
-        window_size = preprocessing_parameters.get("window_size", 0) or preprocessing_parameters.get("horizon", 0)
+        horizon = preprocessing_parameters.get("horizon", 0)
+        window_size = preprocessing_parameters.get("window_size", 0) or horizon
         if window_size > 0:
             # Column-major data
+            if horizon > 0 and preprocessing_parameters.get("missing_value_strategy") == DROP_ROW:
+                # Models that were trained before do not have this, and their dataset is still split in the same way.
+                return {"max_timeseries_length": window_size, "drops_incomplete_horizons": True, **padding_metadata}
             return {"max_timeseries_length": window_size, **padding_metadata}
 
         column = _to_strings(column, backend)
@@ -272,9 +276,14 @@ class TimeseriesFeatureMixin(FeaturePreprocessingMixin):
         horizon = preprocessing_parameters.get("horizon", 0)
         if window_size > 0 or horizon > 0:
             # Column-major data. Convert the column into the row-major embedding
-            return create_time_delay_embedding(
+            embedding = create_time_delay_embedding(
                 column, window_size, horizon, padding_value, backend, marks_padding=marks_padding
             )
+            if metadata.get("drops_incomplete_horizons", False):
+                # The last rows do not have all future observations, and rows without a value are dropped later. Missing
+                # observations are strings here, not NaN.
+                embedding = embedding.where(~column.shift(-horizon).isna())
+            return embedding
 
         timeseries_data = TimeseriesFeatureMixin.build_matrix(
             column,
