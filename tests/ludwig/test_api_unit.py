@@ -18,6 +18,7 @@ from ludwig.callbacks import Callback
 from ludwig.schema.model_config import ModelConfig
 from ludwig.trainers.trainer import Trainer
 from ludwig.utils.batch_size_tuner import BatchSizeEvaluator
+from ludwig.utils.trainer_utils import get_training_report
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -98,6 +99,36 @@ def test_training_report_failure_does_not_abort_training(tmpdir, caplog):
 
     assert result is not None
     assert any("Failed to generate training report" in m for m in caplog.messages)
+
+
+@pytest.mark.parametrize("checkpoints_per_epoch,best_step,best_epoch", [(1, 4, 1), (2, 2, 0)])
+def test_training_report_has_the_epoch_of_the_best_model(tmpdir, checkpoints_per_epoch, best_step, best_epoch):
+    """The report counts the completed epochs, like the logs and training_progress.json."""
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "binary"}],
+        # The model doesn't change without a learning rate, so the first evaluation is the best one.
+        "trainer": {
+            "epochs": 2,
+            "batch_size": 8,
+            "learning_rate": 0.0,
+            "checkpoints_per_epoch": checkpoints_per_epoch,
+        },
+    }
+    df = pd.DataFrame({"x": range(32), "y": [0, 1] * 16})
+
+    with patch("ludwig.api.get_training_report", side_effect=get_training_report) as mock_report:
+        model = LudwigModel(config, logging_level=logging.WARNING)
+        _, _, output_directory = model.train(training_set=df, validation_set=df, output_directory=str(tmpdir))
+
+    report = dict(get_training_report(*mock_report.call_args.args))
+    assert report["Best model step"] == best_step
+    assert report["Best model epoch"] == best_epoch
+
+    with open(os.path.join(output_directory, "model", "training_progress.json"), encoding="utf-8") as f:
+        progress = json.load(f)
+    assert progress["best_eval_metric_steps"] == best_step
+    assert progress["best_eval_metric_epoch"] == best_epoch
 
 
 # ---------------------------------------------------------------------------
