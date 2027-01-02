@@ -62,7 +62,7 @@ from ludwig.data.cache.types import wrap
 from ludwig.data.concatenate_datasets import concatenate_df, concatenate_files, concatenate_splits
 from ludwig.data.dataset.base import Dataset
 from ludwig.data.prompt import format_input_with_prompt, index_column
-from ludwig.data.split import get_splitter, split_dataset
+from ludwig.data.split import DatetimeSplitter, FORECAST_SPLIT_COL, get_splitter, split_dataset
 from ludwig.data.utils import get_input_and_output_features, set_fixed_split
 from ludwig.datasets import load_dataset_uris
 from ludwig.features.feature_registries import get_base_type_registry
@@ -800,11 +800,21 @@ def build_dataset(
             if column in dataset_df.columns
         }
 
-        # The targets of a forecast have to come from the split of the row. The splits of training are only needed if the
-        # dataset is split again, and only a fixed split is known before the rows are dropped.
+        # Reserve chronological boundaries before removing rows so a shortened dataset cannot move them.
         horizons = _get_columns_of_dropped_rows(features, metadata) if required_columns is None else required_columns
         horizons = {column: horizon for column, horizon in horizons.items() if horizon > 0 and column in dataset_df}
-        is_split = split_col is not None and (mode == "training" or required_columns is not None)
+        needs_split = mode == "training" or required_columns is not None
+        if horizons and needs_split and isinstance(splitter, DatetimeSplitter) and splitter.column in dataset_df:
+            parts = splitter.split(dataset_df[[splitter.column]].dropna(), backend)
+            ordered = backend.df_engine.concat(
+                [part.assign(**{FORECAST_SPLIT_COL: i}) for i, part in enumerate(parts) if part is not None]
+            )
+            # Embeddings follow the source row order, even when timestamps are out of order.
+            split_col = ordered[FORECAST_SPLIT_COL]
+            if not backend.df_engine.partitioned:
+                split_col = split_col.reindex(dataset_df.index)
+            proc_cols[FORECAST_SPLIT_COL] = split_col
+        is_split = split_col is not None and needs_split
         if is_split:
             for column, horizon in horizons.items():
                 observations = dataset_cols[column] if column in dataset_cols else dataset_df[column]

@@ -50,6 +50,7 @@ split_registry = Registry()
 logger = logging.getLogger(__name__)
 
 TMP_SPLIT_COL = "__SPLIT__"
+FORECAST_SPLIT_COL = "__forecast_split__"
 DEFAULT_PROBABILITIES = (0.7, 0.1, 0.2)
 
 
@@ -391,6 +392,10 @@ class DatetimeSplitter(Splitter):
 
         # Sort by ascending datetime and drop the temporary column
         df = df.sort_values(TMP_SPLIT_COL).drop(columns=TMP_SPLIT_COL)
+
+        # Forecasts reserve boundaries before dropping rows with incomplete targets.
+        if FORECAST_SPLIT_COL in df:
+            return FixedSplitter(column=FORECAST_SPLIT_COL).split(df, backend, random_seed)
 
         # Split using different methods based on the underlying df engine.
         # For Pandas, split by row index.

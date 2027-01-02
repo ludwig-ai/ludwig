@@ -1383,3 +1383,31 @@ def test_forecast_targets_in_another_split_are_dropped(separate_sets, split_dtyp
     with caplog.at_level(logging.WARNING, logger="ludwig"):
         assert preprocess(df[:horizon]).size == 0
     assert "The dataset is empty. With a horizon of 2" in caplog.text
+
+
+def test_forecast_targets_stay_in_datetime_split():
+    values = np.r_[1:11, 50:55, 100:105].astype(float)
+    df = pd.DataFrame({"x": values, "date": pd.date_range("2024-01-01", periods=len(values))})
+    config = {
+        "input_features": [{"name": "x", "type": "timeseries", "preprocessing": {"window_size": 3}}],
+        "output_features": [{"name": "y", "column": "x", "type": "timeseries", "preprocessing": {"horizon": 2}}],
+        "preprocessing": {"split": {"type": "datetime", "column": "date", "probabilities": [0.5, 0.25, 0.25]}},
+    }
+    model = LudwigModel(config, backend="local")
+    result = model.preprocess(dataset=df, skip_save_processed_input=True)
+    x = model.config_obj.input_features[0].proc_column
+    y = model.config_obj.output_features[0].proc_column
+    for split, observations in zip((TRAINING, VALIDATION, TEST), (values[:10], values[10:15], values[15:])):
+        data = getattr(result, f"{split}_set").dataset
+        np.testing.assert_array_equal(data[x][:, -1], observations[:-2])
+        np.testing.assert_array_equal(data[y], np.column_stack((observations[1:-1], observations[2:])))
+        for include_outputs in (True, False):
+            predicted, _ = preprocess_for_prediction(
+                model.config_obj,
+                df,
+                result.training_set_metadata,
+                backend=model.backend,
+                split=split,
+                include_outputs=include_outputs,
+            )
+            np.testing.assert_array_equal(predicted.dataset[x], data[x])
