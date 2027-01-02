@@ -1,5 +1,6 @@
 import logging
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -65,3 +66,25 @@ def test_duplicate_positives_count_once():
     samples = negative_sample(df, "user", "item", "label")[len(df) :]
     assert samples["user"].tolist() == [1]
     assert samples["item"].iloc[0] in ("b", "c")
+
+
+def test_negative_sample_matches_seeded_dense_choice(monkeypatch):
+    # Consecutive and repeated observations, a user with no unseen items,
+    # and a shortfall that must carry over to the last user.
+    df = pd.DataFrame(
+        {
+            "user": [1] * 4 + [2] * 7 + [3],
+            "item": [5, 2, 1, 2, *range(7), 3],
+            "label": [1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1],
+        }
+    )
+    rng = np.random.RandomState(42)
+    expected = [
+        *[(1, item, 0) for item in rng.choice([0, 3, 4, 6], 2, replace=False)],
+        *[(3, item, 0) for item in rng.choice([0, 1, 2, 4, 5, 6], 2, replace=False)],
+    ]
+    monkeypatch.setattr(np.random, "choice", np.random.RandomState(42).choice)
+
+    samples = negative_sample(df, "user", "item", "label")[len(df) :]
+
+    assert list(samples.itertuples(index=False, name=None)) == expected
