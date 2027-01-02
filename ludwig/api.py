@@ -27,6 +27,7 @@ import os
 import tempfile
 import time
 import traceback
+import warnings
 from pprint import pformat
 from typing import Any
 
@@ -43,6 +44,7 @@ from ludwig.callbacks import Callback
 from ludwig.constants import (
     AUTO,
     BATCH_SIZE,
+    BINARY,
     COLUMN,
     EVAL_BATCH_SIZE,
     FALLBACK_BATCH_SIZE,
@@ -288,6 +290,32 @@ class LudwigModel:
         if self.model.model.device.type == "cpu" and torch.cuda.is_available():
             logger.warning(f"LLM was initialized on {self.model.model.device}. Moving to GPU for inference.")
             self.model.model.to(torch.device("cuda"))
+
+    def _warn_single_class_binary_outputs(self, training_set: Dataset, split_name: str) -> None:
+        """Check the encoded training rows, since metadata can include labels from held-out rows."""
+        outputs = [feature for feature in self.model.output_features.values() if feature.type() == BINARY]
+        if not outputs:
+            return
+
+        # Pandas projects features by name. Ray exposes the processed columns through Dask.
+        frame = training_set.to_df(outputs)
+        columns = [
+            feature.feature_name if feature.feature_name in frame else feature.proc_column for feature in outputs
+        ]
+        # Reduce all binary columns together so distributed training only collects one scalar per output.
+        rates = self.backend.df_engine.compute(frame[columns].mean())
+        for feature, column in zip(outputs, columns):
+            if rates[column] in (0, 1):
+                value = bool(rates[column])
+                labels = self.training_set_metadata[feature.feature_name].get("bool2str")
+                label = labels[value] if labels and len(labels) == 2 else value
+                missing = "negative" if value else "positive"
+                warnings.warn(
+                    f"Binary target '{feature.feature_name}' contains only {label!r} in {split_name}. "
+                    f"The model has no {missing} examples to learn from. Check the split or consider stratified sampling.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
     def train(
         self,
@@ -539,6 +567,12 @@ class LudwigModel:
                 # update config with properties determined during model instantiation
                 update_config_with_model(self.config_obj, self.model)
                 set_saved_weights_in_checkpoint_flag(self.config_obj)
+
+            if self.backend.is_coordinator():
+                split_name = "the training set"
+                if experiment_name == "cross_validation":
+                    split_name = f"training fold {model_name.removeprefix('fold_')}"
+                self._warn_single_class_binary_outputs(training_set, split_name)
 
             if response_start_token_version:
                 self._set_response_start_token_version(response_start_token_version)

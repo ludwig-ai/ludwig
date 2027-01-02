@@ -193,3 +193,109 @@ def test_binary_feature_without_missing_values_can_read_them_later(label, fill_v
     metadata = BinaryFeatureMixin.get_feature_meta({}, column, parameters, LOCAL_BACKEND, is_input_feature=True)
 
     assert metadata["str2bool"] == expected
+
+
+@pytest.mark.parametrize(
+    "labels,fallback_true_label,expected",
+    [
+        (["yes"], None, ["False", "yes"]),
+        (["no"], None, ["no", "True"]),
+        (["X"], None, ["False", "X"]),
+        (["human"], "bot", ["human", "bot"]),
+        (["bot"], "bot", ["False", "bot"]),
+        (["yes", "true"], None, ["False", "yes"]),
+        (["yes", "no"], None, ["no", "yes"]),
+        (["bot", "human"], None, ["human", "bot"]),
+        (["bot", "human"], "human", ["bot", "human"]),
+    ],
+)
+def test_binary_feature_has_a_label_for_both_values(labels, fallback_true_label, expected):
+    import pandas as pd
+
+    from ludwig.backend import LOCAL_BACKEND
+
+    column = pd.Series(labels * 2, dtype=object)
+
+    metadata = BinaryFeatureMixin.get_feature_meta(
+        {}, column, {"fallback_true_label": fallback_true_label}, LOCAL_BACKEND, is_input_feature=False
+    )
+
+    assert metadata["bool2str"] == expected
+
+
+def test_predict_with_one_label_in_training_data(tmp_path):
+    import numpy as np
+    import pandas as pd
+
+    from ludwig.api import LudwigModel
+
+    df = pd.DataFrame({"x": range(40), "y": "yes"})
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "y", "type": "binary"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    model = LudwigModel(config)
+    with pytest.warns(UserWarning, match="Binary target 'y' contains only 'yes' in the training set"):
+        model.train(df, output_directory=str(tmp_path), skip_save_processed_input=True)
+
+    predictions, _ = model.predict(df[["x"]], skip_save_predictions=True)
+
+    expected = ["yes" if p >= 0.5 else "False" for p in predictions["y_probabilities_yes"]]
+    assert predictions["y_predictions"].tolist() == expected
+    np.testing.assert_allclose(predictions["y_probabilities_False"], 1 - predictions["y_probabilities_yes"])
+
+
+@pytest.mark.parametrize("label,value", [("yes", True), ("no", False)])
+def test_predict_with_saved_single_label_metadata(label, value):
+    import pandas as pd
+
+    from ludwig.distributed import init_dist_strategy
+
+    init_dist_strategy("local")
+    config, _ = load_config_with_kwargs(
+        BinaryOutputFeatureConfig, {"name": "y", "type": "binary", "input_size": 1, "decoder": {"type": "regressor"}}
+    )
+    feature = BinaryOutputFeature(config, {})
+    metadata = {"str2bool": {label: value}, "bool2str": [label]}
+    result = pd.DataFrame({"y_predictions": [False, True], "y_probabilities": [0.25, 0.75]})
+    predictions = feature.postprocess_predictions(result, metadata)
+    expected = ["False", "yes"] if value else ["no", "True"]
+    assert predictions["y_predictions"].tolist() == expected
+    assert predictions[f"y_probabilities_{label}"].tolist() == ([0.25, 0.75] if value else [0.75, 0.25])
+    assert metadata["bool2str"] == [label]
+
+    module = torch.jit.script(feature.create_postproc_module(metadata))
+    tensors = {"y::predictions": torch.tensor([False, True]), "y::probabilities": torch.tensor([0.25, 0.75])}
+    assert module(tensors, "y")["predictions"] == expected
+
+
+def test_warn_only_for_single_class_binary_training_output(tmp_path):
+    import warnings
+
+    import pandas as pd
+
+    from ludwig.api import kfold_cross_validate
+
+    # Only the fold holding out the sole fraud case lacks positives in training.
+    df = pd.DataFrame({"x": range(60), "fraud": [0] * 59 + [1], "paid": [0, 1] * 30})
+    config = {
+        "input_features": [{"name": "x", "type": "number"}],
+        "output_features": [{"name": "fraud", "type": "binary"}, {"name": "paid", "type": "binary"}],
+        "trainer": {"epochs": 1, "batch_size": 8},
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _, indices = kfold_cross_validate(
+            num_folds=3,
+            config=config,
+            dataset=df,
+            output_directory=str(tmp_path),
+            skip_save_processed_input=True,
+            skip_save_predictions=True,
+        )
+    fold = next(name for name, split in indices.items() if 59 in split["test_indices"])
+    messages = [str(w.message) for w in caught if "Binary target" in str(w.message)]
+    assert len(messages) == 1
+    assert f"Binary target 'fraud' contains only False in training fold {fold.removeprefix('fold_')}" in messages[0]
+    assert "no positive examples" in messages[0]
