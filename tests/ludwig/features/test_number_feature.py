@@ -9,6 +9,7 @@ from ludwig.backend import LOCAL_BACKEND
 from ludwig.constants import ENCODER_OUTPUT
 from ludwig.features.number_feature import (
     _OutlierReplacer,
+    Log1pTransformer,
     MinMaxTransformer,
     NumberInputFeature,
     numeric_transformation_registry,
@@ -82,6 +83,24 @@ def test_minmax_transformer():
     transformed = transformer.transform(values)
     np.testing.assert_array_equal(transformed, np.array([0.0, 0.5, 1.0], dtype=np.float32))
     np.testing.assert_array_equal(transformer.inverse_transform(transformed), values)
+
+
+def test_log1p_transformer_accepts_zeros():
+    """log1p is defined for values above -1, so counts of 0 and the default fill value of 0 must work."""
+    values = np.array([0.0, 1.0, 9.0, -0.5], dtype=np.float32)
+    transformer = Log1pTransformer(name="count")
+
+    transformed = transformer.transform(values)
+    np.testing.assert_allclose(transformed, np.log1p(values))
+    np.testing.assert_allclose(transformer.inverse_transform(transformed), values, rtol=1e-6)
+
+
+@pytest.mark.parametrize("value", [-1.0, -3.0])
+def test_log1p_transformer_rejects_values_of_minus_one_or_less(value):
+    transformer = Log1pTransformer(name="count")
+
+    with pytest.raises(ValueError, match="greater than -1"):
+        transformer.transform(np.array([1.0, value], dtype=np.float32))
 
 
 @pytest.mark.parametrize("normalization", [None, "zscore"])

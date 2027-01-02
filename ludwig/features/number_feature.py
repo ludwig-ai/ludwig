@@ -203,10 +203,11 @@ class Log1pTransformer(NumberTransformer):
         self.feature_name = kwargs.get(NAME, "")
 
     def transform(self, x: np.ndarray) -> np.ndarray:
-        if np.any(x <= 0):
+        # log(1 + x) is finite for x > -1, including the counts of 0 that log1p is meant for.
+        if np.any(x <= -1):
             raise ValueError(
-                f"One or more values in the `{self.feature_name}` feature are non-positive.  "
-                "log1p normalization is defined only for positive values."
+                f"One or more values in the `{self.feature_name}` feature are -1 or less. "
+                "log1p normalization is defined only for values greater than -1."
             )
         return np.log1p(x)
 
