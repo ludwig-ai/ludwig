@@ -213,9 +213,11 @@ MATH_PROBLEMS = [
 # ---------------------------------------------------------------------------
 
 # A number as written in a completion: digits (with thousands separators only where they group by three), decimal
-# points and a fraction bar, so "-8", "3/8", "8.5" and "1,008" each read as one number and never as 8. A minus sign is
-# part of the number unless it follows a number or a word, as in "15-7" or "x-8".
-_NUMBER = re.compile(r"(?:(?<![\w.)\]}])[-\u2212])?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+|(?=\.\d))(?:[./]\d+)*")
+# points and a fraction bar, so "-8", "3/8", "3 / 8", "8.5" and "1,008" each read as one number and never as 8. A minus
+# sign is part of the number unless it follows a number or a word, as in "15-7" or "x-8".
+_NUMBER = re.compile(
+    r"(?:(?<![\w.)\]}])[-\u2212])?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+|(?=\.\d))(?:\.\d+|[ \t]*/[ \t]*\d+)*"
+)
 _LATEX_FRACTION = re.compile(r"\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}")
 # Item numbers at the start of a line: "1. Add them.", "2) Then" and step labels such as "Step 2:" or "**Step 2.**".
 _LIST_ITEM = re.compile(r"^[ \t>#*_-]*(\d+)[.)](?:\*\*|__)?[ \t]+(?=\S)", re.MULTILINE)
@@ -223,10 +225,10 @@ _STEP_LABEL = re.compile(r"^[ \t>#*_-]*step[ \t]+(\d+)(?=[ \t]*[.:)]|[ \t*_]*$)"
 
 
 def _number_value(number: str) -> str | None:
-    """Write a number in one form: "1,250.00" -> "1250", "8.50" -> "8.5", "-.5" -> "-0.5"."""
+    """Write a number in one form: "1,250.00" -> "1250", "8.50" -> "8.5", "-.5" -> "-0.5", "3 / 8" -> "3/8"."""
     sign = "-" if number[0] in "-\u2212" else ""
     parts = []
-    for part in number.lstrip("-\u2212").replace(",", "").split("/"):
+    for part in re.sub(r"[,\s]", "", number.lstrip("-\u2212")).split("/"):
         whole, _, decimals = part.partition(".")
         if "." in decimals:
             return None  # "8.5.3" is a version or a date, not a number
