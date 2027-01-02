@@ -10,32 +10,22 @@ from ludwig.utils.types import DataFrame
 
 
 def _negative_sample_user(
-    interaction_row: np.ndarray, num_positives: int, neg_pos_ratio: int, extra_samples: int
+    observed: np.ndarray, num_items: int, num_positives: int, neg_pos_ratio: int, extra_samples: int
 ) -> tuple[list[int], int]:
-    """Returns a list of negative item indices for given user-item interactions.
+    """Sample unseen items without replacement from sorted, unique observed item indices.
 
-    If there are not enough negative items, takes all of them and adds the difference to the extra_samples
-    otherwise, samples with replacement.
-
-    Params:
-        interaction_row: whether there is an interaction of the user with each item
-        num_positives: number of items with a positive interaction
-        neg_pos_ratio: number of negative samples per positive sample
-        extra_samples: number of additional samples to add to the negative sample list
-    Returns:
-        Tuple of list of negative item indices and number of extra samples
+    If there are too few unseen items, return all of them in order and carry the shortfall to the next user.
     """
-    # Find all items that are not interacted with by the user
-    neg_items = np.flatnonzero(~interaction_row)
-    available_samples = len(neg_items)
+    available = num_items - len(observed)
+    required = num_positives * neg_pos_ratio + extra_samples
+    ranks = np.random.choice(available, required, replace=False) if required <= available else np.arange(available)
 
-    # Randomly sample negative items
-    samples_required = num_positives * neg_pos_ratio + extra_samples
-    should_sample = samples_required <= available_samples
-
-    neg_items = np.random.choice(neg_items, samples_required, replace=False) if should_sample else neg_items
-
-    return neg_items.tolist(), max(0, samples_required - available_samples)
+    # Each observed item shifts all unseen ranks at or beyond its position.
+    # For example, observed [1, 2, 5] has gaps at ranks [1, 1, 3], so
+    # ranks [0, 1, 2, 3] map to items [0, 3, 4, 6].
+    gaps = observed - np.arange(len(observed))
+    items = ranks + np.searchsorted(gaps, ranks, side="right")
+    return items.tolist(), max(0, required - available)
 
 
 def negative_sample(
@@ -92,8 +82,10 @@ def negative_sample(
                 f"Negative sampling progress: {float(user_idx) * 100 / nrows:0.0f}% in {time.time() - start_time:0.2f}s"
             )
 
+        # CSR construction from coordinates sorts and deduplicates each row.
+        start, end = interactions.indptr[user_idx : user_idx + 2]
         neg_items_for_user, extra_samples = _negative_sample_user(
-            interactions[user_idx].toarray().ravel(), num_positives, neg_pos_ratio, extra_samples
+            interactions.indices[start:end], interactions.shape[1], num_positives, neg_pos_ratio, extra_samples
         )
 
         # Add to negative user-item pairs
