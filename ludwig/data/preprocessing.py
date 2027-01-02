@@ -1186,12 +1186,15 @@ def precompute_fill_value(
         fill_to_bool_value = {FILL_WITH_FALSE: False, FILL_WITH_TRUE: True}
         bool_needed = fill_to_bool_value[missing_value_strategy]
 
-        # Without a fallback_true_label, binary_feature.get_feature_meta reads the first of the sorted values, like
-        # "bot" of "human"/"bot", as True. The fill value has to be read the same way.
-        fallback_true_label = preprocessing_parameters["fallback_true_label"] or (
-            sorted(distinct_values)[0] if distinct_values else None
-        )
-        for v in sorted(distinct_values, reverse=True):
+        labels = sorted(distinct_values, reverse=True)
+        if len(labels) == 1:
+            # Missing values can be the second label, as in a column of "yes" and empty cells.
+            labels.append(type(labels[0])(bool_needed))
+
+        # Without a fallback_true_label, binary_feature.get_feature_meta infers it, like "bot" of "human"/"bot". The
+        # fill value has to be read the same way.
+        fallback_true_label = preprocessing_parameters["fallback_true_label"] or strings_utils.infer_true_label(labels)
+        for v in labels:
             if strings_utils.str2bool(v, fallback_true_label) is bool_needed:
                 return v
         raise ValueError(

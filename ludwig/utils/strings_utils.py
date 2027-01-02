@@ -117,6 +117,18 @@ def str2bool(v: str, fallback_true_label=None) -> bool:
     return v == fallback_true_label
 
 
+def infer_true_label(labels: list[str | int | float | bool]) -> str | int | float | bool | None:
+    """Returns the label of a binary column that stands for True, or None if all labels are conventional False
+    values.
+
+    It is the conventional True value if there is one, so "maybe" is False next to "yes". Otherwise it is the first
+    unconventional label in sorted order: "bot" for "human"/"bot", "X" for "X"/"no".
+    """
+    true_labels = [v for v in labels if str(v).lower() in BOOL_TRUE_STRS]
+    unconventional_labels = [v for v in labels if not are_conventional_bools([v])]
+    return min(true_labels or unconventional_labels, default=None)
+
+
 def values_are_pandas_numbers(values: list[str]):
     """Returns True if values would be read by pandas as dtype float or int."""
     for v in values:
