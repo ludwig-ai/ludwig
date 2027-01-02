@@ -91,17 +91,8 @@ class RandomAccessBatcher(Batcher):
     # Sync helpers
     # ------------------------------------------------------------------
 
-    def _sync_exhausted(self) -> bool:
-        """Return True if there are no more batches for this epoch."""
-        if self.index >= self.total_size:
-            return True
-        if self.ignore_last and self.step and self.batch_size > 1 and self.index - self.total_size == -1:
-            logger.info("Last batch in epoch only has 1 sample and will be dropped.")
-            return True
-        return False
-
     def _fetch_sync(self) -> dict:
-        """Fetch and decode one batch.  Only called from the producer thread when prefetch is on."""
+        """Fetch and decode one batch.  With prefetch enabled only the producer calls this."""
         indices = []
         for _ in range(self.batch_size):
             try:
@@ -136,7 +127,7 @@ class RandomAccessBatcher(Batcher):
         def producer():
             end = None
             try:
-                while not stop.is_set() and not self._sync_exhausted():
+                while not stop.is_set() and self.step < self.steps_per_epoch:
                     batch = self._fetch_sync()
                     # Blocking put with periodic stop-event checks so we don't
                     # hang forever if the consumer stops early (e.g. set_epoch).
@@ -216,37 +207,14 @@ class RandomAccessBatcher(Batcher):
             self._async_advance()
             return batch
 
-        # Sync path — unchanged from original; used for eager (pre-decoded) datasets.
-        indices = []
-        for _ in range(self.batch_size):
-            try:
-                indices.append(next(self.sample_it))
-                self.index += 1
-            except StopIteration:
-                break
-
-        sub_batch = {feature_name: self.dataset.get(feature_name, indices) for feature_name in self.dataset.features}
-
-        if self.augmentation_pipeline:
-            for feature_name, augmentations in self.augmentation_pipeline.items():
-                logger.debug(f"RandomAccessBatcher applying augmentation pipeline to batch for feature {feature_name}")
-                sub_batch[feature_name] = augmentations(torch.tensor(sub_batch[feature_name]))
-
-        self.step += 1
-        return sub_batch
+        return self._fetch_sync()
 
     def last_batch(self) -> bool:
         """Returns whether we've exhausted all batches for this epoch."""
         if self._prefetch_size > 0:
             return self._async_last
 
-        if self.index >= self.total_size:
-            return True
-        elif self.ignore_last and self.step:
-            if self.batch_size > 1 and self.index - self.total_size == -1:
-                logger.info("Last batch in epoch only has 1 sample and will be dropped.")
-                return True
-        return False
+        return self.step >= self.steps_per_epoch
 
     def set_epoch(self, epoch: int, batch_size: int) -> None:
         """Reset state for a new epoch; disables prefetch when the dataset is fully cached.
@@ -276,4 +244,8 @@ class RandomAccessBatcher(Batcher):
             self._start_async_epoch()
 
     def _compute_steps_per_epoch(self) -> int:
-        return int(math.ceil(self.total_size / self.batch_size))
+        steps = int(math.ceil(self.total_size / self.batch_size))
+        if self.ignore_last and steps > 1 and self.total_size % self.batch_size == 1:
+            logger.info("Last batch in epoch only has 1 sample and will be dropped.")
+            steps -= 1
+        return steps
