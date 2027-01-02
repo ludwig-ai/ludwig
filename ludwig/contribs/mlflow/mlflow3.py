@@ -21,6 +21,8 @@ Usage:
 
 import logging
 
+from ludwig.modules.metric_modules import get_best_metric_value
+
 logger = logging.getLogger(__name__)
 
 
@@ -180,10 +182,7 @@ def _log_training_metrics(train_stats):
                 continue
             for metric_name, values in feat_metrics.items():
                 if isinstance(values, list) and values:
-                    if "loss" in metric_name or "error" in metric_name:
-                        best = min(values)
-                    else:
-                        best = max(values)
+                    best = get_best_metric_value(metric_name, values)
                     try:
                         mlflow.log_metric(f"{split_name}.{feat_name}.{metric_name}", best)
                     except Exception:

@@ -69,6 +69,19 @@ class TestGenerateTrainingReport:
         assert "metrics" in report
         assert report["metrics"]["training"]["combined"]["loss"]["best"] == 0.2
 
+    def test_best_value_depends_on_the_metric(self):
+        stats = {"text": {"next_token_perplexity": [34.5, 1.1, 1.2], "token_accuracy": [0.1, 0.9, 0.8]}}
+        report = generate_training_report(
+            config=self._make_config(),
+            training_set_metadata=self._make_metadata(),
+            train_stats=SimpleNamespace(training=stats, validation=stats, test=stats),
+        )
+        for split in ("training", "validation", "test"):
+            assert report["metrics"][split]["text"] == {
+                "next_token_perplexity": {"best": 1.1, "last": 1.2},
+                "token_accuracy": {"best": 0.9, "last": 0.8},
+            }
+
     def test_with_timing(self):
         report = generate_training_report(
             config=self._make_config(),

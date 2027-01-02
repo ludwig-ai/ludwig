@@ -820,6 +820,21 @@ def test_mean_metrics_are_not_a_number_if_a_value_is_not():
     assert metric.compute().isnan()
 
 
+@pytest.mark.parametrize(
+    "name, best",
+    [
+        ("loss", 1.0),
+        ("mean_squared_error", 1.0),
+        ("perplexity", 1.0),
+        ("next_token_perplexity", 1.0),
+        ("accuracy", 3.0),
+        ("reward_margin", 3.0),  # of the preference trainers, which do not register their metrics
+    ],
+)
+def test_best_metric_value(name: str, best: float):
+    assert metric_modules.get_best_metric_value(name, [2.0, 1.0, 3.0]) == best
+
+
 def test_jaccard_of_empty_sets_is_one():
     metric = metric_modules.JaccardMetric()
     metric.update(torch.zeros(2, 3), torch.tensor([[0, 0, 0], [1, 0, 0]]))

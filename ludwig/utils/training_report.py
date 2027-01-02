@@ -10,6 +10,8 @@ import os
 import platform
 from datetime import datetime, UTC
 
+from ludwig.modules.metric_modules import get_best_metric_value
+
 logger = logging.getLogger(__name__)
 
 
@@ -111,10 +113,8 @@ def generate_training_report(
                         feat_best = {}
                         for metric_name, values in feat_metrics.items():
                             if isinstance(values, list) and values:
-                                if "loss" in metric_name or "error" in metric_name:
-                                    feat_best[metric_name] = {"best": min(values), "last": values[-1]}
-                                else:
-                                    feat_best[metric_name] = {"best": max(values), "last": values[-1]}
+                                best = get_best_metric_value(metric_name, values)
+                                feat_best[metric_name] = {"best": best, "last": values[-1]}
                         if feat_best:
                             split_metrics[feat_name] = feat_best
                 if split_metrics:

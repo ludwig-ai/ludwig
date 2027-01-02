@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+from types import SimpleNamespace
 
 from ludwig.utils.model_card import generate_model_card, save_model_card
 
@@ -57,6 +58,18 @@ class TestGenerateModelCard:
             training_set_metadata=self._make_metadata(),
         )
         assert "0.001" in card or "learning_rate" in card
+
+    def test_evaluation_metrics_are_the_best_values(self):
+        stats = {"income": {"loss": [3.5, 0.1, 0.2], "perplexity": [34.5, 1.1, 1.2], "token_accuracy": [0.1, 0.9, 0.8]}}
+        card = generate_model_card(
+            config=self._make_config(),
+            training_set_metadata=self._make_metadata(),
+            train_stats=SimpleNamespace(validation=stats, test=None),
+        )
+        metrics = card.split("## Evaluation Metrics")[1]
+        assert "- loss: 0.100000" in metrics
+        assert "- perplexity: 1.100000" in metrics
+        assert "- token_accuracy: 0.900000" in metrics
 
 
 class TestSaveModelCard:

@@ -96,6 +96,7 @@ from ludwig.modules.metric_registry import (
     get_metric_feature_type_registry,
     get_metric_objective,
     get_metric_registry,
+    metric_objective_registry,
     register_metric,
 )
 from ludwig.schema.features.loss.loss import (
@@ -863,6 +864,24 @@ def get_best_function(metric: str) -> Callable:
         return min
     else:
         return max
+
+
+def get_best_metric_value(metric: str, values: list[float]) -> float:
+    """Returns the best of the values that a metric had during training.
+
+    Args:
+        metric: Name of the metric. Higher is better for names that are not registered, such as the rewards that the
+            preference trainers report.
+        values: Values of the metric, at least one.
+
+    Example:
+        >>> get_best_metric_value("perplexity", [34.5, 1.4, 1.1])
+        1.1
+        >>> get_best_metric_value("accuracy", [0.5, 0.9, 0.8])
+        0.9
+    """
+    best_function = get_best_function(metric) if metric in metric_objective_registry else max
+    return best_function(values)
 
 
 def _select_labeled(scores: Tensor, labels: Tensor) -> tuple[Tensor, Tensor]:
