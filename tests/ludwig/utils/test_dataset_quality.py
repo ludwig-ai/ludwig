@@ -124,6 +124,20 @@ def test_target_leakage_with_repeated_index_fails(target_type: type, feature_nam
     assert [column for column, _ in failure.details["leaking_columns"]] == [feature_name]
 
 
+@pytest.mark.parametrize("dtype", ["bool", "boolean"])
+def test_target_leakage_of_a_boolean_feature_fails(dtype: str):
+    """A flag that gives the target away is reported like a 0/1 column with the same values."""
+    df = _clean_df()
+    df["flag"] = (df["label"] == "dog").astype(dtype)
+    df["other_flag"] = (df["feature_a"] > 0).astype(dtype)
+
+    report = check_dataset_quality(df, target_column="label")
+
+    check = next(check for check in report.checks if check.name == "target_leakage")
+    assert check.status == CheckStatus.FAIL
+    assert [column for column, _ in check.details["leaking_columns"]] == ["flag"]
+
+
 def test_id_column_warns():
     df = pd.DataFrame(
         {
@@ -252,6 +266,18 @@ def test_class_imbalance_warns():
     report = check_dataset_quality(df, target_column="label")
     check_statuses = {c.name: c.status for c in report.checks}
     assert check_statuses["class_imbalance"] == CheckStatus.WARN
+
+
+def test_categories_without_rows_are_not_a_minority_class():
+    """The rows of a class can be filtered out, while the column still has its category."""
+    df = _clean_df()
+    df["label"] = pd.Categorical(df["label"], categories=["bird", "cat", "dog"])
+
+    report = check_dataset_quality(df, target_column="label")
+
+    check = next(check for check in report.checks if check.name == "class_imbalance")
+    assert check.status == CheckStatus.PASS
+    assert check.details["minority_count"] == df["label"].value_counts()[["cat", "dog"]].min()
 
 
 def test_single_class_fails():

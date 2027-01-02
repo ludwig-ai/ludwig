@@ -27,6 +27,7 @@ from ludwig.data.dataset_synthesizer import build_synthetic_dataset_df
 from ludwig.utils.data_utils import (
     add_sequence_feature_column,
     apportion_partitions,
+    figure_data_format,
     figure_data_format_dataset,
     get_abs_path,
     hash_dict,
@@ -122,6 +123,27 @@ def test_figure_data_format_dataset():
         )
         == dd.DataFrame
     )
+
+
+@pytest.mark.parametrize(
+    "datasets, message",
+    [
+        (
+            {"training_set": "train.csv", "validation_set": "val.json", "test_set": "test.parquet"},
+            "Training: csv, Validation: json, Test: parquet",
+        ),
+        ({"training_set": "train.csv", "validation_set": "val.json"}, "Training: csv, Validation: json"),
+        ({"training_set": "train.csv", "test_set": "test.json"}, "Training: csv, Test: json"),
+        (
+            {"training_set": "train.csv", "validation_set": pd.DataFrame({"a": [1]}), "test_set": "test.csv"},
+            f"Training: csv, Validation: {pd.DataFrame}, Test: csv",
+        ),
+    ],
+)
+def test_figure_data_format_names_every_format_when_they_differ(datasets, message):
+    with pytest.raises(ValueError) as error:
+        figure_data_format(**datasets)
+    assert str(error.value) == f"Datasets have different formats. {message}"
 
 
 def test_hash_dict_numpy_types():

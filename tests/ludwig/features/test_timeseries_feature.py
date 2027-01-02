@@ -1,4 +1,5 @@
 import copy
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -66,6 +67,24 @@ def test_incremental_embedding_matches_full_window(size, chunk):
     expected = create_time_delay_embedding(pd.Series(np.append(history, chunk)), size, 0, -1, LOCAL_BACKEND)
     np.testing.assert_array_equal(actual, expected.iloc[-1])
     assert actual.dtype == np.float32
+
+
+@pytest.mark.parametrize("window_size, horizon", [(3, 0), (0, 2)])
+def test_time_delay_embedding_of_dask_series(window_size, horizon):
+    """The windows of a partitioned series also have the observations of the partitions next to it."""
+    import dask.dataframe as dd
+
+    from ludwig.data.dataframe.dask import DaskEngine
+
+    series = pd.Series(np.arange(1, 11, dtype=float).astype(str), name="x")
+    expected = create_time_delay_embedding(series, window_size, horizon, 0, LOCAL_BACKEND)
+
+    backend = mock.Mock(df_engine=DaskEngine())
+    actual = create_time_delay_embedding(dd.from_pandas(series, npartitions=3), window_size, horizon, 0, backend)
+
+    actual = actual.compute(scheduler="sync")
+    np.testing.assert_array_equal(np.stack(actual.tolist()), np.stack(expected.tolist()))
+    assert actual.index.tolist() == expected.index.tolist()
 
 
 @pytest.mark.parametrize("padding", ["right", "left"])

@@ -1,6 +1,8 @@
+from unittest import mock
+
 import torch
 
-from ludwig.explain.captum import get_token_attributions
+from ludwig.explain.captum import get_baseline, get_token_attributions
 
 
 def test_get_token_attributions():
@@ -58,3 +60,20 @@ def test_get_token_attributions():
             ("<EOS>", 0.0),
         ],
     ]
+
+
+def test_baseline_of_sequences_is_padding():
+    """The mean of the token indices of the sample would be the index of an unrelated token."""
+    model = mock.Mock()
+    model.model.input_features = {"seq": mock.Mock(**{"type.return_value": "sequence"})}
+    model.training_set_metadata = {
+        "seq": {
+            "str2idx": {"<EOS>": 0, "<SOS>": 1, "<PAD>": 2, "<UNK>": 3, "a": 4, "b": 5},
+            "preprocessing": {"padding_symbol": "<PAD>"},
+        }
+    }
+    sample = torch.tensor([[1, 5, 5, 0], [1, 5, 0, 2], [1, 5, 5, 0]])
+
+    (baseline,) = get_baseline(model, [sample])
+
+    assert baseline.tolist() == [[2, 2, 2, 2]]

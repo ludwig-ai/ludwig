@@ -127,7 +127,7 @@ def create_time_delay_embedding(
             window[is_padding] = np.nan
         return window
 
-    return df.apply(to_window, axis=1)
+    return backend.df_engine.apply_objects(df, to_window)
 
 
 class _TimeseriesPreprocessing(BasePreprocessingModule):

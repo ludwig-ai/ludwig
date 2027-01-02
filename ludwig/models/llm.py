@@ -428,6 +428,7 @@ class LLM(BaseModel):
         # If packing is enabled, multiple sequences are packed into each batch entry. Then the position ids take the
         # place of the attention mask.
         model_kwargs = {}
+        packed = None
         if self.training and getattr(self.config_obj.trainer, "packing", False):
             self._check_packing_support()
             packed = generate_merged_ids_packed(
@@ -483,7 +484,11 @@ class LLM(BaseModel):
                 outputs[prediction_key] = prediction_tensor.type(torch.float32)
 
         # Add token usage.
-        outputs[USED_TOKENS] = get_used_tokens_for_llm(self.model_inputs, self.tokenizer)
+        outputs[USED_TOKENS] = (
+            packed.num_tokens
+            if packed is not None
+            else get_used_tokens_for_llm(self.model_inputs, self.tokenizer, self.attention_masks)
+        )
         return outputs
 
     def generate(

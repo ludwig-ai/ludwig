@@ -33,6 +33,7 @@ class PackedSequences:
     input_ids: torch.Tensor
     target_ids: torch.Tensor
     position_ids: torch.Tensor
+    num_tokens: int  # After truncation, before padding the packs.
 
 
 def _assign_to_packs(lengths: list[int], max_length: int, max_sequences_per_pack: int) -> list[list[int]]:
@@ -99,7 +100,7 @@ def pack_sequences(
             start = end
 
     logger.debug(f"Packed {len(lengths)} sequences into {len(packs)} rows of {row_length} tokens.")
-    return PackedSequences(packed_ids, packed_targets, position_ids)
+    return PackedSequences(packed_ids, packed_targets, position_ids, sum(lengths))
 
 
 def unpack_sequences(packed: torch.Tensor, position_ids: torch.Tensor, padding_value: int) -> torch.Tensor:

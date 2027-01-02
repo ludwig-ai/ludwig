@@ -360,6 +360,10 @@ def get_baseline(model: LudwigModel, sample_encoded: list[Variable]) -> list[tor
             PAD_IND = metadata.get("pad_idx", metadata.get("word_pad_idx"))
             token_reference = TokenReferenceBase(reference_token_idx=PAD_IND)
             baseline = token_reference.generate_reference(sequence_length=sample_input.shape[1], device=DEVICE)
+        elif feature.type() == SEQUENCE:
+            # The inputs are indices of tokens, and the mean of indices would be the index of an unrelated token.
+            pad_idx = metadata["str2idx"][metadata[PREPROCESSING]["padding_symbol"]]
+            baseline = torch.full(sample_input.shape[1:], pad_idx, device=DEVICE)
         elif feature.type() == CATEGORY:
             most_popular_token = max(metadata["str2freq"], key=metadata["str2freq"].get)
             most_popular_tok_idx = metadata["str2idx"].get(most_popular_token)

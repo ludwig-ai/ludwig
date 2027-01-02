@@ -1061,11 +1061,11 @@ def figure_data_format(dataset=None, training_set=None, validation_set=None, tes
         if len(data_formats_set) > 1:
             error_message = "Datasets have different formats. Training: "
             error_message += str(data_formats[0])
-            if validation_set:
-                error_message = ", Validation: "
+            if validation_set is not None:
+                error_message += ", Validation: "
                 error_message += str(data_formats[1])
-            if test_set:
-                error_message = ", Test: "
+            if test_set is not None:
+                error_message += ", Test: "
                 error_message += str(data_formats[-1])
             raise ValueError(error_message)
         else:

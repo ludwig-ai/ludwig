@@ -422,7 +422,7 @@ def generate_image(feature, outdir: str, save_as_numpy: bool = False) -> str:
         raise ValueError("Invalid arguments for generating images")
 
     # Create a Random Image
-    img = torch.randint(0, 255, (num_channels, width, height), dtype=torch.uint8)
+    img = torch.randint(0, 255, (num_channels, height, width), dtype=torch.uint8)
 
     # Generate a unique random filename
     image_filename = uuid.uuid4().hex[:10].upper() + ".png"
